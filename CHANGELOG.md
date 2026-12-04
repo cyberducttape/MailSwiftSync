@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Copy support summary** on Activity now includes the version, platform,
+  migration method, engine status, and the plan's next step, so a request
+  for help can be answered without a back-and-forth. It still leaves out
+  accounts, servers, passwords, and engine output.
 ## [0.1.0-alpha.4] - 2026-11-21
 
 Third technical preview: easier setup on more platforms and hardened

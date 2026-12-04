@@ -534,9 +534,36 @@ impl App {
         self.status = StatusMessage::new(message, severity);
     }
 
+    /// Text to paste into a request for help. It names the build, platform,
+    /// engine, and how far the plan got, and nothing that identifies an
+    /// account, server, or message.
     pub(crate) fn support_summary(&self) -> String {
+        use crate::ui::engine::EnginePresence;
+        let engine = match &self.engine_presence {
+            EnginePresence::Unchecked => "not checked".to_owned(),
+            EnginePresence::Checking => "checking".to_owned(),
+            EnginePresence::Qualified => "imapsync, qualified version".to_owned(),
+            EnginePresence::Unqualified(version) => {
+                format!("imapsync {version}, not the qualified version")
+            }
+            EnginePresence::Missing => "imapsync not found".to_owned(),
+        };
+        let method = match self.form.engine() {
+            core::Engine::Dovecot => "Dovecot (doveadm)",
+            _ => "imapsync",
+        };
+        let step = match self.current_plan_workflow_step() {
+            crate::ui::app::PlanWorkflowStep::Assess => "assess configuration",
+            crate::ui::app::PlanWorkflowStep::TestAccounts => "test accounts",
+            crate::ui::app::PlanWorkflowStep::DryPreflight => "run preflight",
+            crate::ui::app::PlanWorkflowStep::StartLive => "start live migration",
+        };
         format!(
-            "MailSwiftSync support summary\nRun active: {}\nStatus severity: {:?}\nRetained diagnostic lines: {}\n\nDetailed engine output was intentionally omitted; use the sanitized support-bundle command for durable diagnostics.",
+            "MailSwiftSync support summary\nVersion: {} ({})\nPlatform: {} {}\nMigration method: {method}\nEngine: {engine}\nNext plan step: {step}\nRun active: {}\nStatus severity: {:?}\nRetained diagnostic lines: {}\n\nAccounts, servers, passwords, and engine output are intentionally omitted; use the sanitized support-bundle command for durable diagnostics.",
+            env!("CARGO_PKG_VERSION"),
+            option_env!("MAILSWIFTSYNC_GIT_SHA").unwrap_or("git unknown"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
             self.running(),
             self.status.severity,
             self.output.len(),
