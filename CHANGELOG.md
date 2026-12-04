@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `mailswiftsync --help` groups commands by task (Getting started, Run and
+  check migrations, Reports and proof, Planning, Administrators and
+  automation) instead of one long list, and points new users to the desktop
+  app and `doctor`.
+
 ## [0.1.0-alpha.4] - 2026-11-21
 
 Third technical preview: easier setup on more platforms and hardened
