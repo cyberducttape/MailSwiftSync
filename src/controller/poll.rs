@@ -273,10 +273,13 @@ impl App {
                         self.set_status("Capability discovery complete", StatusSeverity::Success);
                         self.assess_plan();
                     }
-                    Err(error) => self.set_status(
-                        format!("Preflight discovery failed: {error}"),
-                        StatusSeverity::Error,
-                    ),
+                    Err(error) => {
+                        let message = match self.sign_in_failure_hint(&error) {
+                            Some(hint) => format!("Preflight discovery failed: {error}. {hint}"),
+                            None => format!("Preflight discovery failed: {error}"),
+                        };
+                        self.set_status(message, StatusSeverity::Error);
+                    }
                 }
             }
         }
