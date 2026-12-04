@@ -1704,7 +1704,10 @@ fn canonical_provider_facts_are_reflected_in_primary_surfaces() {
         .replace("\r\n", "\n");
     let readme = fs::read_to_string("README.md").unwrap();
     assert!(provider_setup.contains("canonical\nprovider facts"));
-    assert!(provider_setup.contains("OAuth 2.0 / XOAUTH2 is the preferred and default"));
+    assert!(provider_setup.contains("**Personal Gmail (`@gmail.com`) — use an app password.**"));
+    assert!(provider_setup.contains("**Google Workspace — OAuth 2.0 / XOAUTH2.**"));
+    assert!(provider_setup.contains("Never enter your\nregular Google account password."));
+    assert!(facts.contains("A regular Google account password must not be documented"));
     assert!(provider_setup.contains("no universal 50 GB or 100 GB threshold"));
     assert!(readme.contains("Aggregate match — not message-body proof"));
     assert!(readme.contains("Metadata reconciled — message bodies not compared"));

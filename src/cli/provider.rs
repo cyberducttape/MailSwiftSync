@@ -212,7 +212,7 @@ pub(super) fn provider_qualification_command(
     };
     let (Some(source), Some(destination)) = (parse_id(source), parse_id(destination)) else {
         eprintln!(
-            "Provider IDs must be one of: generic_imap, cpanel_dovecot, google_workspace, microsoft365, fastmail, zoho_mail.\n{USAGE}"
+            "Provider IDs must be one of: generic_imap, cpanel_dovecot, google_workspace, microsoft365, fastmail, zoho_mail, icloud, yahoo_mail, aol_mail.\n{USAGE}"
         );
         std::process::exit(2);
     };

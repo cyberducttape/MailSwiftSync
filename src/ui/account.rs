@@ -105,6 +105,9 @@ fn browser_oauth_provider(preset: crate::ProviderPreset) -> Option<(&'static str
     }
 }
 
+/// Google's own page for creating app passwords; opened only on click.
+const GOOGLE_APP_PASSWORDS_URL: &str = "https://myaccount.google.com/apppasswords";
+
 fn default_oauth_keyring_id(source: bool, user: &str) -> String {
     format!(
         "mailswiftsync-{}-{}",
@@ -313,6 +316,18 @@ impl App {
                     .color(ui.visuals().weak_text_color()),
                 );
             }
+            if preset == crate::ProviderPreset::GoogleWorkspace
+                && !connected
+                && ui
+                    .button(language.text("Use a Google app password instead"))
+                    .on_hover_text(
+                        language
+                            .text("For personal Gmail accounts: no OAuth app registration needed."),
+                    )
+                    .clicked()
+            {
+                self.set_account_auth(source, "password");
+            }
             egui::CollapsingHeader::new(language.text("Use a temporary access token instead"))
                 .id_salt(("temporary_access_token", source))
                 .default_open(session_secret)
@@ -331,6 +346,20 @@ impl App {
                     );
                 });
         } else {
+            let google = preset == crate::ProviderPreset::GoogleWorkspace;
+            if google {
+                ui.label(
+                    RichText::new(language.text(
+                        "Enter a 16-character Google app password, not your Google account password. Turn on 2-Step Verification first, then create the app password.",
+                    ))
+                    .size(12.0)
+                    .color(colors.text_secondary),
+                );
+                ui.hyperlink_to(
+                    language.text("Create a Google app password"),
+                    GOOGLE_APP_PASSWORDS_URL,
+                );
+            }
             let password = if source {
                 &mut self.form.source_password
             } else {
@@ -339,10 +368,21 @@ impl App {
             secret_row(
                 ui,
                 language,
-                language.message("ui.password"),
+                language.message(if google {
+                    "ui.app-password"
+                } else {
+                    "ui.password"
+                }),
                 password,
                 visibility_title,
             );
+            if google
+                && ui
+                    .link(language.text("Sign in with OAuth instead"))
+                    .clicked()
+            {
+                self.set_account_auth(source, "oauth2");
+            }
             if !credential_id.is_empty() && !session_secret {
                 ui.label(
                     RichText::new(
@@ -375,6 +415,29 @@ impl App {
                 })
                 .size(12.0),
             );
+        }
+    }
+
+    /// Switch one account between password and OAuth sign-in. A secret typed
+    /// for the other method never carries over.
+    pub(crate) fn set_account_auth(&mut self, source: bool, method: &str) {
+        let (auth, secret) = if source {
+            (
+                &mut self.form.profile.source_auth,
+                &mut self.form.source_password,
+            )
+        } else {
+            (
+                &mut self.form.profile.destination_auth,
+                &mut self.form.destination_password,
+            )
+        };
+        if auth.as_str() != method {
+            *auth = method.to_owned();
+            *secret = SecretString::default();
+        }
+        if self.plan_oauth_connect_side == Some(source) {
+            self.plan_oauth_connect_side = None;
         }
     }
 
@@ -496,6 +559,7 @@ impl App {
         let Some(suggestion) = suggest_endpoint_for_address(user) else {
             return;
         };
+        let user_text = user.clone();
         // An explicit cPanel choice means a self-hosted server, so a hosted
         // provider preset would contradict it.
         if matches!(suggestion, EndpointSuggestion::Preset(_))
@@ -527,6 +591,11 @@ impl App {
                             self.destination_provider = preset;
                         }
                         self.apply_provider_preset(source, preset);
+                        // Personal Gmail accounts cannot register an OAuth
+                        // client; an app password is their practical route.
+                        if crate::provider::is_personal_google_address(user_text.as_str()) {
+                            self.set_account_auth(source, "password");
+                        }
                     }
                     EndpointSuggestion::Host(host) => {
                         let field = if source {

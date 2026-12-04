@@ -634,7 +634,10 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
             .join("\n")
     };
     let shown = text(&mut harness);
-    assert!(shown.contains("Use Google Workspace settings"), "{shown}");
+    assert!(
+        shown.contains("Use Gmail / Google Workspace settings"),
+        "{shown}"
+    );
     assert!(shown.contains("Use server imap.example.org"), "{shown}");
     // Custom domains also get the opt-in lookup; known providers do not.
     assert!(
@@ -647,6 +650,60 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
     harness.app.form.profile.destination_host = "mail.example.org".into();
     let shown = text(&mut harness);
     assert!(!shown.contains("Use server imap.example.org"), "{shown}");
+}
+
+#[test]
+fn google_accounts_can_switch_between_oauth_and_an_app_password() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Plan;
+    harness.app.source_provider = crate::provider::ProviderPreset::GoogleWorkspace;
+    harness
+        .app
+        .apply_provider_preset(true, crate::provider::ProviderPreset::GoogleWorkspace);
+    harness.app.form.profile.source_user = "ana@gmail.com".into();
+    harness
+        .app
+        .form
+        .profile
+        .source_oauth_refresh_credential_id
+        .clear();
+    let text = |harness: &mut Harness| {
+        harness
+            .tree()
+            .values()
+            .filter_map(|node| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let oauth = text(&mut harness);
+    assert!(
+        oauth.contains("Use a Google app password instead"),
+        "{oauth}"
+    );
+    assert!(!oauth.contains("Create a Google app password"), "{oauth}");
+
+    harness.app.set_account_auth(true, "password");
+    assert_eq!(harness.app.form.profile.source_auth, "password");
+    let password = text(&mut harness);
+    assert!(
+        password.contains("Create a Google app password"),
+        "{password}"
+    );
+    assert!(password.contains("App password"), "{password}");
+    assert!(
+        password.contains("Sign in with OAuth instead"),
+        "{password}"
+    );
+    assert!(
+        !password.contains("Use a Google app password instead"),
+        "{password}"
+    );
+
+    // A secret typed for one method never carries over to the other.
+    harness.app.form.source_password = "abcd efgh ijkl mnop".to_owned().into();
+    harness.app.set_account_auth(true, "oauth2");
+    assert!(harness.app.form.source_password.is_empty());
+    assert_eq!(harness.app.form.profile.source_auth, "oauth2");
 }
 
 #[test]

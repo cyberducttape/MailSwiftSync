@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Gmail is easier for personal accounts: the provider is now labelled
+  **Gmail / Google Workspace**, and a `@gmail.com` address selects Google
+  app-password sign-in, with a link to Google's App passwords page. Any
+  Google account card can switch between an app password and OAuth in one
+  click. Registering an OAuth client is no longer the only route on the card.
+- New iCloud Mail, Yahoo Mail and AOL Mail provider presets fill in the
+  server and explain where to create the app password. Typing an
+  `@icloud.com`, `@me.com`, `@mac.com`, `@yahoo.com`, `@ymail.com`,
+  `@rocketmail.com`, `@aol.com` or `@aim.com` address offers them. The
+  Microsoft 365 preset is now labelled **Microsoft 365 / Outlook.com**.
+
 ## [0.1.0-alpha.4] - 2026-11-21
 
 Third technical preview: easier setup on more platforms and hardened
