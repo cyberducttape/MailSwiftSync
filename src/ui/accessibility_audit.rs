@@ -707,6 +707,49 @@ fn google_accounts_can_switch_between_oauth_and_an_app_password() {
 }
 
 #[test]
+fn rejected_sign_ins_name_the_provider_requirement() {
+    use crate::provider::ProviderPreset;
+    let mut harness = Harness::new(1.0, false);
+    let app = &mut harness.app;
+    app.source_provider = ProviderPreset::GoogleWorkspace;
+    app.apply_provider_preset(true, ProviderPreset::GoogleWorkspace);
+    app.set_account_auth(true, "password");
+    app.destination_provider = ProviderPreset::ICloud;
+    app.apply_provider_preset(false, ProviderPreset::ICloud);
+
+    let gmail = app
+        .sign_in_failure_hint(
+            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
+        )
+        .expect("an authentication failure gets a hint");
+    assert!(gmail.contains("Google app password"), "{gmail}");
+    let icloud = app
+        .sign_in_failure_hint("imap.mail.me.com: IMAP authentication failed: a002 NO LOGIN failed")
+        .expect("an authentication failure gets a hint");
+    assert!(icloud.contains("needs an app password"), "{icloud}");
+    // A side that signs in with OAuth is told to reconnect, not to use a password.
+    app.set_account_auth(true, "oauth2");
+    let oauth = app
+        .sign_in_failure_hint(
+            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED]",
+        )
+        .expect("an authentication failure gets a hint");
+    assert!(oauth.contains("Reconnect the account"), "{oauth}");
+    // Unattributed rejections get the general hint; other failures none.
+    let general = app
+        .sign_in_failure_hint("IMAP authentication failed: invalid credentials")
+        .expect("an authentication failure gets a hint");
+    assert!(
+        general.contains("Check the user name and password"),
+        "{general}"
+    );
+    assert_eq!(
+        app.sign_in_failure_hint("imap.gmail.com: connection timed out"),
+        None
+    );
+}
+
+#[test]
 fn a_fresh_plan_flags_required_account_fields_only_after_they_are_used() {
     let mut harness = Harness::new(1.0, false);
     harness.app.active_view = WorkspaceView::Plan;

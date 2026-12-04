@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- When testing an account fails because the server refused the sign-in,
+  the message now says what that provider needs: a Google app password for
+  Gmail, an app password for iCloud, Yahoo, AOL and Fastmail, OAuth for
+  Microsoft 365, reconnecting for OAuth accounts, or a general
+  user-name-and-password check.
 - Gmail is easier for personal accounts: the provider is now labelled
   **Gmail / Google Workspace**, and a `@gmail.com` address selects Google
   app-password sign-in, with a link to Google's App passwords page. Any
