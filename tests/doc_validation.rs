@@ -16,11 +16,16 @@ fn user_guides_describe_the_current_first_migration_controls() {
         "docs/wiki/Run-a-safe-migration.md",
         "docs/wiki/Production-runbook.md",
         "docs/wiki/Move-your-mailbox.md",
+        "docs/wiki/Troubleshooting.md",
         "docs/distribution/INSTALL.md",
     ];
     for path in guides {
         let text = fs::read_to_string(path).unwrap();
-        for removed in ["Dry run / preflight", "Run authenticated readiness probe"] {
+        for removed in [
+            "Dry run / preflight",
+            "Run authenticated readiness probe",
+            "Keep Preflight selected",
+        ] {
             assert!(
                 !text.contains(removed),
                 "{path} names the removed control {removed:?}"

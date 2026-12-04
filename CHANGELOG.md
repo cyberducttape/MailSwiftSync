@@ -7,6 +7,9 @@
   Quick start and five guides no longer tell you to clear a **Dry run /
   preflight** checkbox, which the Plan page no longer has; they describe
   the primary button's steps instead.
+- The Troubleshooting page now covers the problems people hit first: the
+  unqualified-engine banner, app-password logins per provider, connection
+  and certificate errors, and how to ask for help.
 
 ## [0.1.0-alpha.4] - 2026-11-21
 
