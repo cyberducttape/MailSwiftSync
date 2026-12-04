@@ -455,7 +455,7 @@ mod tests {
             "Browser sign-in is built in for Google Workspace and Microsoft 365. For other OAuth providers run `mailswiftsync oauth-authorize`, or paste an access token below.",
             "Use a temporary access token instead",
             "Connect the account or provide an access token before testing it.",
-            "Enter the password or a saved keyring ID before testing the account.",
+            "Enter the password before testing the account.",
             "Other IMAP server",
             "An OS keyring operation is already in progress.",
             "Waiting for the OS keyring…",

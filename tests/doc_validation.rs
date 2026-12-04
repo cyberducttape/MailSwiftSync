@@ -3,6 +3,49 @@
 /// do not prove live provider evidence, controller wiring, or semantic parity
 /// between documentation and implementation.
 use std::fs;
+
+/// The Plan page has no dry-run checkbox: one primary button advances from
+/// preflight to live. Guides that tell people to clear a checkbox that does
+/// not exist strand them before their first migration.
+#[test]
+fn user_guides_describe_the_current_first_migration_controls() {
+    let guides = [
+        "README.md",
+        "docs/wiki/Home.md",
+        "docs/wiki/Install-and-first-launch.md",
+        "docs/wiki/Run-a-safe-migration.md",
+        "docs/wiki/Production-runbook.md",
+        "docs/wiki/Move-your-mailbox.md",
+        "docs/wiki/Troubleshooting.md",
+        "docs/distribution/INSTALL.md",
+    ];
+    for path in guides {
+        let text = fs::read_to_string(path).unwrap();
+        for removed in [
+            "Dry run / preflight",
+            "Run authenticated readiness probe",
+            "Keep Preflight selected",
+        ] {
+            assert!(
+                !text.contains(removed),
+                "{path} names the removed control {removed:?}"
+            );
+        }
+    }
+    let guide = fs::read_to_string("docs/wiki/Move-your-mailbox.md").unwrap();
+    for control in [
+        "Configure first mailbox",
+        "Assess configuration",
+        "Test both accounts",
+        "Run preflight",
+        "Start live migration",
+    ] {
+        assert!(
+            guide.contains(control),
+            "the end-user guide omits {control:?}"
+        );
+    }
+}
 use std::path::Path;
 
 #[test]
@@ -1704,7 +1747,10 @@ fn canonical_provider_facts_are_reflected_in_primary_surfaces() {
         .replace("\r\n", "\n");
     let readme = fs::read_to_string("README.md").unwrap();
     assert!(provider_setup.contains("canonical\nprovider facts"));
-    assert!(provider_setup.contains("OAuth 2.0 / XOAUTH2 is the preferred and default"));
+    assert!(provider_setup.contains("**Personal Gmail (`@gmail.com`) — use an app password.**"));
+    assert!(provider_setup.contains("**Google Workspace — OAuth 2.0 / XOAUTH2.**"));
+    assert!(provider_setup.contains("Never enter your\nregular Google account password."));
+    assert!(facts.contains("A regular Google account password must not be documented"));
     assert!(provider_setup.contains("no universal 50 GB or 100 GB threshold"));
     assert!(readme.contains("Aggregate match — not message-body proof"));
     assert!(readme.contains("Metadata reconciled — message bodies not compared"));

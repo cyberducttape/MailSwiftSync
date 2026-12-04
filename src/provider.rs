@@ -14,6 +14,9 @@ pub(crate) enum ProviderPreset {
     Microsoft365,
     Fastmail,
     ZohoMail,
+    ICloud,
+    YahooMail,
+    AolMail,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,11 +29,14 @@ pub(crate) struct ProviderDefaults {
 }
 
 impl ProviderPreset {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::GenericImap,
         Self::CpanelDovecot,
         Self::GoogleWorkspace,
         Self::Microsoft365,
+        Self::ICloud,
+        Self::YahooMail,
+        Self::AolMail,
         Self::Fastmail,
         Self::ZohoMail,
     ];
@@ -44,6 +50,9 @@ impl ProviderPreset {
             Self::Microsoft365 => "Microsoft 365 preset",
             Self::Fastmail => "Fastmail preset",
             Self::ZohoMail => "Zoho Mail preset",
+            Self::ICloud => "iCloud Mail preset",
+            Self::YahooMail => "Yahoo Mail preset",
+            Self::AolMail => "AOL Mail preset",
         }
     }
 
@@ -52,10 +61,13 @@ impl ProviderPreset {
         match self {
             Self::GenericImap => "Other IMAP server",
             Self::CpanelDovecot => "cPanel / Dovecot",
-            Self::GoogleWorkspace => "Google Workspace",
-            Self::Microsoft365 => "Microsoft 365",
+            Self::GoogleWorkspace => "Gmail / Google Workspace",
+            Self::Microsoft365 => "Microsoft 365 / Outlook.com",
             Self::Fastmail => "Fastmail",
             Self::ZohoMail => "Zoho Mail",
+            Self::ICloud => "iCloud Mail",
+            Self::YahooMail => "Yahoo Mail",
+            Self::AolMail => "AOL Mail",
         }
     }
 
@@ -68,6 +80,9 @@ impl ProviderPreset {
             Self::Microsoft365 => "microsoft365",
             Self::Fastmail => "fastmail",
             Self::ZohoMail => "zoho_mail",
+            Self::ICloud => "icloud",
+            Self::YahooMail => "yahoo_mail",
+            Self::AolMail => "aol_mail",
         }
     }
 
@@ -82,6 +97,9 @@ impl ProviderPreset {
             "microsoft365" => Some(Self::Microsoft365),
             "fastmail" => Some(Self::Fastmail),
             "zoho_mail" => Some(Self::ZohoMail),
+            "icloud" => Some(Self::ICloud),
+            "yahoo_mail" => Some(Self::YahooMail),
+            "aol_mail" => Some(Self::AolMail),
             _ => None,
         }
     }
@@ -104,6 +122,7 @@ impl ProviderPreset {
             Self::Microsoft365 => "microsoft365",
             Self::Fastmail => "fastmail",
             Self::ZohoMail => "zoho",
+            Self::ICloud | Self::YahooMail | Self::AolMail => "generic",
         }
     }
 
@@ -128,7 +147,7 @@ impl ProviderPreset {
                 port: "993",
                 tls: "imaps",
                 auth: "oauth2",
-                note: "OAuth is preferred; Workspace administrators may use delegated gmail.imap_admin access. Register your own OAuth client, then use Connect Google Workspace account below to store a refresh token.",
+                note: "Personal Gmail: use a Google app password (needs 2-Step Verification). Workspace administrators can register their own OAuth client and use Connect Google Workspace account below.",
             },
             Self::Microsoft365 => ProviderDefaults {
                 host: "outlook.office365.com",
@@ -150,6 +169,27 @@ impl ProviderPreset {
                 tls: "imaps",
                 auth: "password",
                 note: "Zoho region and account policy may change the endpoint; confirm the documented IMAP host before preflight.",
+            },
+            Self::ICloud => ProviderDefaults {
+                host: "imap.mail.me.com",
+                port: "993",
+                tls: "imaps",
+                auth: "password",
+                note: "Use an app-specific password, not your Apple Account password: create one at account.apple.com under Sign-In and Security.",
+            },
+            Self::YahooMail => ProviderDefaults {
+                host: "imap.mail.yahoo.com",
+                port: "993",
+                tls: "imaps",
+                auth: "password",
+                note: "Use a Yahoo app password, not your account password: create one in Yahoo Account Security under Generate app password.",
+            },
+            Self::AolMail => ProviderDefaults {
+                host: "imap.aol.com",
+                port: "993",
+                tls: "imaps",
+                auth: "password",
+                note: "Use an AOL app password, not your account password: create one in AOL Account Security under Generate app password.",
             },
         }
     }
@@ -181,6 +221,14 @@ const PROVIDER_DOMAINS: &[(&str, ProviderPreset)] = &[
     ("fastmail.fm", ProviderPreset::Fastmail),
     ("zoho.com", ProviderPreset::ZohoMail),
     ("zohomail.com", ProviderPreset::ZohoMail),
+    ("icloud.com", ProviderPreset::ICloud),
+    ("me.com", ProviderPreset::ICloud),
+    ("mac.com", ProviderPreset::ICloud),
+    ("yahoo.com", ProviderPreset::YahooMail),
+    ("ymail.com", ProviderPreset::YahooMail),
+    ("rocketmail.com", ProviderPreset::YahooMail),
+    ("aol.com", ProviderPreset::AolMail),
+    ("aim.com", ProviderPreset::AolMail),
 ];
 
 /// Suggest server settings for an account address such as `ana@example.com`.
@@ -196,6 +244,17 @@ pub(crate) fn suggest_endpoint_for_address(address: &str) -> Option<EndpointSugg
         return Some(EndpointSuggestion::Preset(*preset));
     }
     Some(EndpointSuggestion::Host(format!("imap.{domain}")))
+}
+
+/// Whether an address is a consumer Gmail account rather than a Workspace
+/// domain. Such accounts sign in with an app password, because registering
+/// an OAuth client is not something an individual can reasonably do.
+pub(crate) fn is_personal_google_address(address: &str) -> bool {
+    address
+        .trim()
+        .rsplit_once('@')
+        .map(|(_, domain)| domain.trim_end_matches('.').to_ascii_lowercase())
+        .is_some_and(|domain| matches!(domain.as_str(), "gmail.com" | "googlemail.com"))
 }
 
 fn valid_dns_domain(domain: &str) -> bool {
@@ -239,6 +298,18 @@ mod tests {
             Some(EndpointSuggestion::Preset(ProviderPreset::ZohoMail))
         );
         assert_eq!(
+            suggest_endpoint_for_address("eve@me.com"),
+            Some(EndpointSuggestion::Preset(ProviderPreset::ICloud))
+        );
+        assert_eq!(
+            suggest_endpoint_for_address("fay@yahoo.com"),
+            Some(EndpointSuggestion::Preset(ProviderPreset::YahooMail))
+        );
+        assert_eq!(
+            suggest_endpoint_for_address("gus@aol.com"),
+            Some(EndpointSuggestion::Preset(ProviderPreset::AolMail))
+        );
+        assert_eq!(
             suggest_endpoint_for_address("info@Example.co.uk"),
             Some(EndpointSuggestion::Host("imap.example.co.uk".into()))
         );
@@ -256,6 +327,16 @@ mod tests {
         ] {
             assert_eq!(suggest_endpoint_for_address(no_hint), None, "{no_hint}");
         }
+    }
+
+    #[test]
+    fn only_consumer_gmail_addresses_count_as_personal_google_accounts() {
+        use super::is_personal_google_address;
+        assert!(is_personal_google_address(" Ana@GMail.com "));
+        assert!(is_personal_google_address("bo@googlemail.com."));
+        assert!(!is_personal_google_address("ana@workspace.example"));
+        assert!(!is_personal_google_address("ana@notgmail.com"));
+        assert!(!is_personal_google_address("gmail.com"));
     }
 
     #[test]
@@ -289,7 +370,22 @@ mod tests {
         );
         assert_eq!(ProviderPreset::Fastmail.defaults().port, "993");
         assert_eq!(ProviderPreset::CpanelDovecot.defaults().port, "993");
-        assert_eq!(ProviderPreset::ALL.len(), 6);
+        assert_eq!(ProviderPreset::ALL.len(), 9);
+        for (preset, host) in [
+            (ProviderPreset::ICloud, "imap.mail.me.com"),
+            (ProviderPreset::YahooMail, "imap.mail.yahoo.com"),
+            (ProviderPreset::AolMail, "imap.aol.com"),
+        ] {
+            let defaults = preset.defaults();
+            assert_eq!(
+                (defaults.host, defaults.port, defaults.tls),
+                (host, "993", "imaps")
+            );
+            // Consumer providers take app passwords, never the account password.
+            assert_eq!(defaults.auth, "password");
+            assert!(defaults.note.contains("password, not your"), "{preset:?}");
+            assert_eq!(preset.runbook_name(), "generic");
+        }
         assert!(ProviderPreset::GoogleWorkspace.label().ends_with(" preset"));
         assert!(ProviderPreset::Microsoft365.label().ends_with(" preset"));
         assert_eq!(ProviderPreset::GoogleWorkspace.runbook_name(), "gmail");

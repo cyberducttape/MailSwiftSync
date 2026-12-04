@@ -1,0 +1,98 @@
+# Move your mailbox
+
+This guide is for one person moving their own email from one account to
+another, for example from an old hosting provider to Gmail or Fastmail. You
+do not need to know how IMAP works. It takes about ten minutes to set up; the
+copy itself can take minutes to hours, depending on how much mail you have.
+
+**Your old mailbox is never changed.** MailSwiftSync only reads from it and
+only writes to the new account.
+
+## Before you start
+
+You need, for **both** accounts:
+
+- the email address (or user name), and
+- a password that mail programs may use.
+
+Many providers do not accept your normal password from a mail program. Create
+an **app password** instead and use it in MailSwiftSync:
+
+| Provider | What to use |
+|----------|-------------|
+| Gmail | A Google app password: turn on 2-Step Verification, then open <https://myaccount.google.com/apppasswords> |
+| iCloud Mail | An app-specific password from <https://account.apple.com> → Sign-In and Security |
+| Yahoo Mail, AOL Mail | An app password from the account's security settings |
+| Fastmail | An app password from Fastmail's security settings |
+| Microsoft 365 / Outlook.com | Sign-in through a registered OAuth app is required; see [Provider setup](../../PROVIDER_SETUP.md#microsoft-365--outlook) |
+| Your web host (cPanel and similar) | Usually the mailbox password you set in the hosting panel |
+
+More detail for each provider: [Provider setup](../../PROVIDER_SETUP.md).
+
+## 1. Install
+
+Follow the one-line install in the [README](../../README.md#quick-start). When
+the installer offers to install the **imapsync** engine, say yes: it is the
+program that copies the mail.
+
+If you skipped it, MailSwiftSync shows a banner with **Install qualified
+imapsync 2.314** when it starts. Click it.
+
+## 2. Enter the two accounts
+
+1. Open MailSwiftSync.
+2. On **Overview**, click **Configure first mailbox**.
+3. In **Source account** (the old mailbox), type the email address under
+   **User**. For well-known providers a button appears that fills in the
+   server for you; click it. Otherwise enter the server your provider
+   documents, such as `imap.example.com`.
+4. Enter the password or app password.
+5. Do the same in **Destination account** (the new mailbox).
+
+You can leave everything under **Advanced** alone.
+
+## 3. Test, then try it without copying
+
+The **Plan** page has one blue button. Click it each time it changes:
+
+1. **Assess configuration** checks that the plan is complete.
+2. **Test both accounts** signs in to both accounts and
+   lists their folders. Nothing is copied.
+3. **Run preflight** is a rehearsal: the copy engine signs in and works out
+   what it would copy, but writes nothing. Open **Activity** to watch it.
+
+If a step fails, the message says what to fix, usually a wrong password or
+server. See [Troubleshooting](Troubleshooting.md), or run
+`mailswiftsync doctor` in a terminal for a checklist.
+
+## 4. Copy your mail
+
+When the preflight has passed, the button becomes **Start live migration**.
+Click it, check that the destination named in the confirmation is your new
+account, and confirm.
+
+- Keep MailSwiftSync open until **Activity** says the migration has finished.
+- You can stop at any time with **Stop migration**. Starting again later
+  continues; messages already copied are not copied twice.
+- If you change anything in the plan, MailSwiftSync asks for a new preflight
+  first.
+
+## 5. Check the result
+
+Open **Verification**. When the mailbox shows **Verified**, MailSwiftSync has
+compared both accounts and the copy matches. If it lists differences, it says
+which folders and what to do next.
+
+## 6. Catch up before you switch
+
+If mail keeps arriving at the old address while you move, run the migration
+again just before you switch over (for example, before you change your
+domain's mail settings). Only the new messages are copied.
+
+## Good to know
+
+- MailSwiftSync does not keep your passwords in its files. You type them again
+  next time, unless you save them in your computer's keyring.
+- Moving many mailboxes for an organization? See
+  [Bulk migrations](Bulk-migrations.md) and the
+  [Production runbook](Production-runbook.md).

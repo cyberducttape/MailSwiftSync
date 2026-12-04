@@ -53,42 +53,44 @@ shown.
 
 ### Step 2: Choose Gmail authentication
 
-OAuth 2.0 / XOAUTH2 is the preferred and default authentication path for Gmail,
-especially for Google Workspace. Workspace accounts must use OAuth for
-third-party mail-client connections; do not enter the user's normal Google
-account password. Follow [OAUTH_SETUP.md](OAUTH_SETUP.md) to obtain the
-refresh token and configure automatic refresh where supported.
+**Personal Gmail (`@gmail.com`) — use an app password.** Registering an OAuth
+client is not practical for an individual, so personal accounts sign in with a
+Google app password. App passwords require 2-Step Verification:
 
-As a fallback, an app password may be used only when Google makes app
-passwords available for that account and the account's policy permits password
-IMAP access. App passwords require 2-Step Verification:
-
-1. Go to [Google Account Security](https://myaccount.google.com/security)
-2. Click "App passwords" (under "Signing in to Google")
-3. Select "Mail" and "Windows Computer" (or your OS)
-4. Google generates a 16-character password
+1. Turn on [2-Step Verification](https://myaccount.google.com/signinoptions/twosv)
+2. Open [App passwords](https://myaccount.google.com/apppasswords)
+3. Enter a name such as "MailSwiftSync" and click **Create**
+4. Google shows a 16-character password
 5. **Copy this password immediately** — you won't see it again
 6. Use this password in MailSwiftSync instead of your account password
 
-If the "App passwords" option is unavailable, use OAuth. Do not substitute a
-regular Gmail or Google Workspace password.
+If the App passwords page says the setting is unavailable, the account (or
+its administrator) does not allow them; use OAuth instead. Never enter your
+regular Google account password.
+
+**Google Workspace — OAuth 2.0 / XOAUTH2.** Workspace accounts should use
+OAuth for third-party mail-client connections. Follow
+[OAUTH_SETUP.md](OAUTH_SETUP.md) to register a client, obtain the refresh
+token, and configure automatic refresh.
 
 ### Step 3: Configure MailSwiftSync
 
 In the account card on the **Plan** page:
 
 ```
-Provider: Google Workspace   (fills imap.gmail.com, port 993, implicit TLS, OAuth)
-User:     your.email@example.com
-Sign-in:  Connect Google Workspace account   (browser OAuth with PKCE)
+Provider: Gmail / Google Workspace   (fills imap.gmail.com, port 993, implicit TLS)
+User:     your.email@gmail.com
 ```
 
-**Connect Google Workspace account** uses your own registered OAuth client;
-the built-in guide shows the console steps and the exact scope and redirect
-values, and the refresh configuration is stored in the OS keyring (see
-[OAUTH_SETUP.md](OAUTH_SETUP.md)). For the app-password fallback, choose
-**Password** as the authentication method under **Advanced connection
-settings** and enter the app password from Step 2.
+- **App password:** typing a `@gmail.com` address and clicking **Use Gmail /
+  Google Workspace settings** selects app-password sign-in. Otherwise click
+  **Use a Google app password instead**. The card links to Google's App
+  passwords page; paste the 16-character password into **App password**.
+- **OAuth:** click **Connect Google Workspace account**. It uses your own
+  registered OAuth client; the built-in guide shows the console steps and the
+  exact scope and redirect values, and the refresh configuration is stored in
+  the OS keyring (see [OAUTH_SETUP.md](OAUTH_SETUP.md)). From app-password
+  mode, **Sign in with OAuth instead** switches back.
 
 ### Step 4: Verify Connection
 
@@ -300,6 +302,29 @@ Run a preflight check in MailSwiftSync:
 MailSwiftSync does not claim a Fastmail-specific IMAP throughput limit. Use the
 profile's imapsync message/byte limits and tune them from observed server
 responses rather than relying on an invented provider constant.
+
+---
+
+## iCloud Mail, Yahoo Mail, and AOL Mail
+
+These consumer services sign in over IMAP with an **app password**, never your
+account password. Pick the provider on the account card (or type the address
+and click the suggested settings); the server, port 993, and implicit TLS are
+filled in for you.
+
+| Provider | Server | Where to create the app password |
+|----------|--------|----------------------------------|
+| iCloud Mail (`@icloud.com`, `@me.com`, `@mac.com`) | `imap.mail.me.com` | [account.apple.com](https://account.apple.com) → Sign-In and Security → App-Specific Passwords (needs two-factor authentication) |
+| Yahoo Mail (`@yahoo.com`, `@ymail.com`, `@rocketmail.com`) | `imap.mail.yahoo.com` | Yahoo Account Security → Generate app password |
+| AOL Mail (`@aol.com`, `@aim.com`) | `imap.aol.com` | AOL Account Security → Generate app password |
+
+For iCloud, enter your full iCloud address as the user. Regional Yahoo
+domains (such as `yahoo.co.uk`) use the same server; choose **Yahoo Mail**
+explicitly.
+
+These presets are connection hints only: like other hosted providers, they
+are not yet qualified provider pairs, and their provider-pair status on the
+Plan page says so.
 
 ---
 
