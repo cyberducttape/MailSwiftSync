@@ -675,28 +675,31 @@ fn google_accounts_can_switch_between_oauth_and_an_app_password() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let oauth = text(&mut harness);
+    let before_switch = text(&mut harness);
     assert!(
-        oauth.contains("Use a Google app password instead"),
-        "{oauth}"
+        before_switch.contains("Use a Google app password instead"),
+        "{before_switch}"
     );
-    assert!(!oauth.contains("Create a Google app password"), "{oauth}");
+    assert!(
+        !before_switch.contains("Create a Google app password"),
+        "{before_switch}"
+    );
 
     harness.app.set_account_auth(true, "password");
     assert_eq!(harness.app.form.profile.source_auth, "password");
-    let password = text(&mut harness);
+    let after_switch = text(&mut harness);
     assert!(
-        password.contains("Create a Google app password"),
-        "{password}"
+        after_switch.contains("Create a Google app password"),
+        "{after_switch}"
     );
-    assert!(password.contains("App password"), "{password}");
+    assert!(after_switch.contains("App password"), "{after_switch}");
     assert!(
-        password.contains("Sign in with OAuth instead"),
-        "{password}"
+        after_switch.contains("Sign in with OAuth instead"),
+        "{after_switch}"
     );
     assert!(
-        !password.contains("Use a Google app password instead"),
-        "{password}"
+        !after_switch.contains("Use a Google app password instead"),
+        "{after_switch}"
     );
 
     // A secret typed for one method never carries over to the other.
