@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Until the first project exists, Overview shows four plain steps that follow
+  the Plan button (Enter both accounts, Test both accounts, Rehearse, Copy
+  your mail); the full eight-stage lifecycle stays one click away. The
+  first-run introduction and status cards were rewritten in everyday words.
 - Plainer wording on the steps everyone sees: the Plan button reads **Test
   both accounts** (was "Test accounts and inspect namespaces"), each step's
   hint says what happens in everyday words ("Rehearse the migration.

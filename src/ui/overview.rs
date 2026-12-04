@@ -159,7 +159,7 @@ impl App {
                                 .message("ui.review-the-imported-rows-then-run-a-durable-preflight")
                         } else {
                             self.language.message(
-                                "ui.start-by-configuring-endpoints-or-importing-a-mailbox-list",
+                                "ui.start-by-entering-your-accounts-or-importing-a-mailbox-list",
                             )
                         })
                         .color(colors.text_secondary),
@@ -178,9 +178,10 @@ impl App {
                                 .family(crate::ui::fonts::semibold()),
                         );
                         ui.label(
-                            RichText::new(self.language.message(
-                                "ui.use-mailboxes-to-review-scope-before-running-anything",
-                            ))
+                            RichText::new(
+                                self.language
+                                    .message("ui.moving-many-mailboxes-list-them-on-mailboxes"),
+                            )
                             .color(colors.text_secondary),
                         );
                     } else if !has_durable_jobs {
@@ -264,7 +265,7 @@ impl App {
                     ui.label(RichText::new(if proof_ready {
                     self.language.message("ui.open-verification-to-export-the-customer-safe-evidence-artifact")
                 } else {
-                    self.language.message("ui.open-verification-to-review-evidence-customer-proof-remains-gated-until-the-8e499fb7b4")
+                    self.language.message("ui.after-copying-verification-shows-whether-everything-arrived")
                 }).color(colors.text_secondary));
                 });
             }
@@ -1256,9 +1257,34 @@ impl App {
                     .strong()
                     .family(crate::ui::fonts::semibold()),
             );
-            ui.label(RichText::new(self.language.message("ui.mailswiftsync-guides-every-migration-through-a-reviewable-preflight-before-219ddd077f")).color(colors.text_secondary));
+            ui.label(
+                RichText::new(
+                    self.language
+                        .message("ui.you-test-and-rehearse-before-anything-is-copied"),
+                )
+                .color(colors.text_secondary),
+            );
         }
         ui.add_space(6.0);
+        if first_run {
+            // Someone setting up their first mailbox sees the four steps the
+            // Plan button walks through; the full lifecycle stays available.
+            let (configured, total) = plan_completeness(&self.form.profile);
+            let current = first_run_step(configured == total, self.current_plan_workflow_step());
+            let steps = FIRST_RUN_STEPS
+                .iter()
+                .enumerate()
+                .map(|(index, (title_key, detail_key))| {
+                    (
+                        self.language.message(title_key),
+                        Some(self.language.message(detail_key)),
+                        step_state(index, current),
+                    )
+                })
+                .collect::<Vec<_>>();
+            crate::ui::stepper(ui, &steps, colors.success, colors.info);
+            ui.add_space(6.0);
+        }
         let steps = LIFECYCLE
             .iter()
             .enumerate()
@@ -1272,7 +1298,7 @@ impl App {
             .collect::<Vec<_>>();
         egui::CollapsingHeader::new(self.language.message("ui.migration-stages"))
             .id_salt("overview_lifecycle_steps")
-            .default_open(first_run)
+            .default_open(false)
             .show(ui, |ui| {
                 crate::ui::stepper(ui, &steps, colors.success, colors.info)
             });
@@ -1287,8 +1313,11 @@ impl App {
             OverviewPrimary::PlanStep => self.plan_workflow_controls(ui),
             OverviewPrimary::ConfigurePlan => {
                 ui.label(
-                    RichText::new(self.language.message("ui.begin-in-prepare-choose-the-source-and-destination-then-test-both-accounts-a8911f7278"))
-                        .size(14.0),
+                    RichText::new(
+                        self.language
+                            .message("ui.start-by-entering-the-old-and-new-accounts"),
+                    )
+                    .size(14.0),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if crate::ui::primary_button(
@@ -1313,7 +1342,8 @@ impl App {
                     self.language
                         .text("Review attention items ({})  →")
                         .replace("{}", &attention_count.to_string())
-                } else if !self.running() && next_action.destination == WorkspaceView::Mailboxes
+                } else if !self.running()
+                    && next_action.destination == WorkspaceView::Mailboxes
                     && imported_count > 0
                 {
                     self.language
@@ -1420,6 +1450,29 @@ fn overview_primary(inputs: OverviewPrimaryInputs) -> OverviewPrimary {
 
 /// Map a step position to its stepper state; `usize::MAX` means no step is
 /// current (for example, while the project is in Attention).
+/// The first migration, in the order the Plan page's primary button walks
+/// through it. Shown until a project exists.
+pub(crate) const FIRST_RUN_STEPS: [(&str, &str); 4] = [
+    ("ui.first-run-step-accounts", "ui.first-run-detail-accounts"),
+    ("ui.first-run-step-test", "ui.first-run-detail-test"),
+    ("ui.first-run-step-rehearse", "ui.first-run-detail-rehearse"),
+    ("ui.first-run-step-copy", "ui.first-run-detail-copy"),
+];
+
+/// Which first-run step is current: entering accounts until the plan is
+/// complete, then the step the Plan button offers.
+fn first_run_step(plan_complete: bool, workflow: crate::ui::app::PlanWorkflowStep) -> usize {
+    use crate::ui::app::PlanWorkflowStep;
+    if !plan_complete {
+        return 0;
+    }
+    match workflow {
+        PlanWorkflowStep::Assess | PlanWorkflowStep::TestAccounts => 1,
+        PlanWorkflowStep::DryPreflight => 2,
+        PlanWorkflowStep::StartLive => 3,
+    }
+}
+
 fn step_state(index: usize, current: usize) -> crate::ui::StepState {
     if current != usize::MAX && index < current {
         crate::ui::StepState::Done
@@ -1448,7 +1501,26 @@ fn workspace_attention_count(
 
 #[cfg(test)]
 mod tests {
-    use super::{LIFECYCLE, OverviewPrimary, OverviewPrimaryInputs, overview_primary};
+    use super::{
+        FIRST_RUN_STEPS, LIFECYCLE, OverviewPrimary, OverviewPrimaryInputs, first_run_step,
+        overview_primary,
+    };
+
+    #[test]
+    fn first_run_steps_follow_the_plan_button() {
+        use crate::ui::app::PlanWorkflowStep::*;
+        assert_eq!(first_run_step(false, StartLive), 0);
+        assert_eq!(first_run_step(true, Assess), 1);
+        assert_eq!(first_run_step(true, TestAccounts), 1);
+        assert_eq!(first_run_step(true, DryPreflight), 2);
+        assert_eq!(first_run_step(true, StartLive), 3);
+        for (title, detail) in FIRST_RUN_STEPS {
+            for language in crate::ui::language::UiLanguage::all() {
+                assert_ne!(language.message(title), title);
+                assert_ne!(language.message(detail), detail);
+            }
+        }
+    }
 
     #[test]
     fn batch_attention_prompt_counts_the_command_center_bucket() {
