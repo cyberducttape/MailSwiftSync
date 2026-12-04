@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `mailswiftsync --help` groups commands by task (Getting started, Run and
+  check migrations, Reports and proof, Planning, Administrators and
+  automation) instead of one long list, and points new users to the desktop
+  app and `doctor`.
 - **Copy support summary** on Activity now includes the version, platform,
   migration method, engine status, and the plan's next step, so a request
   for help can be answered without a back-and-forth. It still leaves out
