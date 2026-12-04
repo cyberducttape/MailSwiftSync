@@ -9,6 +9,48 @@
   report only rustls's internal error, such as
   `invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))`, without
   the server.
+- `mailswiftsync --help` groups commands by task (Getting started, Run and
+  check migrations, Reports and proof, Planning, Administrators and
+  automation) instead of one long list, and points new users to the desktop
+  app and `doctor`.
+- **Copy support summary** on Activity now includes the version, platform,
+  migration method, engine status, and the plan's next step, so a request
+  for help can be answered without a back-and-forth. It still leaves out
+  accounts, servers, passwords, and engine output.
+- Until the first project exists, Overview shows four plain steps that follow
+  the Plan button (Enter both accounts, Test both accounts, Rehearse, Copy
+  your mail); the full eight-stage lifecycle stays one click away. The
+  first-run introduction and status cards were rewritten in everyday words.
+- Plainer wording on the steps everyone sees: the Plan button reads **Test
+  both accounts** (was "Test accounts and inspect namespaces"), each step's
+  hint says what happens in everyday words ("Rehearse the migration.
+  Nothing is written to the destination."), a successful test reports
+  "Both accounts signed in and their folders were listed", and the Overview
+  and Verification introductions were rewritten. German and Indonesian
+  follow.
+- New [Move your mailbox](docs/wiki/Move-your-mailbox.md) guide for people
+  moving their own email, linked from the README and the wiki. The README
+  Quick start and five guides no longer tell you to clear a **Dry run /
+  preflight** checkbox, which the Plan page no longer has; they describe
+  the primary button's steps instead.
+- The Troubleshooting page now covers the problems people hit first: the
+  unqualified-engine banner, app-password logins per provider, connection
+  and certificate errors, and how to ask for help.
+- When testing an account fails because the server refused the sign-in,
+  the message now says what that provider needs: a Google app password for
+  Gmail, an app password for iCloud, Yahoo, AOL and Fastmail, OAuth for
+  Microsoft 365, reconnecting for OAuth accounts, or a general
+  user-name-and-password check.
+- Gmail is easier for personal accounts: the provider is now labelled
+  **Gmail / Google Workspace**, and a `@gmail.com` address selects Google
+  app-password sign-in, with a link to Google's App passwords page. Any
+  Google account card can switch between an app password and OAuth in one
+  click. Registering an OAuth client is no longer the only route on the card.
+- New iCloud Mail, Yahoo Mail and AOL Mail provider presets fill in the
+  server and explain where to create the app password. Typing an
+  `@icloud.com`, `@me.com`, `@mac.com`, `@yahoo.com`, `@ymail.com`,
+  `@rocketmail.com`, `@aol.com` or `@aim.com` address offers them. The
+  Microsoft 365 preset is now labelled **Microsoft 365 / Outlook.com**.
 - Update `sha2` 0.11.2 → 0.11.3 and `pin-project-lite` 0.2.17 → 0.2.19;
   the older versions were yanked, which failed the `cargo deny` dependency
   policy in CI.

@@ -14,10 +14,15 @@ and the documentation validation test in the same change.
 
 ## Personal Gmail
 
-- OAuth 2.0 / XOAUTH2 is the preferred authentication path.
-- An app password is a conditional fallback for an eligible Google account
-  with 2-Step Verification when Google exposes the option; it is suitable for
-  a deliberately scoped compatibility test, not a general password promise.
+- A Google app password is the practical sign-in for a personal account:
+  OAuth needs an OAuth client the user registers themselves, and an
+  unverified client in testing mode issues refresh tokens that expire after
+  seven days. The desktop app therefore selects app-password sign-in when a
+  `@gmail.com` or `@googlemail.com` address picks the Gmail preset, and keeps
+  OAuth one click away.
+- App passwords require 2-Step Verification and remain conditional: Google
+  may not offer them for an account. Their availability is not a provider
+  qualification claim.
 - A regular Google account password must not be documented as an IMAP fallback.
 
 ## Microsoft 365
@@ -40,10 +45,13 @@ While an account's Server field is empty, the desktop app offers one button
 derived from the address typed as the user (`src/provider.rs`,
 `suggest_endpoint_for_address`):
 
-- `gmail.com` and `googlemail.com` suggest the Google Workspace preset;
-  `outlook.com`, `hotmail.com`, `live.com` and `msn.com` the Microsoft 365
-  preset; `fastmail.com` and `fastmail.fm` the Fastmail preset; `zoho.com` and
-  `zohomail.com` the Zoho Mail preset.
+- `gmail.com` and `googlemail.com` suggest the Gmail / Google Workspace
+  preset (with app-password sign-in); `outlook.com`, `hotmail.com`,
+  `live.com` and `msn.com` the Microsoft 365 / Outlook.com preset;
+  `fastmail.com` and `fastmail.fm` the Fastmail preset; `zoho.com` and
+  `zohomail.com` the Zoho Mail preset; `icloud.com`, `me.com` and `mac.com`
+  the iCloud Mail preset; `yahoo.com`, `ymail.com` and `rocketmail.com` the
+  Yahoo Mail preset; `aol.com` and `aim.com` the AOL Mail preset.
 - Any other domain suggests `imap.<domain>`. Custom domains hosted by these
   providers cannot be recognized offline and get this guess too.
 - The hint is computed offline from the address alone. Nothing is looked up
