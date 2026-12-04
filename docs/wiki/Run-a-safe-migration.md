@@ -4,11 +4,11 @@
 
 Choose **Local Dovecot migration (doveadm)** when the destination is managed by Dovecot on this host and administrative access is available. MailSwiftSync then prepares a destination-side `doveadm` command using `imapc` for the remote source. Keep **Standard IMAP migration (imapsync)**, the conservative default, when the destination is another arbitrary IMAP server. Both options are under **Advanced migration settings → Migration method** on the **Plan** page; **Choose migration engine…** in that section's **Tools** row gives the guided choice.
 
-## 2. Keep Dry run / preflight checked
+## 2. Preflight comes first
 
-With **Dry run / preflight** checked, **Run preflight** validates both logins and displays the proposed folder mapping without intentionally changing the destination.
+The Plan page has one primary button that advances through **Assess configuration**, **Test both accounts**, and **Run preflight**. **Run preflight** validates both logins and displays the proposed folder mapping without intentionally changing the destination. **Start live migration** is offered only after a preflight of the unchanged plan has passed.
 
-Leave it checked for your first run. The imapsync tutorial recommends testing with a real source account and a test destination before a live run.
+Run a preflight before every first live run. The imapsync tutorial recommends testing with a real source account and a test destination before a live run.
 
 ## 3. Choose sync rules
 
@@ -59,7 +59,7 @@ Click **Run preflight** on the **Plan** page. The **Activity** page streams reda
 Only after validation succeeds and the durable project still matches the displayed source/destination identities:
 
 1. Confirm the destination is the intended mailbox.
-2. Clear **Dry run / preflight**. The workspace card on **Overview** changes from **PREFLIGHT** to **LIVE MIGRATION**, and the Plan page's primary action becomes **Start live migration**.
+2. After the preflight passes, the Plan page's primary action becomes **Start live migration**.
 3. Click **Start live migration** and complete the confirmation dialog, which names the destination and any destructive option.
 4. Keep MailSwiftSync open until **Activity** reports completion. You can request cancellation with **Stop migration** on the Plan or Activity page, or **Stop** in the header; the configured 1–720 hour execution limit also bounds an abandoned child process.
 

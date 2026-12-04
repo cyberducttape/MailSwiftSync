@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Until the first project exists, Overview shows four plain steps that follow
+  the Plan button (Enter both accounts, Test both accounts, Rehearse, Copy
+  your mail); the full eight-stage lifecycle stays one click away. The
+  first-run introduction and status cards were rewritten in everyday words.
+- Plainer wording on the steps everyone sees: the Plan button reads **Test
+  both accounts** (was "Test accounts and inspect namespaces"), each step's
+  hint says what happens in everyday words ("Rehearse the migration.
+  Nothing is written to the destination."), a successful test reports
+  "Both accounts signed in and their folders were listed", and the Overview
+  and Verification introductions were rewritten. German and Indonesian
+  follow.
+- New [Move your mailbox](docs/wiki/Move-your-mailbox.md) guide for people
+  moving their own email, linked from the README and the wiki. The README
+  Quick start and five guides no longer tell you to clear a **Dry run /
+  preflight** checkbox, which the Plan page no longer has; they describe
+  the primary button's steps instead.
+- The Troubleshooting page now covers the problems people hit first: the
+  unqualified-engine banner, app-password logins per provider, connection
+  and certificate errors, and how to ask for help.
 - When testing an account fails because the server refused the sign-in,
   the message now says what that provider needs: a Google app password for
   Gmail, an app password for iCloud, Yahoo, AOL and Fastmail, OAuth for
