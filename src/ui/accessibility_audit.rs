@@ -732,12 +732,15 @@ fn rejected_sign_ins_name_the_provider_requirement() {
     assert!(icloud.contains("needs an app password"), "{icloud}");
     // A side that signs in with OAuth is told to reconnect, not to use a password.
     app.set_account_auth(true, "oauth2");
-    let oauth = app
+    let token_refused = app
         .sign_in_failure_hint(
             "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED]",
         )
         .expect("an authentication failure gets a hint");
-    assert!(oauth.contains("Reconnect the account"), "{oauth}");
+    assert!(
+        token_refused.contains("Reconnect the account"),
+        "{token_refused}"
+    );
     // Unattributed rejections get the general hint; other failures none.
     let general = app
         .sign_in_failure_hint("IMAP authentication failed: invalid credentials")
@@ -770,7 +773,7 @@ fn live_account_test_explains_a_refused_sign_in() {
     let setting = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name} (see the doc comment)"))
     };
-    let (port, ca, user, password) = (
+    let (port, ca, user, correct_login) = (
         setting("MAILSWIFTSYNC_TEST_IMAPS_PORT"),
         setting("MAILSWIFTSYNC_TEST_IMAPS_CA"),
         setting("MAILSWIFTSYNC_TEST_IMAPS_USER"),
@@ -812,7 +815,7 @@ fn live_account_test_explains_a_refused_sign_in() {
             *bundle = ca.clone();
         }
     }
-    harness.app.form.destination_password = password.clone().into();
+    harness.app.form.destination_password = correct_login.clone().into();
 
     let test_accounts = |harness: &mut Harness, source_password: &str| {
         harness.app.form.source_password = source_password.to_owned().into();
@@ -835,7 +838,7 @@ fn live_account_test_explains_a_refused_sign_in() {
     );
     assert!(!refused.contains("my-normal-google-password"), "{refused}");
 
-    let (accepted, severity) = test_accounts(&mut harness, &password);
+    let (accepted, severity) = test_accounts(&mut harness, &correct_login);
     assert_eq!(severity, crate::StatusSeverity::Success, "{accepted}");
     assert!(harness.app.source_capabilities.is_some());
 }
