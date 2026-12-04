@@ -19,7 +19,7 @@ impl App {
             ui,
             self.language.message("ui.migration-overview"),
             self.language
-                .text("A calm, evidence-led workspace for moving mailboxes safely."),
+                .text("Move mail safely, then check that everything arrived."),
         );
         self.engine_setup_banner(ui);
         if !self.persistence_available {
@@ -1074,10 +1074,7 @@ impl App {
                 if ui
                     .add_enabled(
                         probe_enabled,
-                        egui::Button::new(
-                            self.language
-                                .message("ui.test-accounts-and-inspect-namespaces"),
-                        ),
+                        egui::Button::new(self.language.message("ui.test-both-accounts")),
                     )
                     .clicked()
                 {

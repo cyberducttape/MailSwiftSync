@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Plainer wording on the steps everyone sees: the Plan button reads **Test
+  both accounts** (was "Test accounts and inspect namespaces"), each step's
+  hint says what happens in everyday words ("Rehearse the migration.
+  Nothing is written to the destination."), a successful test reports
+  "Both accounts signed in and their folders were listed", and the Overview
+  and Verification introductions were rewritten. German and Indonesian
+  follow.
 - New [Move your mailbox](docs/wiki/Move-your-mailbox.md) guide for people
   moving their own email, linked from the README and the wiki. The README
   Quick start and five guides no longer tell you to clear a **Dry run /

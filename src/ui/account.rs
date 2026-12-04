@@ -365,7 +365,7 @@ impl App {
                     language.text(if oauth {
                         "Connect the account or provide an access token before testing it."
                     } else {
-                        "Enter the password or a saved keyring ID before testing the account."
+                        "Enter the password before testing the account."
                     })
                 ))
                 .color(if started {

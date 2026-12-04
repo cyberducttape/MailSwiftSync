@@ -24,8 +24,8 @@ to PATH or enter its complete file path in **imapsync executable**.
 
 ## Login failure (“authentication failed”, “invalid credentials”)
 
-The server refused the user name or password. The message after **Test
-accounts and inspect namespaces** says what that provider needs. Most often:
+The server refused the user name or password. The message after **Test both
+accounts** says what that provider needs. Most often:
 
 - **Gmail, iCloud, Yahoo, AOL, Fastmail:** use an **app password**, not your
   normal password. See [Move your mailbox](Move-your-mailbox.md#before-you-start)

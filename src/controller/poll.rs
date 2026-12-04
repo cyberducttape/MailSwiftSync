@@ -270,7 +270,10 @@ impl App {
                         self.source_capabilities = Some(source);
                         self.destination_capabilities = Some(destination);
                         self.capability_observation_fingerprint = Some(result.plan_fingerprint);
-                        self.set_status("Capability discovery complete", StatusSeverity::Success);
+                        self.set_status(
+                            "Both accounts signed in and their folders were listed.",
+                            StatusSeverity::Success,
+                        );
                         self.assess_plan();
                     }
                     Err(error) => self.set_status(

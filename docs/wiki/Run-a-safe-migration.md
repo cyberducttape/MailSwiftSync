@@ -6,7 +6,7 @@ Choose **Local Dovecot migration (doveadm)** when the destination is managed by 
 
 ## 2. Preflight comes first
 
-The Plan page has one primary button that advances through **Assess configuration**, **Test accounts and inspect namespaces**, and **Run preflight**. **Run preflight** validates both logins and displays the proposed folder mapping without intentionally changing the destination. **Start live migration** is offered only after a preflight of the unchanged plan has passed.
+The Plan page has one primary button that advances through **Assess configuration**, **Test both accounts**, and **Run preflight**. **Run preflight** validates both logins and displays the proposed folder mapping without intentionally changing the destination. **Start live migration** is offered only after a preflight of the unchanged plan has passed.
 
 Run a preflight before every first live run. The imapsync tutorial recommends testing with a real source account and a test destination before a live run.
 

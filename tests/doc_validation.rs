@@ -36,7 +36,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
     for control in [
         "Configure first mailbox",
         "Assess configuration",
-        "Test accounts and inspect namespaces",
+        "Test both accounts",
         "Run preflight",
         "Start live migration",
     ] {

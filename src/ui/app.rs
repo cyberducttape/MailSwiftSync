@@ -878,15 +878,17 @@ crate::ui::name_modal(ui, &modal_heading);
 
     pub(crate) fn plan_workflow_hint(step: PlanWorkflowStep) -> &'static str {
         match step {
-            PlanWorkflowStep::Assess => "Review the proposed plan before testing either account.",
+            PlanWorkflowStep::Assess => {
+                "Check that the plan is complete before testing the accounts."
+            }
             PlanWorkflowStep::TestAccounts => {
-                "Authenticate both IMAP accounts and inspect folder namespaces."
+                "Sign in to both accounts and list their folders. Nothing is copied."
             }
             PlanWorkflowStep::DryPreflight => {
-                "Run the engine's non-writing preflight after account testing."
+                "Rehearse the migration. Nothing is written to the destination."
             }
             PlanWorkflowStep::StartLive => {
-                "The exact plan passed dry preflight; live execution still requires explicit confirmation."
+                "The rehearsal passed for this exact plan. Start copying when you are ready; you will be asked to confirm."
             }
         }
     }
@@ -912,8 +914,7 @@ crate::ui::name_modal(ui, &modal_heading);
                     if self.capability_receiver.is_some() {
                         self.language.message("ui.testing-accounts")
                     } else {
-                        self.language
-                            .message("ui.test-accounts-and-inspect-namespaces")
+                        self.language.message("ui.test-both-accounts")
                     }
                 }
                 PlanWorkflowStep::DryPreflight => {
