@@ -749,6 +749,94 @@ fn rejected_sign_ins_name_the_provider_requirement() {
     );
 }
 
+/// End-to-end check of Test accounts against a real, disposable IMAPS
+/// server: a refused sign-in reaches the status line with the provider's
+/// hint, and the right password passes. Run it with a throwaway server whose
+/// leaf certificate (not itself a CA) covers both `localhost` and
+/// `127.0.0.1`, issued by the CA in `MAILSWIFTSYNC_TEST_IMAPS_CA`:
+///
+/// ```text
+/// MAILSWIFTSYNC_TEST_IMAPS_PORT=10993 MAILSWIFTSYNC_TEST_IMAPS_CA=ca.pem \
+/// MAILSWIFTSYNC_TEST_IMAPS_USER=ana@example.test \
+/// MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=correct-app-password \
+///   cargo test --bin mailswiftsync live_account_test -- --ignored
+/// ```
+#[test]
+#[ignore = "needs a disposable IMAPS server; see the doc comment"]
+fn live_account_test_explains_a_refused_sign_in() {
+    let setting = |name: &str| {
+        std::env::var(name).unwrap_or_else(|_| panic!("set {name} (see the doc comment)"))
+    };
+    let (port, ca, user, password) = (
+        setting("MAILSWIFTSYNC_TEST_IMAPS_PORT"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_CA"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_USER"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_PASSWORD"),
+    );
+    let mut harness = Harness::new(1.0, false);
+    // The source card is the Gmail preset pointed at the local server, so
+    // a refusal there must produce the Google app-password hint. The two
+    // sides use different names for the same server so the error names one.
+    harness.app.source_provider = crate::provider::ProviderPreset::GoogleWorkspace;
+    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
+    {
+        let profile = &mut harness.app.form.profile;
+        for (host, port_field, tls, auth, account, bundle, name) in [
+            (
+                &mut profile.source_host,
+                &mut profile.source_port,
+                &mut profile.source_tls,
+                &mut profile.source_auth,
+                &mut profile.source_user,
+                &mut profile.source_ca_bundle,
+                "localhost",
+            ),
+            (
+                &mut profile.destination_host,
+                &mut profile.destination_port,
+                &mut profile.destination_tls,
+                &mut profile.destination_auth,
+                &mut profile.destination_user,
+                &mut profile.destination_ca_bundle,
+                "127.0.0.1",
+            ),
+        ] {
+            *host = name.into();
+            *port_field = port.clone();
+            *tls = "imaps".into();
+            *auth = "password".into();
+            *account = user.clone();
+            *bundle = ca.clone();
+        }
+    }
+    harness.app.form.destination_password = password.clone().into();
+
+    let test_accounts = |harness: &mut Harness, source_password: &str| {
+        harness.app.form.source_password = source_password.to_owned().into();
+        harness.app.start_capability_probe();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness.app.capability_receiver.is_some() && std::time::Instant::now() < deadline {
+            harness.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.frame(Vec::new());
+        (harness.app.status.text.clone(), harness.app.status.severity)
+    };
+
+    let (refused, severity) = test_accounts(&mut harness, "my-normal-google-password");
+    assert_eq!(severity, crate::StatusSeverity::Error, "{refused}");
+    assert!(refused.contains("authentication failed"), "{refused}");
+    assert!(
+        refused.contains("Gmail needs a Google app password"),
+        "{refused}"
+    );
+    assert!(!refused.contains("my-normal-google-password"), "{refused}");
+
+    let (accepted, severity) = test_accounts(&mut harness, &password);
+    assert_eq!(severity, crate::StatusSeverity::Success, "{accepted}");
+    assert!(harness.app.source_capabilities.is_some());
+}
+
 #[test]
 fn a_fresh_plan_flags_required_account_fields_only_after_they_are_used() {
     let mut harness = Harness::new(1.0, false);
