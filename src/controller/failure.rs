@@ -391,6 +391,7 @@ fn classify_failure_text(provider: &str, error: &str) -> FailureClass {
     {
         FailureClass::Verification
     } else if [
+        "the server's certificate",
         "invalid peer certificate",
         "certificate verify failed",
         "certificate validation",

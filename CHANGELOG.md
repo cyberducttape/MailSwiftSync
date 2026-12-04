@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Certificate problems are explained in plain words and name the server:
+  an untrusted (for example self-signed) certificate, a certificate issued
+  for other names (listing the names it covers), an expired or not-yet-valid
+  certificate, or a revoked one. Before, an implicit-TLS connection could
+  report only rustls's internal error, such as
+  `invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))`, without
+  the server.
 - `mailswiftsync --help` groups commands by task (Getting started, Run and
   check migrations, Reports and proof, Planning, Administrators and
   automation) instead of one long list, and points new users to the desktop
