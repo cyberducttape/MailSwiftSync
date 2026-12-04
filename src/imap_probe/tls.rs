@@ -486,7 +486,7 @@ mod tests {
 
         let issuer = text(Refused::UnknownIssuer);
         assert!(issuer.starts_with("mail.example.com: the server's certificate"));
-        assert!(issuer.contains("self-signed"), "{issuer}");
+        assert!(issuer.contains("self-signed"));
         assert!(issuer.contains("CA bundle under Advanced connection settings"));
 
         let mismatch = text(Refused::NotValidForNameContext {
@@ -497,33 +497,25 @@ mod tests {
             ],
         });
         assert!(
-            mismatch.contains("is for *.hosting.example, hosting.example, not mail.example.com"),
-            "{mismatch}"
+            mismatch.contains("is for *.hosting.example, hosting.example, not mail.example.com")
         );
         let many = text(Refused::NotValidForNameContext {
             expected: ServerName::try_from("mail.example.com").unwrap(),
             presented: (1..=5).map(|n| format!("n{n}.example")).collect(),
         });
-        assert!(
-            many.contains("n1.example, n2.example, n3.example, …"),
-            "{many}"
-        );
-        assert!(!many.contains("n4.example"), "{many}");
+        assert!(many.contains("n1.example, n2.example, n3.example, …"));
+        assert!(!many.contains("n4.example"));
 
         assert!(text(Refused::Expired).contains("has expired"));
         assert!(text(Refused::NotValidYet).contains("date and time"));
         assert!(text(Refused::Revoked).contains("revoked"));
         let other = text(Refused::BadSignature);
-        assert!(
-            other.contains("the server's certificate was refused"),
-            "{other}"
-        );
+        assert!(other.contains("the server's certificate was refused"));
         for error in [issuer, mismatch, other] {
-            assert!(!error.contains("Other("), "{error}");
+            assert!(!error.contains("Other("));
             assert_eq!(
                 crate::controller::failure::classify_error_for_provider("generic", &error).class(),
-                crate::controller::failure::FailureClass::Configuration,
-                "{error}"
+                crate::controller::failure::FailureClass::Configuration
             );
         }
     }
