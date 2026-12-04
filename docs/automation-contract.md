@@ -24,7 +24,7 @@ The three status commands emit the versioned status automation contract:
 Use `mailswiftsync provider-qualification <source-id> <destination-id>` to
 emit the provider-pair status used by the desktop interface. Provider IDs are
 the stable values in `capabilities.toml`: `generic_imap`, `cpanel_dovecot`,
-`google_workspace`, `microsoft365`, `fastmail`, and `zoho_mail`. The command
+`google_workspace`, `microsoft365`, `fastmail`, `zoho_mail`, `icloud`, `yahoo_mail`, and `aol_mail`. The command
 emits `mailswiftsync-provider-qualification`, version `1`, including the
 qualification state, evidence digest, tested engine, limitations, and
 invalidation conditions.

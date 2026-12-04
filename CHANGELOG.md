@@ -21,6 +21,21 @@
 - The Troubleshooting page now covers the problems people hit first: the
   unqualified-engine banner, app-password logins per provider, connection
   and certificate errors, and how to ask for help.
+- When testing an account fails because the server refused the sign-in,
+  the message now says what that provider needs: a Google app password for
+  Gmail, an app password for iCloud, Yahoo, AOL and Fastmail, OAuth for
+  Microsoft 365, reconnecting for OAuth accounts, or a general
+  user-name-and-password check.
+- Gmail is easier for personal accounts: the provider is now labelled
+  **Gmail / Google Workspace**, and a `@gmail.com` address selects Google
+  app-password sign-in, with a link to Google's App passwords page. Any
+  Google account card can switch between an app password and OAuth in one
+  click. Registering an OAuth client is no longer the only route on the card.
+- New iCloud Mail, Yahoo Mail and AOL Mail provider presets fill in the
+  server and explain where to create the app password. Typing an
+  `@icloud.com`, `@me.com`, `@mac.com`, `@yahoo.com`, `@ymail.com`,
+  `@rocketmail.com`, `@aol.com` or `@aim.com` address offers them. The
+  Microsoft 365 preset is now labelled **Microsoft 365 / Outlook.com**.
 - Update `sha2` 0.11.2 → 0.11.3 and `pin-project-lite` 0.2.17 → 0.2.19;
   the older versions were yanked, which failed the `cargo deny` dependency
   policy in CI.

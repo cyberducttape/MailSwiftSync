@@ -5,6 +5,7 @@
 //! `MAILSWIFTSYNC_DEBUG_DEMO=1` fills the plan and batch queue with
 //! placeholder `.example` data, and `MAILSWIFTSYNC_DEBUG_WINDOW=WIDTHxHEIGHT`
 //! sets the initial window size. `MAILSWIFTSYNC_DEBUG_PROVIDERS=gmail-m365`
+//! (or `gmail-m365-app-password`, the Gmail card in app-password mode)
 //! selects the Google Workspace → Microsoft 365 presets with placeholder
 //! users and no session secrets; `MAILSWIFTSYNC_DEBUG_TELEMETRY=1` seeds
 //! synthetic Activity operations telemetry (`gmail-m365-connect` also opens the
@@ -25,6 +26,9 @@ pub(crate) fn apply(app: &mut App) {
     let providers = std::env::var("MAILSWIFTSYNC_DEBUG_PROVIDERS").unwrap_or_default();
     if providers.starts_with("gmail-m365") {
         providers_demo(app, providers == "gmail-m365-connect");
+        if providers == "gmail-m365-app-password" {
+            app.set_account_auth(true, "password");
+        }
     }
     if std::env::var_os("MAILSWIFTSYNC_DEBUG_TELEMETRY").is_some() {
         telemetry_demo(app);

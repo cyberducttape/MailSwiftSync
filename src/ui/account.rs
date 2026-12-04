@@ -105,6 +105,9 @@ fn browser_oauth_provider(preset: crate::ProviderPreset) -> Option<(&'static str
     }
 }
 
+/// Google's own page for creating app passwords; opened only on click.
+const GOOGLE_APP_PASSWORDS_URL: &str = "https://myaccount.google.com/apppasswords";
+
 fn default_oauth_keyring_id(source: bool, user: &str) -> String {
     format!(
         "mailswiftsync-{}-{}",
@@ -313,6 +316,18 @@ impl App {
                     .color(ui.visuals().weak_text_color()),
                 );
             }
+            if preset == crate::ProviderPreset::GoogleWorkspace
+                && !connected
+                && ui
+                    .button(language.text("Use a Google app password instead"))
+                    .on_hover_text(
+                        language
+                            .text("For personal Gmail accounts: no OAuth app registration needed."),
+                    )
+                    .clicked()
+            {
+                self.set_account_auth(source, "password");
+            }
             egui::CollapsingHeader::new(language.text("Use a temporary access token instead"))
                 .id_salt(("temporary_access_token", source))
                 .default_open(session_secret)
@@ -331,6 +346,20 @@ impl App {
                     );
                 });
         } else {
+            let google = preset == crate::ProviderPreset::GoogleWorkspace;
+            if google {
+                ui.label(
+                    RichText::new(language.text(
+                        "Enter a 16-character Google app password, not your Google account password. Turn on 2-Step Verification first, then create the app password.",
+                    ))
+                    .size(12.0)
+                    .color(colors.text_secondary),
+                );
+                ui.hyperlink_to(
+                    language.text("Create a Google app password"),
+                    GOOGLE_APP_PASSWORDS_URL,
+                );
+            }
             let password = if source {
                 &mut self.form.source_password
             } else {
@@ -339,10 +368,21 @@ impl App {
             secret_row(
                 ui,
                 language,
-                language.message("ui.password"),
+                language.message(if google {
+                    "ui.app-password"
+                } else {
+                    "ui.password"
+                }),
                 password,
                 visibility_title,
             );
+            if google
+                && ui
+                    .link(language.text("Sign in with OAuth instead"))
+                    .clicked()
+            {
+                self.set_account_auth(source, "oauth2");
+            }
             if !credential_id.is_empty() && !session_secret {
                 ui.label(
                     RichText::new(
@@ -375,6 +415,86 @@ impl App {
                 })
                 .size(12.0),
             );
+        }
+    }
+
+    /// What to try next when a server rejected an account's sign-in during
+    /// account testing. Most first-run rejections are an account password
+    /// used where the provider wants an app password, so name the provider's
+    /// requirement. Returns `None` for failures other than authentication.
+    pub(crate) fn sign_in_failure_hint(&self, error: &str) -> Option<&'static str> {
+        use crate::controller::failure::FailureClass;
+        if crate::controller::failure::classify_error_for_provider("generic", error).class()
+            != FailureClass::Authentication
+        {
+            return None;
+        }
+        let profile = &self.form.profile;
+        let destination_named = !profile.destination_host.trim().is_empty()
+            && error.contains(profile.destination_host.trim());
+        let source_named =
+            !profile.source_host.trim().is_empty() && error.contains(profile.source_host.trim());
+        // The probe prefixes its errors with the endpoint; without a match
+        // the side is unknown and only the general hint applies.
+        let side = match (source_named, destination_named) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        };
+        let (preset, oauth) = match side {
+            Some(source) => (
+                self.effective_provider(source),
+                auth_method_is_oauth(if source {
+                    &profile.source_auth
+                } else {
+                    &profile.destination_auth
+                }),
+            ),
+            None => (crate::ProviderPreset::GenericImap, false),
+        };
+        let language = self.language;
+        Some(match preset {
+            _ if oauth => language.text(
+                "The sign-in token was refused. Reconnect the account, or check that IMAP access is allowed for it.",
+            ),
+            crate::ProviderPreset::GoogleWorkspace => language.text(
+                "Gmail needs a Google app password, not your normal password. Turn on 2-Step Verification, then create one at myaccount.google.com/apppasswords.",
+            ),
+            crate::ProviderPreset::Microsoft365 => language.text(
+                "Microsoft 365 and Outlook.com do not accept passwords over IMAP. Use Connect Microsoft 365 account instead.",
+            ),
+            crate::ProviderPreset::ICloud
+            | crate::ProviderPreset::YahooMail
+            | crate::ProviderPreset::AolMail
+            | crate::ProviderPreset::Fastmail => language.text(
+                "This provider needs an app password, not your normal password. The note under Provider says where to create one.",
+            ),
+            _ => language.text(
+                "Check the user name and password. Many providers need an app password for mail programs instead of your normal password.",
+            ),
+        })
+    }
+
+    /// Switch one account between password and OAuth sign-in. A secret typed
+    /// for the other method never carries over.
+    pub(crate) fn set_account_auth(&mut self, source: bool, method: &str) {
+        let (auth, secret) = if source {
+            (
+                &mut self.form.profile.source_auth,
+                &mut self.form.source_password,
+            )
+        } else {
+            (
+                &mut self.form.profile.destination_auth,
+                &mut self.form.destination_password,
+            )
+        };
+        if auth.as_str() != method {
+            *auth = method.to_owned();
+            *secret = SecretString::default();
+        }
+        if self.plan_oauth_connect_side == Some(source) {
+            self.plan_oauth_connect_side = None;
         }
     }
 
@@ -496,6 +616,7 @@ impl App {
         let Some(suggestion) = suggest_endpoint_for_address(user) else {
             return;
         };
+        let user_text = user.clone();
         // An explicit cPanel choice means a self-hosted server, so a hosted
         // provider preset would contradict it.
         if matches!(suggestion, EndpointSuggestion::Preset(_))
@@ -527,6 +648,11 @@ impl App {
                             self.destination_provider = preset;
                         }
                         self.apply_provider_preset(source, preset);
+                        // Personal Gmail accounts cannot register an OAuth
+                        // client; an app password is their practical route.
+                        if crate::provider::is_personal_google_address(user_text.as_str()) {
+                            self.set_account_auth(source, "password");
+                        }
                     }
                     EndpointSuggestion::Host(host) => {
                         let field = if source {
