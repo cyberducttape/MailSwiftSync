@@ -12,6 +12,13 @@
   `@icloud.com`, `@me.com`, `@mac.com`, `@yahoo.com`, `@ymail.com`,
   `@rocketmail.com`, `@aol.com` or `@aim.com` address offers them. The
   Microsoft 365 preset is now labelled **Microsoft 365 / Outlook.com**.
+- Update `sha2` 0.11.2 → 0.11.3 and `pin-project-lite` 0.2.17 → 0.2.19;
+  the older versions were yanked, which failed the `cargo deny` dependency
+  policy in CI.
+- Move the container's Debian snapshot to 20261203T000000Z for `libpam*`
+  1.5.2-6+deb12u3 (CVE-2025-6020), `libzstd1` 1.5.4+dfsg2-5+deb12u1
+  (CVE-2026-124851) and `zlib1g` 1:1.2.13.dfsg-1+deb12u1 (CVE-2026-85091),
+  all HIGH, which failed the runtime image scan. Dovecot stays at `deb12u7`.
 
 ## [0.1.0-alpha.4] - 2026-11-21
 
