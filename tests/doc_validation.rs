@@ -3,6 +3,44 @@
 /// do not prove live provider evidence, controller wiring, or semantic parity
 /// between documentation and implementation.
 use std::fs;
+
+/// The Plan page has no dry-run checkbox: one primary button advances from
+/// preflight to live. Guides that tell people to clear a checkbox that does
+/// not exist strand them before their first migration.
+#[test]
+fn user_guides_describe_the_current_first_migration_controls() {
+    let guides = [
+        "README.md",
+        "docs/wiki/Home.md",
+        "docs/wiki/Install-and-first-launch.md",
+        "docs/wiki/Run-a-safe-migration.md",
+        "docs/wiki/Production-runbook.md",
+        "docs/wiki/Move-your-mailbox.md",
+        "docs/distribution/INSTALL.md",
+    ];
+    for path in guides {
+        let text = fs::read_to_string(path).unwrap();
+        for removed in ["Dry run / preflight", "Run authenticated readiness probe"] {
+            assert!(
+                !text.contains(removed),
+                "{path} names the removed control {removed:?}"
+            );
+        }
+    }
+    let guide = fs::read_to_string("docs/wiki/Move-your-mailbox.md").unwrap();
+    for control in [
+        "Configure first mailbox",
+        "Assess configuration",
+        "Test accounts and inspect namespaces",
+        "Run preflight",
+        "Start live migration",
+    ] {
+        assert!(
+            guide.contains(control),
+            "the end-user guide omits {control:?}"
+        );
+    }
+}
 use std::path::Path;
 
 #[test]

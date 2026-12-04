@@ -6,15 +6,17 @@ MailSwiftSync is a local mailbox migration control plane. It uses Dovecot's nati
 
 *Overview page of the current release with placeholder `.example` data: queue status, the recommended next step, and progress through the migration workflow and project lifecycle.*
 
+**Moving your own mailbox?** Start with [Move your mailbox](Move-your-mailbox.md), a short guide that needs no IMAP knowledge.
+
 ## Start here
 
 1. Install local `doveadm` on the Dovecot destination controller, or install `imapsync` for the fallback path. Remote Dovecot execution is unavailable until a secret-safe broker exists.
 2. Open MailSwiftSync and select a migration project under **Projects**, or start a new plan.
-3. On **Plan**, choose the engine and leave **Dry run / preflight** checked.
+3. On **Plan**, choose the engine (the default suits most IMAP-to-IMAP moves).
 4. Enter the source and destination account details.
 5. Click **Preview command** and check the servers and usernames in the redacted command.
-6. Click **Run preflight** against a test destination mailbox. The engine runs without changing the destination.
-7. Confirm the mailbox is **Ready** and the preflight plan still matches the current fields. Only then clear **Dry run / preflight** and click **Start live migration**, which asks for confirmation. Changing endpoints, users, engine, TLS, ports, or controlled options requires another preflight.
+6. Click the primary button through **Assess configuration** and **Test accounts and inspect namespaces**, then **Run preflight** against a test destination mailbox. The engine runs without changing the destination.
+7. Confirm the mailbox is **Ready** and the preflight plan still matches the current fields. Only then does the primary button become **Start live migration**, which asks for confirmation. Changing endpoints, users, engine, TLS, ports, or controlled options requires another preflight.
 
 ![Migration plan page — Default dark theme](assets/migration-plan.png)
 

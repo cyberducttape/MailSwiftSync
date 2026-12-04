@@ -162,8 +162,8 @@ then, install the verified package files directly.
    `mailswiftsync-x86_64-pc-windows-msvc.exe`.
 
 8. If the engine is not on `PATH`, enter its absolute path in **imapsync executable**
-   on the **Plan** page. Keep **Dry run / preflight** checked, test with a representative destination
-   mailbox, and only then approve a live pilot.
+   on the **Plan** page. Run preflight against a representative destination
+   mailbox first; **Start live migration** is offered only after it passes.
 
 ## Operational suitability
 

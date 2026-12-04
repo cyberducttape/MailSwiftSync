@@ -28,10 +28,13 @@ engine that copies the mail. Run it again at any time to update.
 
 **2. Open MailSwiftSync** from your applications menu, or run `mailswiftsync`.
 
-**3. Migrate one mailbox:** on **Overview**, click **Configure first mailbox**,
-fill in the source and destination accounts, and click **Run preflight**. When
-the preflight looks right, clear **Dry run / preflight** and click
-**Start live migration**. Nothing is ever deleted from the source mailbox.
+**3. Migrate one mailbox:** on **Overview**, click **Configure first mailbox**
+and fill in the source and destination accounts. Then click the one blue
+button on the **Plan** page each time it changes: **Assess configuration**,
+**Test accounts and inspect namespaces**, **Run preflight** (a test run that
+writes nothing), and finally **Start live migration**, which asks you to
+confirm. Nothing is ever deleted from the source mailbox. Step-by-step:
+[Move your mailbox](docs/wiki/Move-your-mailbox.md).
 
 Something not working? Run `mailswiftsync doctor` for a setup check, or see
 [Install](#install) for manual and packaged installation.
@@ -249,18 +252,18 @@ behavior. The alpha release provides Debian and RPM packages with signed checksu
 x86_64 and aarch64, portable archives, and the pinned container image; signed
 APT and RPM repository metadata remain future release work.
 
-If `imapsync` is not on your PATH, enter its absolute path in **imapsync executable** in the **imapsync options** card on the **Plan** page. Begin with **Dry run / preflight** checked and a test destination mailbox. Tagged releases build Linux, Windows, and macOS artifacts in GitHub Actions; if no release artifact is available for your platform, Rust/Cargo remains the developer installation path. Release artifacts include SHA-256 checksums.
+If `imapsync` is not on your PATH, enter its absolute path in **imapsync executable** in the **imapsync options** card on the **Plan** page. Begin with a test destination mailbox: a live migration is only offered after a preflight of the same plan has passed. Tagged releases build Linux, Windows, and macOS artifacts in GitHub Actions; if no release artifact is available for your platform, Rust/Cargo remains the developer installation path. Release artifacts include SHA-256 checksums.
 
 ### 3. First migration
 
 1. On **Plan**, open **Advanced migration settings → Migration method**. Keep **Standard IMAP migration (imapsync)** for arbitrary IMAP endpoints; choose **Local Dovecot migration (doveadm)** only when the destination is managed by Dovecot on this host and administrative access is available. **Choose migration engine…** in the same section explains the choice.
 2. On **Plan**, enter source details in the left card and destination details in the right card.
    For imapsync, destination transport is typed separately: implicit TLS defaults to port 993 and STARTTLS defaults to port 143; enter an explicit destination port when the provider uses a nonstandard endpoint.
-3. Leave **Dry run / preflight** checked and click **Preview command** to review the redacted command.
-4. Click **Run preflight** and inspect the **Activity** log for successful access and folder mapping.
-5. Only then clear **Dry run / preflight**, click **Start live migration**, and complete the confirmation.
+3. Click **Preview command** to review the redacted command.
+4. Click the primary button as it advances through **Assess configuration**, **Test accounts and inspect namespaces**, and **Run preflight**, and inspect the **Activity** log for successful access and folder mapping. Preflight never writes to the destination.
+5. Only after that preflight passes does the button become **Start live migration**; click it and complete the confirmation. Changing the plan afterwards requires a new preflight.
 
-In imapsync mode, click **Run authenticated readiness probe** on the **Plan** page before a pilot to verify certificates and credentials, refresh post-auth capabilities such as QRESYNC, CONDSTORE, UIDPLUS, and SPECIAL-USE, and inspect namespace/folder listing. The visible capability-discovery dialog presents the comprehensive IMAPS inventory probe; live admission performs a lighter certificate-verified authentication/NOOP probe for encrypted plans and does not repeat full folder discovery. Plain plans use the selected engine's preflight only after explicit cleartext acknowledgement. In Dovecot mode, preflight lists the remote `imapc` source and checks the local destination userdb with `doveadm user`; it deliberately avoids enumerating the target mailbox store before the first sync because early access can cause GUID/UIDVALIDITY conflicts or make Dovecot synchronization fail. Quota capacity still requires administrative review where it is not exposed by the configured Dovecot setup.
+In imapsync mode, **Test accounts and inspect namespaces** on the **Plan** page runs before a pilot to verify certificates and credentials, refresh post-auth capabilities such as QRESYNC, CONDSTORE, UIDPLUS, and SPECIAL-USE, and inspect namespace/folder listing. The visible capability-discovery dialog presents the comprehensive IMAPS inventory probe; live admission performs a lighter certificate-verified authentication/NOOP probe for encrypted plans and does not repeat full folder discovery. Plain plans use the selected engine's preflight only after explicit cleartext acknowledgement. In Dovecot mode, preflight lists the remote `imapc` source and checks the local destination userdb with `doveadm user`; it deliberately avoids enumerating the target mailbox store before the first sync because early access can cause GUID/UIDVALIDITY conflicts or make Dovecot synchronization fail. Quota capacity still requires administrative review where it is not exposed by the configured Dovecot setup.
 
 The desktop currently owns its migration controller: closing the window cannot leave a run continuing in the background. If a close is requested during an active migration, MailSwiftSync cancels that close and directs the operator to **Activity** to stop the run safely; wait for a terminal state before closing. For work that must outlive a desktop session, use the GUI-independent `supervise` controller under an external service manager, following the [service deployment guide](docs/distribution/SERVICE.md). Do not run the GUI and supervisor against the same state ledger concurrently.
 
@@ -616,6 +619,8 @@ cargo build --release
 ## Documentation
 
 MailSwiftSync is distributed under the [MIT License](LICENSE).
+
+Moving your own mailbox? Read [Move your mailbox](docs/wiki/Move-your-mailbox.md), a short plain-language guide.
 
 Begin with the [MailSwiftSync Wiki](docs/wiki/Home.md) for illustrated, step-by-step setup and migration guidance.
 

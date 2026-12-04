@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New [Move your mailbox](docs/wiki/Move-your-mailbox.md) guide for people
+  moving their own email, linked from the README and the wiki. The README
+  Quick start and five guides no longer tell you to clear a **Dry run /
+  preflight** checkbox, which the Plan page no longer has; they describe
+  the primary button's steps instead.
+
 ## [0.1.0-alpha.4] - 2026-11-21
 
 Third technical preview: easier setup on more platforms and hardened
