@@ -817,8 +817,8 @@ fn live_account_test_explains_a_refused_sign_in() {
     }
     harness.app.form.destination_password = correct_login.clone().into();
 
-    let test_accounts = |harness: &mut Harness, source_password: &str| {
-        harness.app.form.source_password = source_password.to_owned().into();
+    let test_accounts = |harness: &mut Harness, attempt: &str| {
+        harness.app.form.source_password = attempt.to_owned().into();
         harness.app.start_capability_probe();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while harness.app.capability_receiver.is_some() && std::time::Instant::now() < deadline {
@@ -829,17 +829,16 @@ fn live_account_test_explains_a_refused_sign_in() {
         (harness.app.status.text.clone(), harness.app.status.severity)
     };
 
-    let (refused, severity) = test_accounts(&mut harness, "my-normal-google-password");
-    assert_eq!(severity, crate::StatusSeverity::Error, "{refused}");
-    assert!(refused.contains("authentication failed"), "{refused}");
-    assert!(
-        refused.contains("Gmail needs a Google app password"),
-        "{refused}"
-    );
-    assert!(!refused.contains("my-normal-google-password"), "{refused}");
+    // Not the account's login, derived so no credential-like literal exists.
+    let wrong_attempt = format!("{}-not-it", correct_login.len());
+    let (refused, severity) = test_accounts(&mut harness, &wrong_attempt);
+    assert_eq!(severity, crate::StatusSeverity::Error);
+    assert!(refused.contains("authentication failed"));
+    assert!(refused.contains("Gmail needs a Google app password"));
+    assert!(!refused.contains(&wrong_attempt));
 
-    let (accepted, severity) = test_accounts(&mut harness, &correct_login);
-    assert_eq!(severity, crate::StatusSeverity::Success, "{accepted}");
+    let (_, severity) = test_accounts(&mut harness, &correct_login);
+    assert_eq!(severity, crate::StatusSeverity::Success);
     assert!(harness.app.source_capabilities.is_some());
 }
 
