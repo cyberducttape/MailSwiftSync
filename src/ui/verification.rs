@@ -10,7 +10,8 @@ impl App {
         crate::ui::page_header(
             ui,
             self.language.message("ui.verification"),
-            self.language.message("ui.do-not-trust-a-completed-process-until-the-destination-reconciles-with-the-source"),
+            self.language
+                .message("ui.a-finished-copy-is-not-proof-mailswiftsync-compares-both-accounts"),
         );
         if self.active_project_id().is_none() {
             crate::ui::card(ui, |ui| {
