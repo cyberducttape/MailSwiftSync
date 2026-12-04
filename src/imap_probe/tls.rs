@@ -215,6 +215,10 @@ pub(super) fn connect_tls_stream_inner(
         configuration_error(format!("{host}: TLS configuration failed: {error}"))
     })?;
     let mut stream = StreamOwned::new(connection, DeadlineSocket::new(tcp, session_deadline));
+    // Finish the handshake before the greeting, as STARTTLS does, so a
+    // refused certificate is reported for this host in plain words rather
+    // than surfacing from the first read.
+    complete_tls_handshake(&mut stream, host, budget)?;
     refresh_socket_timeout(&stream.sock.tcp, budget).map_err(|error| {
         ImapError::io(
             format!("{host}: could not set TLS I/O timeout: {error}"),
@@ -275,6 +279,15 @@ fn complete_tls_handshake_until(
                 super::wait_for_io_retry(deadline, budget.map(|budget| budget.cancel));
             }
             Err(error) => {
+                if let Some(rustls::Error::InvalidCertificate(certificate)) = error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+                {
+                    return Err(certificate_error(certificate_failure_text(
+                        host,
+                        certificate,
+                    )));
+                }
                 return Err(handshake_error(
                     format!("{host}: TLS handshake failed: {error}"),
                     &error,
@@ -358,6 +371,71 @@ fn configuration_error(detail: String) -> ImapError {
     ImapError::new(ImapErrorKind::Configuration, detail)
 }
 
+/// Why a server's certificate was refused, in words a mailbox owner can act
+/// on. Every message names the host and contains "the server's
+/// certificate", which failure classification treats as configuration.
+pub(super) fn certificate_failure_text(host: &str, error: &rustls::CertificateError) -> String {
+    use rustls::CertificateError as Refused;
+    match error {
+        Refused::UnknownIssuer => format!(
+            "{host}: the server's certificate is not from a trusted authority (it may be self-signed). Use the server name your provider documents, or add your organization's CA bundle under Advanced connection settings."
+        ),
+        Refused::NotValidForNameContext { presented, .. } if !presented.is_empty() => {
+            let shown = presented
+                .iter()
+                .take(3)
+                .map(|name| presented_name(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if presented.len() > 3 { ", …" } else { "" };
+            // `host` is the endpoint; compare the name without its port.
+            let name = host
+                .rsplit_once(':')
+                .filter(|(name, port)| {
+                    !name.contains(':')
+                        && !port.is_empty()
+                        && port.bytes().all(|byte| byte.is_ascii_digit())
+                })
+                .map_or(host, |(name, _)| name);
+            format!(
+                "{host}: the server's certificate is for {shown}{more}, not {name}. Use a server name the certificate covers, as your provider documents."
+            )
+        }
+        Refused::NotValidForName | Refused::NotValidForNameContext { .. } => format!(
+            "{host}: the server's certificate is for a different server name. Use the server name your provider documents."
+        ),
+        Refused::Expired | Refused::ExpiredContext { .. } => format!(
+            "{host}: the server's certificate has expired. Check this computer's date and time; if it is right, ask your provider to renew the certificate."
+        ),
+        Refused::NotValidYet | Refused::NotValidYetContext { .. } => format!(
+            "{host}: the server's certificate is not valid yet. Check this computer's date and time."
+        ),
+        Refused::Revoked => {
+            format!("{host}: the server's certificate has been revoked. Contact your provider.")
+        }
+        other => {
+            // Keep the technical reason for support, without rustls's
+            // wrapper names.
+            let detail = other.to_string();
+            let detail = detail
+                .trim_start_matches("Other(OtherError(")
+                .trim_end_matches("))");
+            format!(
+                "{host}: the server's certificate was refused; ask your provider which server name to use. Technical detail: {detail}."
+            )
+        }
+    }
+}
+
+/// rustls reports presented names in their debug form, such as
+/// `DnsName("mail.example.com")`; show only the name.
+fn presented_name(name: &str) -> &str {
+    match (name.find('"'), name.rfind('"')) {
+        (Some(start), Some(end)) if end > start => &name[start + 1..end],
+        _ => name,
+    }
+}
+
 fn certificate_error(detail: String) -> ImapError {
     ImapError::new(ImapErrorKind::Certificate, detail)
 }
@@ -397,7 +475,58 @@ fn certificate_matches_pin(certificate: &[u8], expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{certificate_matches_pin, complete_tls_handshake_until};
+    use super::{certificate_failure_text, certificate_matches_pin, complete_tls_handshake_until};
+
+    #[test]
+    fn refused_certificates_are_explained_in_plain_words() {
+        use rustls::CertificateError as Refused;
+        use rustls::pki_types::ServerName;
+        let host = "mail.example.com";
+        let text = |error: Refused| certificate_failure_text(host, &error);
+
+        let issuer = text(Refused::UnknownIssuer);
+        assert!(issuer.starts_with("mail.example.com: the server's certificate"));
+        assert!(issuer.contains("self-signed"), "{issuer}");
+        assert!(issuer.contains("CA bundle under Advanced connection settings"));
+
+        let mismatch = text(Refused::NotValidForNameContext {
+            expected: ServerName::try_from("mail.example.com").unwrap(),
+            presented: vec![
+                r#"DnsName("*.hosting.example")"#.into(),
+                "hosting.example".into(),
+            ],
+        });
+        assert!(
+            mismatch.contains("is for *.hosting.example, hosting.example, not mail.example.com"),
+            "{mismatch}"
+        );
+        let many = text(Refused::NotValidForNameContext {
+            expected: ServerName::try_from("mail.example.com").unwrap(),
+            presented: (1..=5).map(|n| format!("n{n}.example")).collect(),
+        });
+        assert!(
+            many.contains("n1.example, n2.example, n3.example, …"),
+            "{many}"
+        );
+        assert!(!many.contains("n4.example"), "{many}");
+
+        assert!(text(Refused::Expired).contains("has expired"));
+        assert!(text(Refused::NotValidYet).contains("date and time"));
+        assert!(text(Refused::Revoked).contains("revoked"));
+        let other = text(Refused::BadSignature);
+        assert!(
+            other.contains("the server's certificate was refused"),
+            "{other}"
+        );
+        for error in [issuer, mismatch, other] {
+            assert!(!error.contains("Other("), "{error}");
+            assert_eq!(
+                crate::controller::failure::classify_error_for_provider("generic", &error).class(),
+                crate::controller::failure::FailureClass::Configuration,
+                "{error}"
+            );
+        }
+    }
     use crate::imap_probe::MessageFetchBudget;
     use rustls::pki_types::ServerName;
     use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};

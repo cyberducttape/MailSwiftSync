@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Certificate problems are explained in plain words and name the server:
+  an untrusted (for example self-signed) certificate, a certificate issued
+  for other names (listing the names it covers), an expired or not-yet-valid
+  certificate, or a revoked one. Before, an implicit-TLS connection could
+  report only rustls's internal error, such as
+  `invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))`, without
+  the server.
 ## [0.1.0-alpha.4] - 2026-11-21
 
 Third technical preview: easier setup on more platforms and hardened
