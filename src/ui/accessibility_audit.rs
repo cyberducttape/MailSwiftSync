@@ -653,6 +653,32 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
 }
 
 #[test]
+fn the_support_summary_helps_without_identifying_the_accounts() {
+    let mut harness = Harness::new(1.0, false);
+    let app = &mut harness.app;
+    app.form.profile.source_host = "imap.private-source.example".into();
+    app.form.profile.source_user = "ana@private-source.example".into();
+    app.form.profile.destination_host = "imap.private-destination.example".into();
+    app.form.source_password = "correct horse battery staple".to_owned().into();
+    app.engine_presence = crate::ui::engine::EnginePresence::Unqualified("2.229".into());
+
+    let summary = app.support_summary();
+    assert!(summary.contains(env!("CARGO_PKG_VERSION")), "{summary}");
+    assert!(summary.contains(std::env::consts::OS), "{summary}");
+    assert!(
+        summary.contains("imapsync 2.229, not the qualified version"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("Next plan step: assess configuration"),
+        "{summary}"
+    );
+    for private in ["private-source", "private-destination", "ana@", "battery"] {
+        assert!(!summary.contains(private), "{private} leaked:\n{summary}");
+    }
+}
+
+#[test]
 fn google_accounts_can_switch_between_oauth_and_an_app_password() {
     let mut harness = Harness::new(1.0, false);
     harness.app.active_view = WorkspaceView::Plan;

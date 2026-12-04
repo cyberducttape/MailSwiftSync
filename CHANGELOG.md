@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Copy support summary** on Activity now includes the version, platform,
+  migration method, engine status, and the plan's next step, so a request
+  for help can be answered without a back-and-forth. It still leaves out
+  accounts, servers, passwords, and engine output.
 - Until the first project exists, Overview shows four plain steps that follow
   the Plan button (Enter both accounts, Test both accounts, Rehearse, Copy
   your mail); the full eight-stage lifecycle stays one click away. The
