@@ -634,7 +634,10 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
             .join("\n")
     };
     let shown = text(&mut harness);
-    assert!(shown.contains("Use Google Workspace settings"), "{shown}");
+    assert!(
+        shown.contains("Use Gmail / Google Workspace settings"),
+        "{shown}"
+    );
     assert!(shown.contains("Use server imap.example.org"), "{shown}");
     // Custom domains also get the opt-in lookup; known providers do not.
     assert!(
@@ -673,6 +676,196 @@ fn the_support_summary_helps_without_identifying_the_accounts() {
     for private in ["private-source", "private-destination", "ana@", "battery"] {
         assert!(!summary.contains(private), "{private} leaked:\n{summary}");
     }
+}
+
+#[test]
+fn google_accounts_can_switch_between_oauth_and_an_app_password() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Plan;
+    harness.app.source_provider = crate::provider::ProviderPreset::GoogleWorkspace;
+    harness
+        .app
+        .apply_provider_preset(true, crate::provider::ProviderPreset::GoogleWorkspace);
+    harness.app.form.profile.source_user = "ana@gmail.com".into();
+    harness
+        .app
+        .form
+        .profile
+        .source_oauth_refresh_credential_id
+        .clear();
+    let text = |harness: &mut Harness| {
+        harness
+            .tree()
+            .values()
+            .filter_map(|node| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let before_switch = text(&mut harness);
+    assert!(
+        before_switch.contains("Use a Google app password instead"),
+        "{before_switch}"
+    );
+    assert!(
+        !before_switch.contains("Create a Google app password"),
+        "{before_switch}"
+    );
+
+    harness.app.set_account_auth(true, "password");
+    assert_eq!(harness.app.form.profile.source_auth, "password");
+    let after_switch = text(&mut harness);
+    assert!(
+        after_switch.contains("Create a Google app password"),
+        "{after_switch}"
+    );
+    assert!(after_switch.contains("App password"), "{after_switch}");
+    assert!(
+        after_switch.contains("Sign in with OAuth instead"),
+        "{after_switch}"
+    );
+    assert!(
+        !after_switch.contains("Use a Google app password instead"),
+        "{after_switch}"
+    );
+
+    // A secret typed for one method never carries over to the other.
+    harness.app.form.source_password = "abcd efgh ijkl mnop".to_owned().into();
+    harness.app.set_account_auth(true, "oauth2");
+    assert!(harness.app.form.source_password.is_empty());
+    assert_eq!(harness.app.form.profile.source_auth, "oauth2");
+}
+
+#[test]
+fn rejected_sign_ins_name_the_provider_requirement() {
+    use crate::provider::ProviderPreset;
+    let mut harness = Harness::new(1.0, false);
+    let app = &mut harness.app;
+    app.source_provider = ProviderPreset::GoogleWorkspace;
+    app.apply_provider_preset(true, ProviderPreset::GoogleWorkspace);
+    app.set_account_auth(true, "password");
+    app.destination_provider = ProviderPreset::ICloud;
+    app.apply_provider_preset(false, ProviderPreset::ICloud);
+
+    let gmail = app
+        .sign_in_failure_hint(
+            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
+        )
+        .expect("an authentication failure gets a hint");
+    assert!(gmail.contains("Google app password"), "{gmail}");
+    let icloud = app
+        .sign_in_failure_hint("imap.mail.me.com: IMAP authentication failed: a002 NO LOGIN failed")
+        .expect("an authentication failure gets a hint");
+    assert!(icloud.contains("needs an app password"), "{icloud}");
+    // A side that signs in with OAuth is told to reconnect, not to use a password.
+    app.set_account_auth(true, "oauth2");
+    let token_refused = app
+        .sign_in_failure_hint(
+            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED]",
+        )
+        .expect("an authentication failure gets a hint");
+    assert!(
+        token_refused.contains("Reconnect the account"),
+        "{token_refused}"
+    );
+    // Unattributed rejections get the general hint; other failures none.
+    let general = app
+        .sign_in_failure_hint("IMAP authentication failed: invalid credentials")
+        .expect("an authentication failure gets a hint");
+    assert!(
+        general.contains("Check the user name and password"),
+        "{general}"
+    );
+    assert_eq!(
+        app.sign_in_failure_hint("imap.gmail.com: connection timed out"),
+        None
+    );
+}
+
+/// End-to-end check of Test accounts against a real, disposable IMAPS
+/// server: a refused sign-in reaches the status line with the provider's
+/// hint, and the right password passes. Run it with a throwaway server whose
+/// leaf certificate (not itself a CA) covers both `localhost` and
+/// `127.0.0.1`, issued by the CA in `MAILSWIFTSYNC_TEST_IMAPS_CA`:
+///
+/// ```text
+/// MAILSWIFTSYNC_TEST_IMAPS_PORT=10993 MAILSWIFTSYNC_TEST_IMAPS_CA=ca.pem \
+/// MAILSWIFTSYNC_TEST_IMAPS_USER=ana@example.test \
+/// MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=correct-app-password \
+///   cargo test --bin mailswiftsync live_account_test -- --ignored
+/// ```
+#[test]
+#[ignore = "needs a disposable IMAPS server; see the doc comment"]
+fn live_account_test_explains_a_refused_sign_in() {
+    let setting = |name: &str| {
+        std::env::var(name).unwrap_or_else(|_| panic!("set {name} (see the doc comment)"))
+    };
+    let (port, ca, user, correct_login) = (
+        setting("MAILSWIFTSYNC_TEST_IMAPS_PORT"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_CA"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_USER"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_PASSWORD"),
+    );
+    let mut harness = Harness::new(1.0, false);
+    // The source card is the Gmail preset pointed at the local server, so
+    // a refusal there must produce the Google app-password hint. The two
+    // sides use different names for the same server so the error names one.
+    harness.app.source_provider = crate::provider::ProviderPreset::GoogleWorkspace;
+    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
+    {
+        let profile = &mut harness.app.form.profile;
+        for (host, port_field, tls, auth, account, bundle, name) in [
+            (
+                &mut profile.source_host,
+                &mut profile.source_port,
+                &mut profile.source_tls,
+                &mut profile.source_auth,
+                &mut profile.source_user,
+                &mut profile.source_ca_bundle,
+                "localhost",
+            ),
+            (
+                &mut profile.destination_host,
+                &mut profile.destination_port,
+                &mut profile.destination_tls,
+                &mut profile.destination_auth,
+                &mut profile.destination_user,
+                &mut profile.destination_ca_bundle,
+                "127.0.0.1",
+            ),
+        ] {
+            *host = name.into();
+            *port_field = port.clone();
+            *tls = "imaps".into();
+            *auth = "password".into();
+            *account = user.clone();
+            *bundle = ca.clone();
+        }
+    }
+    harness.app.form.destination_password = correct_login.clone().into();
+
+    let test_accounts = |harness: &mut Harness, attempt: &str| {
+        harness.app.form.source_password = attempt.to_owned().into();
+        harness.app.start_capability_probe();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness.app.capability_receiver.is_some() && std::time::Instant::now() < deadline {
+            harness.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.frame(Vec::new());
+        (harness.app.status.text.clone(), harness.app.status.severity)
+    };
+
+    // Not the account's login, derived so no credential-like literal exists.
+    let wrong_attempt = format!("{}-not-it", correct_login.len());
+    let (refused, severity) = test_accounts(&mut harness, &wrong_attempt);
+    assert_eq!(severity, crate::StatusSeverity::Error);
+    assert!(refused.contains("authentication failed"));
+    assert!(refused.contains("Gmail needs a Google app password"));
+    assert!(!refused.contains(&wrong_attempt));
+
+    let (_, severity) = test_accounts(&mut harness, &correct_login);
+    assert_eq!(severity, crate::StatusSeverity::Success);
+    assert!(harness.app.source_capabilities.is_some());
 }
 
 #[test]
