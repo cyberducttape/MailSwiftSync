@@ -53,7 +53,8 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide.contains("Browser sign-in with a registered OAuth app"));
     assert!(guide.contains("Complete the sign-in method shown for that provider"));
     assert!(guide_flat.contains("If the new mailbox is a local Dovecot account"));
-    assert!(guide_flat.contains("You do not enter a destination server, password, or port"));
+    assert!(guide_flat.contains("you do not enter a destination server, password, or port"));
+    assert!(guide_flat.contains("If you chose the IMAP-to-IMAP route and skipped installation"));
     assert!(!guide.contains("Enter the password or app password"));
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();

@@ -42,8 +42,8 @@ mailbox is a local Dovecot account on this computer, you can skip imapsync;
 choose **Local Dovecot migration (doveadm)** in **Plan → Advanced migration
 settings** and make sure `doveadm` is installed.
 
-If you skipped it, MailSwiftSync shows an **Install imapsync 2.314** button
-when it starts. Click it.
+If you chose the IMAP-to-IMAP route and skipped installation, click the
+**Install imapsync 2.314** button in MailSwiftSync.
 
 ## 2. Enter the two accounts
 
@@ -56,11 +56,10 @@ when it starts. Click it.
 4. Complete the sign-in method shown for that provider: connect in the browser
    when offered, or enter the password or app password for password-based
    sign-in.
-5. Do the same in **Destination account** (the new mailbox).
-
-For a local Dovecot destination, the card instead says **Local Dovecot
-destination**. You do not enter a destination server, password, or port; the
-local `doveadm` command writes to the selected Dovecot user.
+5. For an IMAP destination, repeat these steps in **Destination account** (the
+   new mailbox). For a local Dovecot destination, the card says **Local
+   Dovecot destination**; you do not enter a destination server, password, or
+   port. The local `doveadm` command writes to the selected Dovecot user.
 
 You can leave everything under **Advanced** alone.
 
