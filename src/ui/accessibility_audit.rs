@@ -297,6 +297,29 @@ fn every_interactive_control_has_an_accessible_name() {
 }
 
 #[test]
+fn empty_workspace_overview_keeps_the_first_action_and_hides_empty_status_cards() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Overview;
+    let nodes = harness.tree();
+    let text = nodes
+        .values()
+        .filter_map(|node| node.label().or_else(|| node.value()))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        text.contains("Configure first mailbox"),
+        "first-run overview must expose its primary action:\n{text}"
+    );
+    for empty_state in ["No project yet", "None configured", "Not available"] {
+        assert!(
+            !text.contains(empty_state),
+            "empty workspace should not show redundant status {empty_state:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn controls_stay_named_at_double_scale_in_high_contrast() {
     let failures = audit(2.0, true);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
