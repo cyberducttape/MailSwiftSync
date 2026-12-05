@@ -1110,7 +1110,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.assess_plan();
+                    self.assess_plan_on_request();
                 }
                 if self.active_project_id().is_none()
                     && ui

@@ -241,7 +241,9 @@ impl App {
                 self.capability_probe_request_id = None;
                 self.capability_probe_fingerprint = None;
                 self.set_status(
-                    format!("Preflight discovery failed: capability {WORKER_STOPPED_UNEXPECTEDLY}"),
+                    format!(
+                        "Testing the accounts failed: capability {WORKER_STOPPED_UNEXPECTEDLY}"
+                    ),
                     StatusSeverity::Error,
                 );
                 None
@@ -278,8 +280,8 @@ impl App {
                     }
                     Err(error) => {
                         let message = match self.sign_in_failure_hint(&error) {
-                            Some(hint) => format!("Preflight discovery failed: {error}. {hint}"),
-                            None => format!("Preflight discovery failed: {error}"),
+                            Some(hint) => format!("Testing the accounts failed: {error}. {hint}"),
+                            None => format!("Testing the accounts failed: {error}"),
                         };
                         self.set_status(message, StatusSeverity::Error);
                     }
@@ -751,7 +753,7 @@ mod tests {
                     Some(crate::plan_fingerprint_digest(&app.form.plan_fingerprint()));
                 stop_worker(sender, panic);
                 app.poll();
-                assert_released(app, "Preflight discovery failed");
+                assert_released(app, "Testing the accounts failed");
                 assert!(app.capability_probe_request_id.is_none());
                 assert!(app.capability_probe_fingerprint.is_none());
             });

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Pressing **Assess configuration** (or **Refresh assessment**) now says
+  what it found: what the plan still needs, or "The plan is complete. Next:
+  Test both accounts". Before, the status line just read "Idle".
+- A passed rehearsal reports "Rehearsal passed. Nothing was written to the
+  destination." instead of "Preflight completed successfully", and a failed
+  account test starts "Testing the accounts failed" instead of "Preflight
+  discovery failed", matching the buttons' wording.
+- New live end-to-end test (`live_first_migration_runs_from_the_plan_button_to_a_verified_copy`,
+  ignored by default) presses the Plan button through every step against a
+  disposable IMAPS server with imapsync 2.314, as a first-time user would, and
+  requires each step to succeed and the copy to finish verified.
 - The simplified first-run Overview again shows the process-ownership review
   when an earlier migration process could not be verified. That gate is
   restored at startup even with no project open, and it is the only way to

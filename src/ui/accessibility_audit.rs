@@ -19,6 +19,7 @@ use crate::ui::WorkspaceView;
 use eframe::App as EframeApp;
 use eframe::egui::{self, Context, Event, Key, Modifiers, Pos2, RawInput, Rect, accesskit};
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
 const SCREEN: egui::Vec2 = egui::Vec2::new(1_280.0, 900.0);
 
@@ -89,6 +90,47 @@ impl Harness {
             }
         }
         (nodes, focus)
+    }
+
+    /// Press the button whose accessible name is exactly `label`, the way a
+    /// screen reader does, then run one more frame so the click is handled.
+    fn click(&mut self, label: &str) {
+        let nodes = self.tree();
+        let target = nodes
+            .iter()
+            .find(|(_, node)| node.role() == accesskit::Role::Button && node.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| {
+                let buttons = nodes
+                    .values()
+                    .filter(|node| node.role() == accesskit::Role::Button)
+                    .filter_map(|node| node.label())
+                    .collect::<Vec<_>>();
+                panic!("no button named {label:?}; buttons: {buttons:?}")
+            });
+        self.frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            },
+        )]);
+        self.frame(Vec::new());
+    }
+
+    /// Run frames until `done` holds, as the app does while work is in flight.
+    fn wait_until(&mut self, what: &str, limit: Duration, done: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + limit;
+        while !done(&self.app) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}; status: {}",
+                self.app.status.text
+            );
+            self.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Press Tab `count` times and record the focused node after each press.
@@ -937,6 +979,190 @@ fn live_account_test_explains_a_refused_sign_in() {
     let (_, severity) = test_accounts(&mut harness, &correct_login);
     assert_eq!(severity, crate::StatusSeverity::Success);
     assert!(harness.app.source_capabilities.is_some());
+}
+
+/// End to end, the way a first-time user moves one mailbox: fill in both
+/// accounts, then press the Plan page's one primary button until the copy is
+/// done (Test both accounts, Rehearse, Start live migration and its
+/// confirmation), and check that the run finished verified. Run it against a
+/// disposable IMAPS server whose leaf certificate covers `localhost` and
+/// `127.0.0.1` (issued by the CA below), with mail in the source account, an
+/// empty destination account, and imapsync 2.314:
+///
+/// ```text
+/// MAILSWIFTSYNC_TEST_IMAPS_PORT=10994 MAILSWIFTSYNC_TEST_IMAPS_CA=ca.pem \
+/// MAILSWIFTSYNC_TEST_IMAPS_USER=ana@example.test \
+/// MAILSWIFTSYNC_TEST_IMAPS_DEST_USER=bo@example.test \
+/// MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=the-shared-test-password \
+/// MAILSWIFTSYNC_TEST_IMAPSYNC=/path/to/imapsync-2.314 \
+///   cargo test --bin mailswiftsync live_first_migration -- --ignored
+/// ```
+#[test]
+#[ignore = "needs a disposable IMAPS server and imapsync 2.314; see the doc comment"]
+fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
+    use crate::ui::app::PlanWorkflowStep;
+    let setting = |name: &str| {
+        std::env::var(name).unwrap_or_else(|_| panic!("set {name} (see the doc comment)"))
+    };
+    let port = setting("MAILSWIFTSYNC_TEST_IMAPS_PORT");
+    let ca = setting("MAILSWIFTSYNC_TEST_IMAPS_CA");
+    let accounts = [
+        setting("MAILSWIFTSYNC_TEST_IMAPS_USER"),
+        setting("MAILSWIFTSYNC_TEST_IMAPS_DEST_USER"),
+    ];
+    let login = setting("MAILSWIFTSYNC_TEST_IMAPS_PASSWORD");
+    let engine = setting("MAILSWIFTSYNC_TEST_IMAPSYNC");
+
+    let mut harness = Harness::new(1.0, false);
+    harness.app.open_first_mailbox_setup();
+    harness.app.source_provider = crate::provider::ProviderPreset::GenericImap;
+    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
+    {
+        let profile = &mut harness.app.form.profile;
+        // Different names for the same server keep the two sides distinct.
+        for (host, port_field, tls, auth, account, bundle, name, user) in [
+            (
+                &mut profile.source_host,
+                &mut profile.source_port,
+                &mut profile.source_tls,
+                &mut profile.source_auth,
+                &mut profile.source_user,
+                &mut profile.source_ca_bundle,
+                "localhost",
+                &accounts[0],
+            ),
+            (
+                &mut profile.destination_host,
+                &mut profile.destination_port,
+                &mut profile.destination_tls,
+                &mut profile.destination_auth,
+                &mut profile.destination_user,
+                &mut profile.destination_ca_bundle,
+                "127.0.0.1",
+                &accounts[1],
+            ),
+        ] {
+            *host = name.into();
+            *port_field = port.clone();
+            *tls = "imaps".into();
+            *auth = "password".into();
+            *account = user.clone();
+            *bundle = ca.clone();
+        }
+        profile.imapsync_path = engine;
+    }
+    harness.app.form.source_password = login.clone().into();
+    harness.app.form.destination_password = login.into();
+    harness.frame(Vec::new());
+
+    let label = |harness: &Harness, step: PlanWorkflowStep| {
+        match step {
+            PlanWorkflowStep::Assess => harness.app.language.message("ui.assess-configuration"),
+            PlanWorkflowStep::TestAccounts => harness.app.language.message("ui.test-both-accounts"),
+            PlanWorkflowStep::DryPreflight => {
+                harness.app.language.message("ui.run-preflight-3cd0b7eb")
+            }
+            PlanWorkflowStep::StartLive => harness.app.language.message("ui.start-live-migration"),
+        }
+        .to_owned()
+    };
+    let idle = |app: &App| !app.running() && !app.background_work_pending();
+
+    // Press the primary button until it offers the live copy. Each press must
+    // move the workflow forward; a step that repeats means it failed.
+    let mut seen = Vec::new();
+    loop {
+        let step = harness.app.current_plan_workflow_step();
+        assert!(
+            !seen.contains(&step),
+            "{step:?} repeated; status: {}",
+            harness.app.status.text
+        );
+        seen.push(step);
+        if step == PlanWorkflowStep::StartLive {
+            break;
+        }
+        let name = label(&harness, step);
+        harness.click(&name);
+        harness.wait_until(&name, Duration::from_secs(180), idle);
+        // Every step must say what happened, not fall back to "Idle".
+        assert_eq!(
+            harness.app.status.severity,
+            crate::StatusSeverity::Success,
+            "{name}: {}",
+            harness.app.status.text
+        );
+    }
+    assert!(seen.contains(&PlanWorkflowStep::TestAccounts), "{seen:?}");
+    assert!(seen.contains(&PlanWorkflowStep::DryPreflight), "{seen:?}");
+
+    // The live copy asks for confirmation first; nothing starts until then.
+    let start = label(&harness, PlanWorkflowStep::StartLive);
+    harness.click(&start);
+    assert!(
+        harness.app.live_confirm_open,
+        "live start must ask for confirmation"
+    );
+    assert!(!harness.app.running());
+    let confirm = harness
+        .app
+        .language
+        .message("ui.i-understand-start-migration")
+        .to_owned();
+    harness.click(&confirm);
+    harness.wait_until("the live copy", Duration::from_secs(300), idle);
+
+    assert_eq!(
+        harness.app.status.severity,
+        crate::StatusSeverity::Success,
+        "live copy: {}",
+        harness.app.status.text
+    );
+    let project = harness
+        .app
+        .active_project_id()
+        .expect("the run created a project")
+        .to_owned();
+    let phase = harness
+        .app
+        .store
+        .project(&project)
+        .unwrap()
+        .expect("project row")
+        .phase;
+    assert_eq!(
+        phase,
+        crate::core::Phase::Complete,
+        "a verified copy completes the project; status: {}",
+        harness.app.status.text
+    );
+}
+
+#[test]
+fn assessing_the_plan_says_what_is_missing_or_what_comes_next() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Plan;
+    harness.app.form.profile.source_host = "imap.source.example".into();
+    harness.app.form.profile.destination_host.clear();
+    harness.app.assess_plan_on_request();
+    assert_eq!(harness.app.status.severity, crate::StatusSeverity::Warning);
+    assert!(
+        harness
+            .app
+            .status
+            .text
+            .contains("Missing destination server"),
+        "{}",
+        harness.app.status.text
+    );
+
+    harness.app.form.profile.destination_host = "imap.destination.example".into();
+    harness.app.assess_plan_on_request();
+    assert_eq!(harness.app.status.severity, crate::StatusSeverity::Success);
+    assert_eq!(
+        harness.app.status.text,
+        "The plan is complete. Next: Test both accounts"
+    );
 }
 
 #[test]
