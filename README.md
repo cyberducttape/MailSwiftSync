@@ -10,7 +10,7 @@
 
 ## Quick start
 
-**1. Install** (no admin rights needed; the installer verifies the download's SHA-256 checksum):
+**1. Install** the app for your user (no admin rights needed; the installer verifies the download's SHA-256 checksum):
 
 ```bash
 # Linux and macOS
@@ -24,7 +24,8 @@ irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.p
 
 The installer puts `mailswiftsync` on your PATH, adds it to your applications
 menu or Start menu, and offers to install the qualified imapsync 2.314
-engine that copies the mail. Run it again at any time to update.
+engine that copies the mail. Installing the engine may ask for an administrator
+password on Linux. Run the app installer again at any time to update MailSwiftSync.
 
 **2. Open MailSwiftSync** from your applications menu, or run `mailswiftsync`.
 

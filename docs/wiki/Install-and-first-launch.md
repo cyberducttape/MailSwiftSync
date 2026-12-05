@@ -4,8 +4,10 @@
 
 - A computer running a released MailSwiftSync archive or a development
   checkout.
-- A working `imapsync` installation for arbitrary IMAP migrations, or local
-  `doveadm` access for a Dovecot destination.
+- The qualified `imapsync` engine for arbitrary IMAP migrations, or local
+  `doveadm` access for a Dovecot destination. MailSwiftSync can install
+  imapsync on supported systems; some Linux package managers ask for an
+  administrator password.
 - Login details for both IMAP accounts.
 - A test mailbox at the destination, strongly recommended for the first run.
 

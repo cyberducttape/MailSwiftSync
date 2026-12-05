@@ -21,8 +21,9 @@ current user, adds a menu or Start menu entry and a PATH entry (asking first),
 and offers to run `mailswiftsync install-engine` for the qualified imapsync.
 Where no build is published for the host it builds from source with Cargo.
 Options: `--dir`, `--version TAG`, `--no-engine`, `--no-desktop`,
-`--from-source`, and `--yes` for unattended installs (`sh -s -- --yes` when
-piping); the Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
+`--from-source`, and `--yes` to answer installer questions automatically
+(`sh -s -- --yes` when piping). Engine package installation can still require
+administrator authorization. The Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
 `-NoShortcut`, and `-Yes`. Rerun it to update.
 
 The checksum protects against a corrupted or truncated download, not against

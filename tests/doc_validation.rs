@@ -45,6 +45,13 @@ fn user_guides_describe_the_current_first_migration_controls() {
             "the end-user guide omits {control:?}"
         );
     }
+    assert!(guide.contains("The engine may check messages it"));
+    let guide_flat = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(guide_flat.contains("it does not compare message bodies"));
+    assert!(
+        !guide_flat.contains("messages already copied are not copied twice"),
+        "the guide must not promise exactly-once resume behavior"
+    );
 }
 use std::path::Path;
 

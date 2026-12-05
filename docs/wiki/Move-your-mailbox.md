@@ -72,22 +72,28 @@ Click it, check that the destination named in the confirmation is your new
 account, and confirm.
 
 - Keep MailSwiftSync open until **Activity** says the migration has finished.
-- You can stop at any time with **Stop migration**. Starting again later
-  continues; messages already copied are not copied twice.
+- If a run is interrupted, open **Recovery**, review the displayed resume
+  behavior, and follow its suggested retry. The engine may check messages it
+  already transferred again. After the retry, check **Verification** before
+  treating the migration as complete.
 - If you change anything in the plan, MailSwiftSync asks for a new preflight
   first.
 
 ## 5. Check the result
 
-Open **Verification**. When the mailbox shows **Verified**, MailSwiftSync has
-compared both accounts and the copy matches. If it lists differences, it says
-which folders and what to do next.
+Open **Verification** and read the evidence level shown for the mailbox.
+Metadata verification compares message identity and modeled details; it does
+not compare message bodies. Body-hash verification compares content only for
+the coverage shown in its report. If the result lists differences or
+exceptions, follow the suggested review before treating the migration as
+complete.
 
 ## 6. Catch up before you switch
 
 If mail keeps arriving at the old address while you move, run the migration
 again just before you switch over (for example, before you change your
-domain's mail settings). Only the new messages are copied.
+domain's mail settings). The engine checks both mailboxes and transfers what
+is missing at the destination; run **Verification** again afterward.
 
 ## Good to know
 
