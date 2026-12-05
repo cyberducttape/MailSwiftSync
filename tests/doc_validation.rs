@@ -64,7 +64,12 @@ fn user_guides_describe_the_current_first_migration_controls() {
         "If you chose the local Dovecot route, keep **Local Dovecot migration (doveadm)** selected there"
     ));
     assert!(
-        guide_flat.contains("If you reopened MailSwiftSync, enter the account passwords again")
+        guide_flat.contains(
+            "If you reopened MailSwiftSync, re-enter passwords or temporary access tokens"
+        )
+    );
+    assert!(
+        guide_flat.contains("Profiles save credential references, not passwords or access tokens")
     );
     assert!(!guide.contains("Enter the password or app password"));
     assert!(guide.contains("The engine may check messages it"));
