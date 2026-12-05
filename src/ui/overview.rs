@@ -111,6 +111,11 @@ impl App {
             has_project: project.is_some(),
             plan_complete: configured == total,
         });
+        if first_run {
+            // The operational notices below are hidden on a first run; keep
+            // the execution gate that only they can clear.
+            self.process_review_notice(ui);
+        }
         crate::ui::card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             self.lifecycle_card(
@@ -1012,6 +1017,35 @@ impl App {
             });
             ui.add_space(10.0);
         }
+        self.process_review_notice(ui);
+        if !self.workspace_read_only {
+            self.source_transport_warning(ui);
+        }
+        if self.workspace_read_only {
+            crate::ui::card(ui, |ui| {
+                ui.label(
+                    RichText::new(self.language.message("ui.historical-project-read-only"))
+                        .strong()
+                        .family(crate::ui::fonts::medium())
+                        .color(self.theme_colors().info),
+                );
+                ui.label(self.language.message("ui.you-are-viewing-durable-history-for-this-project-the-editable-migration-pla-7ce9c8cb0f"));
+                if ui
+                    .button(self.language.message("ui.start-a-new-migration"))
+                    .clicked()
+                {
+                    self.start_new_migration();
+                }
+            });
+            ui.add_space(8.0);
+        }
+    }
+
+    /// The only place an operator can clear the process-ownership gate.
+    /// It must render even on an otherwise empty first-run Overview: the
+    /// gate is restored from the state ledger at startup whether or not a
+    /// project is open, and every start is refused until it is cleared.
+    fn process_review_notice(&mut self, ui: &mut egui::Ui) {
         if self.process_review_required {
             crate::ui::card(ui, |ui| {
                 ui.label(
@@ -1043,26 +1077,6 @@ impl App {
                             StatusSeverity::Error,
                         ),
                     }
-                }
-            });
-        }
-        if !self.workspace_read_only {
-            self.source_transport_warning(ui);
-        }
-        if self.workspace_read_only {
-            crate::ui::card(ui, |ui| {
-                ui.label(
-                    RichText::new(self.language.message("ui.historical-project-read-only"))
-                        .strong()
-                        .family(crate::ui::fonts::medium())
-                        .color(self.theme_colors().info),
-                );
-                ui.label(self.language.message("ui.you-are-viewing-durable-history-for-this-project-the-editable-migration-pla-7ce9c8cb0f"));
-                if ui
-                    .button(self.language.message("ui.start-a-new-migration"))
-                    .clicked()
-                {
-                    self.start_new_migration();
                 }
             });
             ui.add_space(8.0);
