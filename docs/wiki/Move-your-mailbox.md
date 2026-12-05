@@ -50,9 +50,12 @@ If you chose the IMAP-to-IMAP route and skipped installation, click the
 1. Open MailSwiftSync.
 2. On **Overview**, click **Configure first mailbox**.
 3. In **Source account** (the old mailbox), type the email address under
-   **User**. For well-known providers a button appears that fills in the
-   server for you; click it. Otherwise enter the server your provider
-   documents, such as `imap.example.com`.
+   **User**. For a listed provider, choose it under **Provider** and MailSwiftSync
+   fills in its server. For your own domain, choose **Other IMAP server** and
+   click **Look up settings for …** under the server field when it appears.
+   The lookup asks the domain's mail-setup servers for an IMAP address; it sends the domain,
+   not your full email address. If no settings are found, enter the server your
+   provider documents. A suggested `imap.example.com` address is only a guess.
 4. Complete the sign-in method shown for that provider: connect in the browser
    when offered, or enter the password or app password for password-based
    sign-in.

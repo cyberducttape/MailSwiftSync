@@ -54,6 +54,8 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide.contains("sign-in method your provider allows"));
     assert!(guide.contains("Browser sign-in with a registered OAuth app"));
     assert!(guide.contains("Complete the sign-in method shown for that provider"));
+    assert!(guide_flat.contains("click **Look up settings for …** under the server field"));
+    assert!(guide_flat.contains("it sends the domain, not your full email address"));
     assert!(guide_flat.contains("If the new mailbox is a local Dovecot account"));
     assert!(guide_flat.contains("you do not enter a destination server, password, or port"));
     assert!(guide_flat.contains("If you chose the IMAP-to-IMAP route and skipped installation"));
