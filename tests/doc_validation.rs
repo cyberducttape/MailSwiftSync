@@ -53,6 +53,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();
     assert!(setup_guide.contains("Saving a profile is optional"));
+    assert!(setup_guide.contains("On **Overview**, click **Configure first mailbox**"));
     let guide_flat = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(guide_flat.contains("it does not compare message bodies"));
     assert!(
