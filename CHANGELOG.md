@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.5] - 2026-12-05
+
+Fourth technical preview, aimed at people moving their own mailbox: plain
+first-run steps, app-password sign-in for personal Gmail, iCloud, Yahoo and
+AOL presets, sign-in and certificate errors that say what to do, and guides
+that match the app. Like earlier previews, binaries are checksummed and
+carry build provenance attestations but are not platform-signed while no
+signing identity is configured.
+
+- A brand-new workspace opens on a short first-run Overview: one
+  **Configure first mailbox** action that lands in the source account's
+  user field, and four safety-first steps. The empty project, mailbox and
+  evidence cards appear once there is something to show. On Plan, the next
+  action and the provider qualification note stay pinned below the form
+  while it scrolls.
+- The engine button reads **Install imapsync 2.314**. A damaged cached
+  engine download no longer blocks a retry on Windows, and when Homebrew
+  installs a different imapsync release the message says how to get 2.314.
+- The opt-in domain settings lookup only follows redirects within the
+  domain it was asked about (the domain itself or `autoconfig.` under it).
+- When the install directory is not on `PATH`, `install.sh` prints launch
+  and `doctor` commands that work as printed, quoted for paths with spaces.
+- The first-migration guides match the current buttons and explain that a
+  saved profile never stores passwords, so they are asked for again after
+  a restart.
 - The simplified first-run Overview again shows the process-ownership review
   when an earlier migration process could not be verified. That gate is
   restored at startup even with no project open, and it is the only way to
