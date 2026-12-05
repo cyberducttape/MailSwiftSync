@@ -63,6 +63,9 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide_flat.contains(
         "If you chose the local Dovecot route, keep **Local Dovecot migration (doveadm)** selected there"
     ));
+    assert!(
+        guide_flat.contains("If you reopened MailSwiftSync, enter the account passwords again")
+    );
     assert!(!guide.contains("Enter the password or app password"));
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();

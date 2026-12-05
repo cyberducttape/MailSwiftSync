@@ -88,8 +88,10 @@ account, and confirm.
 - Keep MailSwiftSync open until **Activity** says the migration has finished.
 - If a run is interrupted, open **Recovery**, review the displayed resume
   behavior, and follow its suggested retry. The engine may check messages it
-  already transferred again. After the retry, check **Verification** before
-  treating the migration as complete.
+  already transferred again. If you reopened MailSwiftSync, enter the account
+  passwords again or load them from the OS keyring; profiles do not save
+  passwords. After the retry, check **Verification** before treating the
+  migration as complete.
 - If you change anything in the plan, MailSwiftSync asks for a new rehearsal
   first.
 
