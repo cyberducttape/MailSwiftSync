@@ -15,14 +15,16 @@ only writes to the new account.
 You need, for **both** accounts:
 
 - the email address (or user name), and
-- a password that mail programs may use.
+- a sign-in method your provider allows for mail apps. Depending on the
+  provider, this may be a password, an app password, or browser sign-in.
 
-Many providers do not accept your normal password from a mail program. Create
-an **app password** instead and use it in MailSwiftSync:
+For password-based sign-in, many providers require an **app password** instead
+of your normal password. Common examples:
 
 | Provider | What to use |
 |----------|-------------|
-| Gmail | A Google app password: turn on 2-Step Verification, then open <https://myaccount.google.com/apppasswords> |
+| Personal Gmail | A Google app password: turn on 2-Step Verification, then open <https://myaccount.google.com/apppasswords> |
+| Google Workspace | Browser sign-in with a registered OAuth app, or an app password if your organization allows it; see [Provider setup](../../PROVIDER_SETUP.md#google-workspace) |
 | iCloud Mail | An app-specific password from <https://account.apple.com> → Sign-In and Security |
 | Yahoo Mail, AOL Mail | An app password from the account's security settings |
 | Fastmail | An app password from Fastmail's security settings |
