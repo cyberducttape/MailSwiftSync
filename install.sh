@@ -505,6 +505,16 @@ path_line() {
   printf 'export PATH=%s:"$PATH"\n' "$(sh_quote "$install_dir")"
 }
 
+# Command shown to the operator for this install's PATH state. Quote explicit
+# paths so copying the printed command also works for directories with spaces.
+launch_command() {
+  if [ "$1" -eq 0 ]; then
+    sh_quote "$install_dir/mailswiftsync"
+  else
+    printf '%s\n' "mailswiftsync"
+  fi
+}
+
 # Offer to put the install directory on PATH for future terminals.
 add_to_path() {
   case "${SHELL:-}" in
@@ -567,18 +577,18 @@ main() {
   step "Done"
   if [ "$on_path" -eq 2 ]; then
     say "$start_hint this in a new terminal:"
-    say "    mailswiftsync"
+    say "    $(launch_command "$on_path")"
   elif [ "$on_path" -eq 1 ]; then
-    say "$start_hint:  mailswiftsync"
+    say "$start_hint:  $(launch_command "$on_path")"
   else
     say "$start_hint:"
-    say "    $install_dir/mailswiftsync"
+    say "    $(launch_command "$on_path")"
     say ""
     say "To run it as just 'mailswiftsync', add this line to your shell profile"
     say "(~/.bashrc, ~/.zshrc, or ~/.profile) and open a new terminal:"
     say "    $(path_line)"
   fi
-  say "Check your setup at any time with:  mailswiftsync doctor"
+  say "Check your setup at any time with:  $(launch_command "$on_path") doctor"
 }
 
 # Tests source the functions without running the installer.
