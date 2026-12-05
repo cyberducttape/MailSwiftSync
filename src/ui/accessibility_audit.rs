@@ -27,6 +27,7 @@ struct Harness {
     context: Context,
     frame: eframe::Frame,
     state_directory: std::path::PathBuf,
+    screen: egui::Vec2,
 }
 
 impl Harness {
@@ -48,6 +49,7 @@ impl Harness {
             context,
             frame: eframe::Frame::_new_kittest(),
             state_directory,
+            screen: SCREEN,
         }
     }
 
@@ -56,7 +58,7 @@ impl Harness {
         let frame = &mut self.frame;
         self.context.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
                 events,
                 ..Default::default()
             },
@@ -506,6 +508,7 @@ fn plan_page_exposes_provider_qualification_before_execution_controls() {
 #[test]
 fn first_mailbox_setup_focuses_the_source_user_field() {
     let mut harness = Harness::new(1.0, false);
+    harness.screen = egui::vec2(900.0, 640.0);
     harness.app.open_first_mailbox_setup();
     assert_eq!(harness.app.active_view, WorkspaceView::Plan);
 
@@ -515,6 +518,13 @@ fn first_mailbox_setup_focuses_the_source_user_field() {
         focused.is_some_and(|node| node.role() == accesskit::Role::TextInput),
         "first-run navigation should focus a text field; focused node: {:?}",
         focused.map(|node| (node.role(), node.label(), node.value()))
+    );
+    assert!(
+        focused
+            .and_then(accesskit::Node::bounds)
+            .is_some_and(|bounds| { bounds.y0 >= 0.0 && bounds.y1 <= f64::from(harness.screen.y) }),
+        "focused source field should be visible without scrolling; bounds: {:?}",
+        focused.and_then(accesskit::Node::bounds)
     );
     assert!(!harness.app.focus_source_user_after_navigation);
 }
