@@ -48,6 +48,8 @@ fn user_guides_describe_the_current_first_migration_controls() {
         );
     }
     assert!(guide.contains("When the rehearsal has passed"));
+    assert!(guide.contains("one primary button"));
+    assert!(!guide.contains("one blue button"));
     assert!(guide.contains("Install imapsync 2.314"));
     assert!(guide.contains("sign-in method your provider allows"));
     assert!(guide.contains("Browser sign-in with a registered OAuth app"));

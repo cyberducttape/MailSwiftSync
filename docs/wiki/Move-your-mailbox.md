@@ -65,7 +65,7 @@ You can leave everything under **Advanced** alone.
 
 ## 3. Test, then try it without copying
 
-The **Plan** page has one blue button. Click it each time it changes:
+The **Plan** page has one primary button. Click it each time it changes:
 
 1. **Assess configuration** checks that the plan is complete.
 2. **Test both accounts** signs in to both accounts and
