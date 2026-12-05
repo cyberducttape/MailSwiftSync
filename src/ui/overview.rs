@@ -100,7 +100,7 @@ impl App {
             proof_ready,
         );
 
-        let first_run = project.is_none() && self.queue.is_empty();
+        let first_run = is_first_run(project.is_some(), has_mailboxes);
         let (configured, total) = plan_completeness(&self.form.profile);
         let primary = overview_primary(OverviewPrimaryInputs {
             running: self.running(),
@@ -272,75 +272,77 @@ impl App {
         });
         ui.add_space(16.0);
 
-        if !self.queue.is_empty() && self.bulk_selection_view_dirty {
-            self.refresh_bulk_selection_view();
-        }
-        if let Some(error) = self.bulk_selection_error.as_deref() {
-            ui.colored_label(
-                self.theme_colors().warning,
-                self.language
-                    .message("ui.selection-summary-stale")
-                    .replace("{error}", error),
-            );
-            ui.add_space(8.0);
-        }
-        self.operator_cockpit(ui, phase, workspace_attention_count, has_bulk_jobs);
-        ui.add_space(16.0);
+        if !first_run {
+            if !self.queue.is_empty() && self.bulk_selection_view_dirty {
+                self.refresh_bulk_selection_view();
+            }
+            if let Some(error) = self.bulk_selection_error.as_deref() {
+                ui.colored_label(
+                    self.theme_colors().warning,
+                    self.language
+                        .message("ui.selection-summary-stale")
+                        .replace("{error}", error),
+                );
+                ui.add_space(8.0);
+            }
+            self.operator_cockpit(ui, phase, workspace_attention_count, has_bulk_jobs);
+            ui.add_space(16.0);
 
-        self.migration_confidence_panel(
-            ui,
-            has_bulk_jobs,
-            batch_summary,
-            proof_ready,
-            if has_bulk_jobs {
-                batch_summary.unresolved()
-            } else {
-                workspace_attention_count
-            },
-        );
-        ui.add_space(16.0);
-
-        self.attention_center(ui);
-        self.overview_readiness_controls(ui);
-        ui.add_space(16.0);
-        self.overview_operational_notices(ui);
-        ui.add_space(16.0);
-
-        crate::ui::card(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            crate::ui::section_label(ui, self.language.message("ui.safety-contract"));
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                for text in [
-                    "Preflight is the default",
-                    "Saved profiles exclude passwords",
-                    "Source mail is read-only by default",
-                ] {
-                    ui.label(
-                        RichText::new(format!("✓ {}", self.language.text(text)))
-                            .color(colors.success),
-                    );
-                }
-                if self.form.profile.source_tls == "plain" {
-                    ui.label(
-                        RichText::new(
-                            self.language
-                                .text("! Source transport is cleartext by explicit configuration"),
-                        )
-                        .color(colors.danger),
-                    );
+            self.migration_confidence_panel(
+                ui,
+                has_bulk_jobs,
+                batch_summary,
+                proof_ready,
+                if has_bulk_jobs {
+                    batch_summary.unresolved()
                 } else {
-                    ui.label(
-                        RichText::new(
-                            self.language
-                                .text("✓ Encrypted source transport with certificate verification"),
-                        )
-                        .color(colors.success),
-                    );
-                }
+                    workspace_attention_count
+                },
+            );
+            ui.add_space(16.0);
+
+            self.attention_center(ui);
+            self.overview_readiness_controls(ui);
+            ui.add_space(16.0);
+            self.overview_operational_notices(ui);
+            ui.add_space(16.0);
+
+            crate::ui::card(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                crate::ui::section_label(ui, self.language.message("ui.safety-contract"));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    for text in [
+                        "Preflight is the default",
+                        "Saved profiles exclude passwords",
+                        "Source mail is read-only by default",
+                    ] {
+                        ui.label(
+                            RichText::new(format!("✓ {}", self.language.text(text)))
+                                .color(colors.success),
+                        );
+                    }
+                    if self.form.profile.source_tls == "plain" {
+                        ui.label(
+                            RichText::new(
+                                self.language.text(
+                                    "! Source transport is cleartext by explicit configuration",
+                                ),
+                            )
+                            .color(colors.danger),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(self.language.text(
+                                "✓ Encrypted source transport with certificate verification",
+                            ))
+                            .color(colors.success),
+                        );
+                    }
+                });
             });
-        });
+        }
     }
 
     fn operator_cockpit(
@@ -1473,6 +1475,10 @@ fn first_run_step(plan_complete: bool, workflow: crate::ui::app::PlanWorkflowSte
     }
 }
 
+fn is_first_run(has_project: bool, has_mailboxes: bool) -> bool {
+    !has_project && !has_mailboxes
+}
+
 fn step_state(index: usize, current: usize) -> crate::ui::StepState {
     if current != usize::MAX && index < current {
         crate::ui::StepState::Done
@@ -1503,7 +1509,7 @@ fn workspace_attention_count(
 mod tests {
     use super::{
         FIRST_RUN_STEPS, LIFECYCLE, OverviewPrimary, OverviewPrimaryInputs, first_run_step,
-        overview_primary,
+        is_first_run, overview_primary,
     };
 
     #[test]
@@ -1520,6 +1526,14 @@ mod tests {
                 assert_ne!(language.message(detail), detail);
             }
         }
+    }
+
+    #[test]
+    fn operational_overview_is_hidden_only_for_a_truly_empty_workspace() {
+        assert!(is_first_run(false, false));
+        assert!(!is_first_run(true, false));
+        assert!(!is_first_run(false, true));
+        assert!(!is_first_run(true, true));
     }
 
     #[test]
