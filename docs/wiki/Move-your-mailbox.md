@@ -2,8 +2,10 @@
 
 This guide is for one person moving their own email from one account to
 another, for example from an old hosting provider to Gmail or Fastmail. You
-do not need to know how IMAP works. It takes about ten minutes to set up; the
-copy itself can take minutes to hours, depending on how much mail you have.
+do not need to know how IMAP works. If you have your sign-in details ready,
+setup takes about ten minutes; provider or organization approval can take
+longer. The copy itself can take minutes to hours, depending on how much mail
+you have.
 
 **Your old mailbox is never changed.** MailSwiftSync only reads from it and
 only writes to the new account.
