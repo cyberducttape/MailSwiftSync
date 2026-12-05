@@ -1287,23 +1287,25 @@ impl App {
             crate::ui::stepper(ui, &steps, colors.success, colors.info);
             ui.add_space(6.0);
         }
-        let steps = LIFECYCLE
-            .iter()
-            .enumerate()
-            .map(|(index, (_, title_key, detail_key))| {
-                (
-                    self.language.message(title_key),
-                    Some(self.language.message(detail_key)),
-                    step_state(index, current_index),
-                )
-            })
-            .collect::<Vec<_>>();
-        egui::CollapsingHeader::new(self.language.message("ui.migration-stages"))
-            .id_salt("overview_lifecycle_steps")
-            .default_open(false)
-            .show(ui, |ui| {
-                crate::ui::stepper(ui, &steps, colors.success, colors.info)
-            });
+        if !first_run {
+            let steps = LIFECYCLE
+                .iter()
+                .enumerate()
+                .map(|(index, (_, title_key, detail_key))| {
+                    (
+                        self.language.message(title_key),
+                        Some(self.language.message(detail_key)),
+                        step_state(index, current_index),
+                    )
+                })
+                .collect::<Vec<_>>();
+            egui::CollapsingHeader::new(self.language.message("ui.migration-stages"))
+                .id_salt("overview_lifecycle_steps")
+                .default_open(false)
+                .show(ui, |ui| {
+                    crate::ui::stepper(ui, &steps, colors.success, colors.info)
+                });
+        }
         ui.add_space(10.0);
         ui.label(
             RichText::new(self.language.message("ui.recommended-next-step"))
