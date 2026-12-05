@@ -32,7 +32,7 @@ password on Linux. Run the app installer again at any time to update MailSwiftSy
 **3. Migrate one mailbox:** on **Overview**, click **Configure first mailbox**
 and fill in the source and destination accounts. Then click the one blue
 button on the **Plan** page each time it changes: **Assess configuration**,
-**Test both accounts**, **Run preflight** (a test run that
+**Test both accounts**, **Rehearse migration** (a test run that
 writes nothing), and finally **Start live migration**, which asks you to
 confirm. Nothing is ever deleted from the source mailbox. Step-by-step:
 [Move your mailbox](docs/wiki/Move-your-mailbox.md).
@@ -263,7 +263,7 @@ If `imapsync` is not on your PATH, enter its absolute path in **imapsync executa
 2. On **Plan**, enter source details in the left card and destination details in the right card.
    For imapsync, destination transport is typed separately: implicit TLS defaults to port 993 and STARTTLS defaults to port 143; enter an explicit destination port when the provider uses a nonstandard endpoint.
 3. Click **Preview command** to review the redacted command.
-4. Click the primary button as it advances through **Assess configuration**, **Test both accounts**, and **Run preflight**, and inspect the **Activity** log for successful access and folder mapping. Preflight never writes to the destination.
+4. Click the primary button as it advances through **Assess configuration**, **Test both accounts**, and **Rehearse migration**, and inspect the **Activity** log for successful access and folder mapping. The rehearsal never writes to the destination.
 5. Only after that preflight passes does the button become **Start live migration**; click it and complete the confirmation. Changing the plan afterwards requires a new preflight.
 
 In imapsync mode, **Test both accounts** on the **Plan** page runs before a pilot to verify certificates and credentials, refresh post-auth capabilities such as QRESYNC, CONDSTORE, UIDPLUS, and SPECIAL-USE, and inspect namespace/folder listing. The visible capability-discovery dialog presents the comprehensive IMAPS inventory probe; live admission performs a lighter certificate-verified authentication/NOOP probe for encrypted plans and does not repeat full folder discovery. Plain plans use the selected engine's preflight only after explicit cleartext acknowledgement. In Dovecot mode, preflight lists the remote `imapc` source and checks the local destination userdb with `doveadm user`; it deliberately avoids enumerating the target mailbox store before the first sync because early access can cause GUID/UIDVALIDITY conflicts or make Dovecot synchronization fail. Quota capacity still requires administrative review where it is not exposed by the configured Dovecot setup.

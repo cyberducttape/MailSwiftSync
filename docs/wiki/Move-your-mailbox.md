@@ -58,7 +58,7 @@ The **Plan** page has one blue button. Click it each time it changes:
 1. **Assess configuration** checks that the plan is complete.
 2. **Test both accounts** signs in to both accounts and
    lists their folders. Nothing is copied.
-3. **Run preflight** is a rehearsal: the copy engine signs in and works out
+3. **Rehearse migration** is a rehearsal: the copy engine signs in and works out
    what it would copy, but writes nothing. Open **Activity** to watch it.
 
 If a step fails, the message says what to fix, usually a wrong password or

@@ -30,7 +30,7 @@ MailSwiftSync looks for `imapsync` on your PATH. If it is installed elsewhere, e
 ![First launch — the Overview shows the four steps for a first mailbox migration](assets/first-run.png)
 
 1. Configure source and destination on **Plan** and click **Save profile**.
-2. Click the primary button through **Assess configuration**, **Test both accounts**, and **Run preflight**. None of these write to the destination.
+2. Click the primary button through **Assess configuration**, **Test both accounts**, and **Rehearse migration**. None of these write to the destination.
 3. Review the plan, capability results, and any Attention items.
 4. Use one representative mailbox as a pilot before selecting a larger batch.
 5. Approve live execution only after the pilot is understood, then verify and

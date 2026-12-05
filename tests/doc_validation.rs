@@ -37,7 +37,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
         "Configure first mailbox",
         "Assess configuration",
         "Test both accounts",
-        "Run preflight",
+        "Rehearse migration",
         "Start live migration",
     ] {
         assert!(

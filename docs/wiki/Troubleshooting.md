@@ -59,7 +59,7 @@ certificate checks to get past this.
 
 ## Folder mapping is wrong
 
-Click **Run preflight** and examine the **Activity** log. Express the intended mapping as **Typed folder mappings** under **Advanced migration settings**: exact source-to-destination rules and exclusions are part of the immutable plan and are reused by independent verification. **Map standard folders automatically** can help you explore the mapping during preflight, but live runs with automap are rejected because its resolved mapping cannot be verified. **Suggest mappings from server folder roles** proposes typed mappings for the standard special folders from both servers' advertised roles. The Extra imapsync options field is intentionally limited to MailSwiftSync’s documented tuning options; unsupported mapping flags must be handled through a typed product control or a reviewed engine-specific workflow.
+Click **Rehearse migration** and examine the **Activity** log. Express the intended mapping as **Typed folder mappings** under **Advanced migration settings**: exact source-to-destination rules and exclusions are part of the immutable plan and are reused by independent verification. **Map standard folders automatically** can help you explore the mapping during preflight, but live runs with automap are rejected because its resolved mapping cannot be verified. **Suggest mappings from server folder roles** proposes typed mappings for the standard special folders from both servers' advertised roles. The Extra imapsync options field is intentionally limited to MailSwiftSync’s documented tuning options; unsupported mapping flags must be handled through a typed product control or a reviewed engine-specific workflow.
 
 ## The destination has unexpected mail
 

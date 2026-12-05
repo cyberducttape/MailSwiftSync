@@ -591,7 +591,7 @@ impl App {
                         None,
                         "mailboxes preflighted and ready",
                         "Mailbox preflight",
-                        "Run preflight",
+                        "Rehearse migration",
                         true,
                     )
                 } else {
