@@ -346,6 +346,24 @@ impl eframe::App for App {
                 });
         }
 
+        // Keep the next safe Plan action and its provider qualification
+        // context visible while the account and policy form scrolls.
+        if self.active_view == WorkspaceView::Plan {
+            let footer = egui::Frame::side_top_panel(ui.style())
+                .fill(colors.panel)
+                .inner_margin(egui::Margin::symmetric(24, 10))
+                .stroke(egui::Stroke::new(1.0, colors.quiet_border()));
+            egui::Panel::bottom("plan_workflow_footer")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(footer)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(1120.0));
+                    crate::ui::section_label(ui, self.language.message("ui.next-readiness-action"));
+                    self.plan_workflow_controls(ui);
+                });
+        }
+
         let content_frame = egui::Frame::central_panel(ui.style())
             .fill(colors.background)
             .inner_margin(egui::Margin::symmetric(24, 18));
@@ -810,11 +828,6 @@ crate::ui::name_modal(ui, &modal_heading);
         }
         ui.add_space(16.0);
         crate::ui::card(ui, |ui| self.provider_runbook_panel(ui));
-        });
-        ui.add_space(16.0);
-        crate::ui::card(ui, |ui| {
-            crate::ui::section_label(ui, self.language.message("ui.next-readiness-action"));
-            self.plan_workflow_controls(ui);
         });
         ui.add_space(8.0);
         egui::CollapsingHeader::new(self.language.message("ui.plan-tools"))
