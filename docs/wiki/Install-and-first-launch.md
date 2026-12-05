@@ -33,10 +33,11 @@ MailSwiftSync looks for `imapsync` on your PATH. If it is installed elsewhere, e
    source and destination. Saving a profile is optional; it lets you reuse
    server names and options later, but does not save passwords.
 2. Click the primary button through **Assess configuration**, **Test both accounts**, and **Rehearse migration**. None of these write to the destination.
-3. Review the plan, capability results, and any Attention items.
-4. Use one representative mailbox as a pilot before selecting a larger batch.
-5. Approve live execution only after the pilot is understood, then verify and
-   export the customer-safe proof.
+3. Read any warnings and check that the destination and folder plan are right.
+4. If you are moving many accounts, migrate and verify one representative
+   mailbox before adding the rest.
+5. Click **Start live migration** and confirm the destination named in the
+   dialog. After the copy finishes, open **Verification** and export the report.
 
 ## Fill in the two account cards
 
