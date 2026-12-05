@@ -100,7 +100,7 @@ impl App {
             proof_ready,
         );
 
-        let first_run = is_first_run(project.is_some(), has_mailboxes);
+        let first_run = is_first_run(project.is_some(), has_mailboxes, !self.preflight.is_empty());
         let (configured, total) = plan_completeness(&self.form.profile);
         let primary = overview_primary(OverviewPrimaryInputs {
             running: self.running(),
@@ -1475,8 +1475,8 @@ fn first_run_step(plan_complete: bool, workflow: crate::ui::app::PlanWorkflowSte
     }
 }
 
-fn is_first_run(has_project: bool, has_mailboxes: bool) -> bool {
-    !has_project && !has_mailboxes
+fn is_first_run(has_project: bool, has_mailboxes: bool, has_preflight: bool) -> bool {
+    !has_project && !has_mailboxes && !has_preflight
 }
 
 fn step_state(index: usize, current: usize) -> crate::ui::StepState {
@@ -1530,10 +1530,11 @@ mod tests {
 
     #[test]
     fn operational_overview_is_hidden_only_for_a_truly_empty_workspace() {
-        assert!(is_first_run(false, false));
-        assert!(!is_first_run(true, false));
-        assert!(!is_first_run(false, true));
-        assert!(!is_first_run(true, true));
+        assert!(is_first_run(false, false, false));
+        assert!(!is_first_run(true, false, false));
+        assert!(!is_first_run(false, true, false));
+        assert!(!is_first_run(true, true, false));
+        assert!(!is_first_run(false, false, true));
     }
 
     #[test]
