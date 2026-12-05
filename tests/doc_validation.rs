@@ -57,6 +57,12 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide_flat.contains("If the new mailbox is a local Dovecot account"));
     assert!(guide_flat.contains("you do not enter a destination server, password, or port"));
     assert!(guide_flat.contains("If you chose the IMAP-to-IMAP route and skipped installation"));
+    assert!(guide_flat.contains(
+        "For the usual IMAP-to-IMAP move, you can leave the other **Advanced** settings alone"
+    ));
+    assert!(guide_flat.contains(
+        "If you chose the local Dovecot route, keep **Local Dovecot migration (doveadm)** selected there"
+    ));
     assert!(!guide.contains("Enter the password or app password"));
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();

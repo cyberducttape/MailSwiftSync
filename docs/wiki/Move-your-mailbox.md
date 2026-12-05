@@ -61,7 +61,9 @@ If you chose the IMAP-to-IMAP route and skipped installation, click the
    Dovecot destination**; you do not enter a destination server, password, or
    port. The local `doveadm` command writes to the selected Dovecot user.
 
-You can leave everything under **Advanced** alone.
+For the usual IMAP-to-IMAP move, you can leave the other **Advanced** settings
+alone. If you chose the local Dovecot route, keep **Local Dovecot migration
+(doveadm)** selected there.
 
 ## 3. Test, then try it without copying
 
