@@ -37,6 +37,9 @@ writes nothing), and finally **Start live migration**, which asks you to
 confirm. Nothing is ever deleted from the source mailbox. Step-by-step:
 [Move your mailbox](docs/wiki/Move-your-mailbox.md).
 
+If your normal password is refused, your provider may require an app password
+or browser sign-in. See [sign-in steps for each provider](PROVIDER_SETUP.md).
+
 Something not working? Run `mailswiftsync doctor` for a setup check, or see
 [Install](#install) for manual and packaged installation.
 
