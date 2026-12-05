@@ -55,6 +55,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();
     assert!(setup_guide.contains("Saving a profile is optional"));
+    assert!(setup_guide.contains("A separate test mailbox is optional"));
     assert!(setup_guide.contains("On **Overview**, click **Configure first mailbox**"));
     assert!(setup_guide.contains("Most users do not need to set an engine path"));
     assert!(setup_guide.contains("migrate and verify one representative"));

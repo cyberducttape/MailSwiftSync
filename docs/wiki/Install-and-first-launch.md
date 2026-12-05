@@ -9,7 +9,9 @@
   administrator password. For a local Dovecot destination, use the Dovecot
   engine and make sure `doveadm` is available on this computer.
 - Login details for both IMAP accounts.
-- A test mailbox at the destination, strongly recommended for the first run.
+- A separate test mailbox is optional. Use one if you want to try a live copy
+  before moving important mail; the sign-in tests and rehearsal do not copy
+  messages.
 
 ## Start MailSwiftSync
 
