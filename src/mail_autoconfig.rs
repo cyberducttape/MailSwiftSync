@@ -88,9 +88,16 @@ pub(crate) fn discover(domain: &str) -> Result<DiscoveredImap, String> {
     ))
 }
 
+/// Redirects may stay on the domain itself, its `autoconfig.` host, or its
+/// `www.` host: many sites send `example.org` to `www.example.org`, which
+/// broke the well-known lookup for them. Other hosts, including other
+/// subdomains, are refused.
 fn redirect_host_is_in_domain(host: &str, domain: &str) -> bool {
     let host = host.trim_end_matches('.');
-    host.eq_ignore_ascii_case(domain) || host.eq_ignore_ascii_case(&format!("autoconfig.{domain}"))
+    host.eq_ignore_ascii_case(domain)
+        || ["autoconfig.", "www."]
+            .iter()
+            .any(|prefix| host.eq_ignore_ascii_case(&format!("{prefix}{domain}")))
 }
 
 #[derive(Default)]
@@ -300,7 +307,12 @@ mod tests {
 
     #[test]
     fn autoconfig_redirects_stay_within_the_requested_domain() {
-        for host in ["example.org", "autoconfig.example.org"] {
+        for host in [
+            "example.org",
+            "autoconfig.example.org",
+            "www.example.org",
+            "WWW.Example.org.",
+        ] {
             assert!(redirect_host_is_in_domain(host, "example.org"), "{host}");
         }
         for host in [
@@ -308,6 +320,8 @@ mod tests {
             "notexample.org",
             "attacker.invalid",
             "mail.example.org",
+            "www.example.org.attacker.invalid",
+            "wwwexample.org",
         ] {
             assert!(!redirect_host_is_in_domain(host, "example.org"), "{host}");
         }
