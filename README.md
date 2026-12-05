@@ -216,7 +216,7 @@ in MailSwiftSync's private per-user `engines` directory; with
 `brew install imapsync` on macOS; or by unpacking the portable engine into the
 `engines` directory on Windows — and then confirms that the engine reports
 2.314. The desktop offers the same
-action as **Install qualified imapsync 2.314** in **Choose migration engine**
+action as **Install imapsync 2.314** in **Choose migration engine**
 (using `pkexec` for the package manager on Linux), next to **Check installed
 engine**. `mailswiftsync doctor` points to the command whenever the configured
 engine is missing or unqualified.

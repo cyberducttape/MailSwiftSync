@@ -127,7 +127,7 @@ then, install the verified package files directly.
 5. Install the engine required by the migration:
    - arbitrary IMAP-to-IMAP on Debian/Ubuntu, Fedora/RHEL, Arch, macOS
      (with Homebrew) or Windows: run `mailswiftsync install-engine` (or
-     **Install qualified imapsync 2.314** in **Choose migration engine**). It
+     **Install imapsync 2.314** in **Choose migration engine**). It
      asks for confirmation first; pass `--yes` for a non-interactive install.
      Then, per platform:
      - Debian/Ubuntu: downloads the official 2.314 `.deb` over HTTPS, refuses

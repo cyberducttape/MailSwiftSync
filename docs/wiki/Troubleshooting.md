@@ -13,7 +13,7 @@ TLS connection to the saved plan's servers (it does not sign in).
 ## “imapsync … is installed, but not the qualified version”
 
 Mail would still be copied, but MailSwiftSync could not verify the result.
-Click **Install qualified imapsync 2.314** in the banner, or run
+Click **Install imapsync 2.314** in the banner, or run
 `mailswiftsync install-engine`.
 
 ## “Could not start imapsync”
