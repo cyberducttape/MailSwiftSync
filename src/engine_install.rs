@@ -273,6 +273,12 @@ fn homebrew() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+fn homebrew_version_mismatch_guidance(error: &str) -> String {
+    format!(
+        "{error}. Homebrew may have installed a different imapsync release. MailSwiftSync requires version {QUALIFIED_IMAPSYNC_VERSION}; install that exact release from https://imapsync.lamiral.info/dist2/imapsync-{QUALIFIED_IMAPSYNC_VERSION}.tgz using INSTALL.d/INSTALL.Darwin.txt, then select its executable. `brew upgrade` installs the current formula and may not select the required version."
+    )
+}
+
 /// Whether the desktop can request elevation for the package manager.
 pub(crate) fn desktop_elevation_available() -> bool {
     Path::new("/usr/bin/pkexec").exists()
@@ -859,9 +865,8 @@ pub(crate) fn install(
             }
             progress(InstallProgress::Checking);
             let executable = brew.with_file_name("imapsync");
-            confirm_qualified(&executable).map_err(|error| {
-                format!("{error}. Homebrew may ship a different imapsync release; run `brew upgrade imapsync` or install 2.314 from the official tarball")
-            })
+            confirm_qualified(&executable)
+                .map_err(|error| homebrew_version_mismatch_guidance(&error))
         }
         InstallMethod::WindowsPortable => {
             let archive = fetch_verified(&WINDOWS_PORTABLE, &directory, &mut progress)?;
@@ -967,6 +972,10 @@ mod tests {
         assert!(!InstallMethod::DebianPackage.saves_engine_path());
         assert!(InstallMethod::DnfPerlScript.saves_engine_path());
         assert!(InstallMethod::Homebrew.artifact().is_none());
+        let guidance = super::homebrew_version_mismatch_guidance("found imapsync 2.315");
+        assert!(guidance.contains("requires version 2.314"));
+        assert!(guidance.contains("imapsync-2.314.tgz"));
+        assert!(guidance.contains("may not select the required version"));
     }
 
     #[test]
