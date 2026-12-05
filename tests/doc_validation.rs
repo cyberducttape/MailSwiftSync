@@ -65,8 +65,17 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(setup_guide.contains("migrate and verify one representative"));
     assert!(setup_guide.contains("open **Verification** and export the report"));
     let troubleshooting = fs::read_to_string("docs/wiki/Troubleshooting.md").unwrap();
-    assert!(troubleshooting.contains("click **Rehearse migration** before going live"));
-    assert!(!troubleshooting.contains("preflight again before going live"));
+    let troubleshooting_flat = troubleshooting
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(troubleshooting_flat.contains("click **Rehearse migration** before going live"));
+    assert!(!troubleshooting_flat.contains("preflight again before going live"));
+    assert!(
+        troubleshooting_flat
+            .contains("Do not start the live copy while folders are going to the wrong places")
+    );
+    assert!(troubleshooting_flat.contains("click **Suggest mappings from server folder roles**"));
     assert!(guide_flat.contains("it does not compare message bodies"));
     assert!(
         !guide_flat.contains("messages already copied are not copied twice"),
