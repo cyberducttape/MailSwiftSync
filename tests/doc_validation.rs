@@ -50,6 +50,8 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide.contains("Install imapsync 2.314"));
     assert!(guide.contains("sign-in method your provider allows"));
     assert!(guide.contains("Browser sign-in with a registered OAuth app"));
+    assert!(guide.contains("Complete the sign-in method shown for that provider"));
+    assert!(!guide.contains("Enter the password or app password"));
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();
     assert!(setup_guide.contains("Saving a profile is optional"));

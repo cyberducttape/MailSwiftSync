@@ -50,7 +50,9 @@ when it starts. Click it.
    **User**. For well-known providers a button appears that fills in the
    server for you; click it. Otherwise enter the server your provider
    documents, such as `imap.example.com`.
-4. Enter the password or app password.
+4. Complete the sign-in method shown for that provider: connect in the browser
+   when offered, or enter the password or app password for password-based
+   sign-in.
 5. Do the same in **Destination account** (the new mailbox).
 
 You can leave everything under **Advanced** alone.
