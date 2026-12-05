@@ -40,12 +40,14 @@ confirm. Nothing is ever deleted from the source mailbox. Step-by-step:
 Something not working? Run `mailswiftsync doctor` for a setup check, or see
 [Install](#install) for manual and packaged installation.
 
-![Migration plan — Retro 80s Neon theme](docs/wiki/assets/migration-plan.png)
+![First launch — the Overview shows the four steps for a first mailbox migration](docs/wiki/assets/first-run.png)
 
-> Screenshots show the running desktop application in the Retro 80s Neon theme, using synthetic demo data and an isolated workspace.
+> The first-launch screenshot uses an empty isolated workspace. The other screenshots show synthetic demo data in the Retro 80s Neon theme.
 
 <details>
-<summary>Overview and verification workspace</summary>
+<summary>Migration plan and verification workspace</summary>
+
+![Migration plan — Retro 80s Neon theme](docs/wiki/assets/migration-plan.png)
 
 ![Migration overview — current phase and next action](docs/wiki/assets/migration-overview.png)
 
