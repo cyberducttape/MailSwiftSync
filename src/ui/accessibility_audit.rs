@@ -322,6 +322,28 @@ fn empty_workspace_overview_keeps_the_first_action_and_hides_empty_status_cards(
 }
 
 #[test]
+fn empty_workspace_overview_still_offers_the_process_review_gate() {
+    // The gate is restored from the ledger at startup even when no project is
+    // open. Every start is refused until it is cleared, so the simplified
+    // first-run Overview must still show the only control that clears it.
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Overview;
+    harness.app.process_review_required = true;
+    let text = harness
+        .tree()
+        .values()
+        .filter_map(|node| node.label().or_else(|| node.value()))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(text.contains("Configure first mailbox"), "{text}");
+    assert!(
+        text.contains("I confirmed no unverified migration process remains"),
+        "first-run overview must keep the process review control:\n{text}"
+    );
+}
+
+#[test]
 fn controls_stay_named_at_double_scale_in_high_contrast() {
     let failures = audit(2.0, true);
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The simplified first-run Overview again shows the process-ownership review
+  when an earlier migration process could not be verified. That gate is
+  restored at startup even with no project open, and it is the only way to
+  re-enable starting a migration; on an otherwise empty workspace it was
+  hidden, so every start was refused with no control to clear it.
 - Certificate problems are explained in plain words and name the server:
   an untrusted (for example self-signed) certificate, a certificate issued
   for other names (listing the names it covers), an expired or not-yet-valid
