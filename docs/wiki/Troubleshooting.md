@@ -37,8 +37,8 @@ accounts** says what that provider needs. Most often:
 - **Hosting providers:** check the full email address as the user name and
   that IMAP is enabled for the mailbox in the hosting panel.
 
-Fixing the password needs no other changes: test the accounts again and run
-the preflight again before going live.
+After fixing the sign-in, click **Test both accounts** again. When both accounts
+pass, click **Rehearse migration** before going live.
 
 ## Cannot connect (“timed out”, “connection refused”, “DNS resolution”)
 

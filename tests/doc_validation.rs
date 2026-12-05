@@ -60,6 +60,9 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(setup_guide.contains("Most users do not need to set an engine path"));
     assert!(setup_guide.contains("migrate and verify one representative"));
     assert!(setup_guide.contains("open **Verification** and export the report"));
+    let troubleshooting = fs::read_to_string("docs/wiki/Troubleshooting.md").unwrap();
+    assert!(troubleshooting.contains("click **Rehearse migration** before going live"));
+    assert!(!troubleshooting.contains("preflight again before going live"));
     let guide_flat = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(guide_flat.contains("it does not compare message bodies"));
     assert!(
