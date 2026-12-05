@@ -36,8 +36,11 @@ More detail for each provider: [Provider setup](../../PROVIDER_SETUP.md).
 ## 1. Install
 
 Follow the one-line install in the [README](../../README.md#quick-start). When
-the installer offers to install the **imapsync** engine, say yes: it is the
-program that copies the mail.
+the installer offers to install the **imapsync** engine, say yes for a
+usual IMAP-to-IMAP move: it is the program that copies the mail. If the new
+mailbox is a local Dovecot account on this computer, you can skip imapsync;
+choose **Local Dovecot migration (doveadm)** in **Plan → Advanced migration
+settings** and make sure `doveadm` is installed.
 
 If you skipped it, MailSwiftSync shows an **Install imapsync 2.314** button
 when it starts. Click it.
@@ -54,6 +57,10 @@ when it starts. Click it.
    when offered, or enter the password or app password for password-based
    sign-in.
 5. Do the same in **Destination account** (the new mailbox).
+
+For a local Dovecot destination, the card instead says **Local Dovecot
+destination**. You do not enter a destination server, password, or port; the
+local `doveadm` command writes to the selected Dovecot user.
 
 You can leave everything under **Advanced** alone.
 

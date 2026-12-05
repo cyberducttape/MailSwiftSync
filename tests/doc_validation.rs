@@ -33,6 +33,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
         }
     }
     let guide = fs::read_to_string("docs/wiki/Move-your-mailbox.md").unwrap();
+    let guide_flat = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     for control in [
         "Configure first mailbox",
         "Install imapsync 2.314",
@@ -51,6 +52,8 @@ fn user_guides_describe_the_current_first_migration_controls() {
     assert!(guide.contains("sign-in method your provider allows"));
     assert!(guide.contains("Browser sign-in with a registered OAuth app"));
     assert!(guide.contains("Complete the sign-in method shown for that provider"));
+    assert!(guide_flat.contains("If the new mailbox is a local Dovecot account"));
+    assert!(guide_flat.contains("You do not enter a destination server, password, or port"));
     assert!(!guide.contains("Enter the password or app password"));
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();
@@ -63,7 +66,6 @@ fn user_guides_describe_the_current_first_migration_controls() {
     let troubleshooting = fs::read_to_string("docs/wiki/Troubleshooting.md").unwrap();
     assert!(troubleshooting.contains("click **Rehearse migration** before going live"));
     assert!(!troubleshooting.contains("preflight again before going live"));
-    let guide_flat = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(guide_flat.contains("it does not compare message bodies"));
     assert!(
         !guide_flat.contains("messages already copied are not copied twice"),
