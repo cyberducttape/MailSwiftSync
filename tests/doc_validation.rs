@@ -35,6 +35,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
     let guide = fs::read_to_string("docs/wiki/Move-your-mailbox.md").unwrap();
     for control in [
         "Configure first mailbox",
+        "Install imapsync 2.314",
         "Assess configuration",
         "Test both accounts",
         "Rehearse migration",
@@ -45,6 +46,7 @@ fn user_guides_describe_the_current_first_migration_controls() {
             "the end-user guide omits {control:?}"
         );
     }
+    assert!(guide.contains("When the rehearsal has passed"));
     assert!(guide.contains("The engine may check messages it"));
     let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();
     assert!(setup_guide.contains("Saving a profile is optional"));

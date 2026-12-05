@@ -35,8 +35,8 @@ Follow the one-line install in the [README](../../README.md#quick-start). When
 the installer offers to install the **imapsync** engine, say yes: it is the
 program that copies the mail.
 
-If you skipped it, MailSwiftSync shows a banner with **Install qualified
-imapsync 2.314** when it starts. Click it.
+If you skipped it, MailSwiftSync shows an **Install imapsync 2.314** button
+when it starts. Click it.
 
 ## 2. Enter the two accounts
 
@@ -67,7 +67,7 @@ server. See [Troubleshooting](Troubleshooting.md), or run
 
 ## 4. Copy your mail
 
-When the preflight has passed, the button becomes **Start live migration**.
+When the rehearsal has passed, the button becomes **Start live migration**.
 Click it, check that the destination named in the confirmation is your new
 account, and confirm.
 
@@ -76,7 +76,7 @@ account, and confirm.
   behavior, and follow its suggested retry. The engine may check messages it
   already transferred again. After the retry, check **Verification** before
   treating the migration as complete.
-- If you change anything in the plan, MailSwiftSync asks for a new preflight
+- If you change anything in the plan, MailSwiftSync asks for a new rehearsal
   first.
 
 ## 5. Check the result
