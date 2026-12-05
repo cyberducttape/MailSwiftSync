@@ -100,7 +100,7 @@ impl App {
             proof_ready,
         );
 
-        let first_run = project.is_none() && self.queue.is_empty();
+        let first_run = is_first_run(project.is_some(), has_mailboxes, !self.preflight.is_empty());
         let (configured, total) = plan_completeness(&self.form.profile);
         let primary = overview_primary(OverviewPrimaryInputs {
             running: self.running(),
@@ -133,69 +133,74 @@ impl App {
             ui.add_space(16.0);
         }
 
-        crate::ui::responsive_columns(ui, 3, 250.0, |ui, index| match index {
-            0 => {
-                crate::ui::card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    crate::ui::section_label(ui, self.language.message("ui.project-status"));
-                    ui.label(
-                        RichText::new(if project.is_some() {
-                            self.language.message("ui.project-created")
-                        } else if has_bulk_jobs {
-                            self.language.message("ui.batch-queue-loaded")
-                        } else {
-                            self.language.message("ui.no-project-yet")
-                        })
-                        .size(17.0)
-                        .strong()
-                        .family(crate::ui::fonts::semibold()),
-                    );
-                    ui.label(
-                        RichText::new(if project.is_some() {
-                            self.language
-                                .message("ui.state-is-durable-and-ready-for-review")
-                        } else if has_bulk_jobs {
-                            self.language
-                                .message("ui.review-the-imported-rows-then-run-a-durable-preflight")
-                        } else {
-                            self.language.message(
-                                "ui.start-by-entering-your-accounts-or-importing-a-mailbox-list",
-                            )
-                        })
-                        .color(colors.text_secondary),
-                    );
-                });
-            }
-            1 => {
-                crate::ui::card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    crate::ui::section_label(ui, self.language.message("ui.mailboxes-814bfa48"));
-                    if !has_mailboxes {
+        if !first_run {
+            crate::ui::responsive_columns(ui, 3, 250.0, |ui, index| match index {
+                0 => {
+                    crate::ui::card(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        crate::ui::section_label(ui, self.language.message("ui.project-status"));
                         ui.label(
-                            RichText::new(self.language.message("ui.none-configured"))
-                                .size(17.0)
-                                .strong()
-                                .family(crate::ui::fonts::semibold()),
-                        );
-                        ui.label(
-                            RichText::new(
-                                self.language
-                                    .message("ui.moving-many-mailboxes-list-them-on-mailboxes"),
-                            )
-                            .color(colors.text_secondary),
-                        );
-                    } else if !has_durable_jobs {
-                        ui.label(
-                            RichText::new(
-                                self.language
-                                    .message("ui.mailbox-jobs-in-scope")
-                                    .replace("{}", &batch_summary.total.to_string()),
-                            )
+                            RichText::new(if project.is_some() {
+                                self.language.message("ui.project-created")
+                            } else if has_bulk_jobs {
+                                self.language.message("ui.batch-queue-loaded")
+                            } else {
+                                self.language.message("ui.no-project-yet")
+                            })
                             .size(17.0)
                             .strong()
                             .family(crate::ui::fonts::semibold()),
                         );
                         ui.label(
+                            RichText::new(if project.is_some() {
+                                self.language
+                                    .message("ui.state-is-durable-and-ready-for-review")
+                            } else if has_bulk_jobs {
+                                self.language.message(
+                                    "ui.review-the-imported-rows-then-run-a-durable-preflight",
+                                )
+                            } else {
+                                self.language.message(
+                                "ui.start-by-entering-your-accounts-or-importing-a-mailbox-list",
+                            )
+                            })
+                            .color(colors.text_secondary),
+                        );
+                    });
+                }
+                1 => {
+                    crate::ui::card(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        crate::ui::section_label(
+                            ui,
+                            self.language.message("ui.mailboxes-814bfa48"),
+                        );
+                        if !has_mailboxes {
+                            ui.label(
+                                RichText::new(self.language.message("ui.none-configured"))
+                                    .size(17.0)
+                                    .strong()
+                                    .family(crate::ui::fonts::semibold()),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    self.language
+                                        .message("ui.moving-many-mailboxes-list-them-on-mailboxes"),
+                                )
+                                .color(colors.text_secondary),
+                            );
+                        } else if !has_durable_jobs {
+                            ui.label(
+                                RichText::new(
+                                    self.language
+                                        .message("ui.mailbox-jobs-in-scope")
+                                        .replace("{}", &batch_summary.total.to_string()),
+                                )
+                                .size(17.0)
+                                .strong()
+                                .family(crate::ui::fonts::semibold()),
+                            );
+                            ui.label(
                         RichText::new(self.language
                             .text("{} imported · {} queued · {} preflight · {} ready · {} attention · {} unresolved")
                             .replacen("{}", &batch_summary.imported.to_string(), 1)
@@ -206,141 +211,144 @@ impl App {
                             .replacen("{}", &batch_summary.unresolved().to_string(), 1))
                         .color(colors.text_secondary),
                     );
-                        ui.label(RichText::new(self.language.message("ui.imported-rows-are-not-durable-until-preflight-admission-succeeds")).small().color(colors.text_secondary));
-                    } else {
-                        ui.label(
-                            RichText::new(
-                                self.language
-                                    .message("ui.total")
-                                    .replace("{}", &mailbox_counts.total.to_string()),
-                            )
-                            .size(17.0)
-                            .strong()
-                            .family(crate::ui::fonts::semibold()),
-                        );
-                        ui.label(
-                            RichText::new(
-                                self.language
-                                    .text("{} ready · {} running · {} verified")
-                                    .replacen("{}", &mailbox_counts.ready.to_string(), 1)
-                                    .replacen("{}", &mailbox_counts.running.to_string(), 1)
-                                    .replacen("{}", &mailbox_counts.verified.to_string(), 1),
-                            )
-                            .color(colors.text_secondary),
-                        );
-                        if attention_count > 0 {
+                            ui.label(RichText::new(self.language.message("ui.imported-rows-are-not-durable-until-preflight-admission-succeeds")).small().color(colors.text_secondary));
+                        } else {
                             ui.label(
                                 RichText::new(
                                     self.language
-                                        .message("ui.require-operator-attention")
-                                        .replace("{}", &attention_count.to_string()),
+                                        .message("ui.total")
+                                        .replace("{}", &mailbox_counts.total.to_string()),
                                 )
-                                .color(colors.danger),
+                                .size(17.0)
+                                .strong()
+                                .family(crate::ui::fonts::semibold()),
                             );
+                            ui.label(
+                                RichText::new(
+                                    self.language
+                                        .text("{} ready · {} running · {} verified")
+                                        .replacen("{}", &mailbox_counts.ready.to_string(), 1)
+                                        .replacen("{}", &mailbox_counts.running.to_string(), 1)
+                                        .replacen("{}", &mailbox_counts.verified.to_string(), 1),
+                                )
+                                .color(colors.text_secondary),
+                            );
+                            if attention_count > 0 {
+                                ui.label(
+                                    RichText::new(
+                                        self.language
+                                            .message("ui.require-operator-attention")
+                                            .replace("{}", &attention_count.to_string()),
+                                    )
+                                    .color(colors.danger),
+                                );
+                            }
                         }
-                    }
-                });
-            }
-            _ => {
-                crate::ui::card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    crate::ui::section_label(ui, self.language.message("ui.evidence-c0f115f0"));
-                    ui.label(
-                        RichText::new(if proof_ready {
-                            self.language.message("ui.customer-proof-ready")
-                        } else if project.is_some() {
-                            self.language.message("ui.review-required")
-                        } else {
-                            self.language.message("ui.not-available")
-                        })
-                        .size(17.0)
-                        .strong()
-                        .family(crate::ui::fonts::semibold())
-                        .color(if proof_ready {
-                            colors.success
-                        } else {
-                            colors.text_primary
-                        }),
-                    );
-                    ui.label(RichText::new(if proof_ready {
+                    });
+                }
+                _ => {
+                    crate::ui::card(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        crate::ui::section_label(ui, self.language.message("ui.evidence-c0f115f0"));
+                        ui.label(
+                            RichText::new(if proof_ready {
+                                self.language.message("ui.customer-proof-ready")
+                            } else if project.is_some() {
+                                self.language.message("ui.review-required")
+                            } else {
+                                self.language.message("ui.not-available")
+                            })
+                            .size(17.0)
+                            .strong()
+                            .family(crate::ui::fonts::semibold())
+                            .color(if proof_ready {
+                                colors.success
+                            } else {
+                                colors.text_primary
+                            }),
+                        );
+                        ui.label(RichText::new(if proof_ready {
                     self.language.message("ui.open-verification-to-export-the-customer-safe-evidence-artifact")
                 } else {
                     self.language.message("ui.after-copying-verification-shows-whether-everything-arrived")
                 }).color(colors.text_secondary));
-                });
-            }
-        });
-        ui.add_space(16.0);
-
-        if !self.queue.is_empty() && self.bulk_selection_view_dirty {
-            self.refresh_bulk_selection_view();
-        }
-        if let Some(error) = self.bulk_selection_error.as_deref() {
-            ui.colored_label(
-                self.theme_colors().warning,
-                self.language
-                    .message("ui.selection-summary-stale")
-                    .replace("{error}", error),
-            );
-            ui.add_space(8.0);
-        }
-        self.operator_cockpit(ui, phase, workspace_attention_count, has_bulk_jobs);
-        ui.add_space(16.0);
-
-        self.migration_confidence_panel(
-            ui,
-            has_bulk_jobs,
-            batch_summary,
-            proof_ready,
-            if has_bulk_jobs {
-                batch_summary.unresolved()
-            } else {
-                workspace_attention_count
-            },
-        );
-        ui.add_space(16.0);
-
-        self.attention_center(ui);
-        self.overview_readiness_controls(ui);
-        ui.add_space(16.0);
-        self.overview_operational_notices(ui);
-        ui.add_space(16.0);
-
-        crate::ui::card(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            crate::ui::section_label(ui, self.language.message("ui.safety-contract"));
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                for text in [
-                    "Preflight is the default",
-                    "Saved profiles exclude passwords",
-                    "Source mail is read-only by default",
-                ] {
-                    ui.label(
-                        RichText::new(format!("✓ {}", self.language.text(text)))
-                            .color(colors.success),
-                    );
-                }
-                if self.form.profile.source_tls == "plain" {
-                    ui.label(
-                        RichText::new(
-                            self.language
-                                .text("! Source transport is cleartext by explicit configuration"),
-                        )
-                        .color(colors.danger),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new(
-                            self.language
-                                .text("✓ Encrypted source transport with certificate verification"),
-                        )
-                        .color(colors.success),
-                    );
+                    });
                 }
             });
-        });
+            ui.add_space(16.0);
+        }
+
+        if !first_run {
+            if !self.queue.is_empty() && self.bulk_selection_view_dirty {
+                self.refresh_bulk_selection_view();
+            }
+            if let Some(error) = self.bulk_selection_error.as_deref() {
+                ui.colored_label(
+                    self.theme_colors().warning,
+                    self.language
+                        .message("ui.selection-summary-stale")
+                        .replace("{error}", error),
+                );
+                ui.add_space(8.0);
+            }
+            self.operator_cockpit(ui, phase, workspace_attention_count, has_bulk_jobs);
+            ui.add_space(16.0);
+
+            self.migration_confidence_panel(
+                ui,
+                has_bulk_jobs,
+                batch_summary,
+                proof_ready,
+                if has_bulk_jobs {
+                    batch_summary.unresolved()
+                } else {
+                    workspace_attention_count
+                },
+            );
+            ui.add_space(16.0);
+
+            self.attention_center(ui);
+            self.overview_readiness_controls(ui);
+            ui.add_space(16.0);
+            self.overview_operational_notices(ui);
+            ui.add_space(16.0);
+
+            crate::ui::card(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                crate::ui::section_label(ui, self.language.message("ui.safety-contract"));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    for text in [
+                        "Preflight is the default",
+                        "Saved profiles exclude passwords",
+                        "Source mail is read-only by default",
+                    ] {
+                        ui.label(
+                            RichText::new(format!("✓ {}", self.language.text(text)))
+                                .color(colors.success),
+                        );
+                    }
+                    if self.form.profile.source_tls == "plain" {
+                        ui.label(
+                            RichText::new(
+                                self.language.text(
+                                    "! Source transport is cleartext by explicit configuration",
+                                ),
+                            )
+                            .color(colors.danger),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(self.language.text(
+                                "✓ Encrypted source transport with certificate verification",
+                            ))
+                            .color(colors.success),
+                        );
+                    }
+                });
+            });
+        }
     }
 
     fn operator_cockpit(
@@ -591,7 +599,7 @@ impl App {
                         None,
                         "mailboxes preflighted and ready",
                         "Mailbox preflight",
-                        "Run preflight",
+                        "Rehearse migration",
                         true,
                     )
                 } else {
@@ -1285,23 +1293,25 @@ impl App {
             crate::ui::stepper(ui, &steps, colors.success, colors.info);
             ui.add_space(6.0);
         }
-        let steps = LIFECYCLE
-            .iter()
-            .enumerate()
-            .map(|(index, (_, title_key, detail_key))| {
-                (
-                    self.language.message(title_key),
-                    Some(self.language.message(detail_key)),
-                    step_state(index, current_index),
-                )
-            })
-            .collect::<Vec<_>>();
-        egui::CollapsingHeader::new(self.language.message("ui.migration-stages"))
-            .id_salt("overview_lifecycle_steps")
-            .default_open(false)
-            .show(ui, |ui| {
-                crate::ui::stepper(ui, &steps, colors.success, colors.info)
-            });
+        if !first_run {
+            let steps = LIFECYCLE
+                .iter()
+                .enumerate()
+                .map(|(index, (_, title_key, detail_key))| {
+                    (
+                        self.language.message(title_key),
+                        Some(self.language.message(detail_key)),
+                        step_state(index, current_index),
+                    )
+                })
+                .collect::<Vec<_>>();
+            egui::CollapsingHeader::new(self.language.message("ui.migration-stages"))
+                .id_salt("overview_lifecycle_steps")
+                .default_open(false)
+                .show(ui, |ui| {
+                    crate::ui::stepper(ui, &steps, colors.success, colors.info)
+                });
+        }
         ui.add_space(10.0);
         ui.label(
             RichText::new(self.language.message("ui.recommended-next-step"))
@@ -1326,7 +1336,7 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.active_view = WorkspaceView::Plan;
+                        self.open_first_mailbox_setup();
                     }
                     if ui
                         .link(self.language.message("ui.import-mailbox-list"))
@@ -1360,6 +1370,11 @@ impl App {
         if current == core::Phase::Attention {
             ui.label(RichText::new(self.language.message("ui.a-mailbox-or-run-needs-operator-review-normal-lifecycle-progress-is-paused-46a8d56892")).small().color(colors.danger));
         }
+    }
+
+    pub(crate) fn open_first_mailbox_setup(&mut self) {
+        self.focus_source_user_after_navigation = true;
+        self.active_view = WorkspaceView::Plan;
     }
 }
 
@@ -1473,6 +1488,10 @@ fn first_run_step(plan_complete: bool, workflow: crate::ui::app::PlanWorkflowSte
     }
 }
 
+fn is_first_run(has_project: bool, has_mailboxes: bool, has_preflight: bool) -> bool {
+    !has_project && !has_mailboxes && !has_preflight
+}
+
 fn step_state(index: usize, current: usize) -> crate::ui::StepState {
     if current != usize::MAX && index < current {
         crate::ui::StepState::Done
@@ -1503,7 +1522,7 @@ fn workspace_attention_count(
 mod tests {
     use super::{
         FIRST_RUN_STEPS, LIFECYCLE, OverviewPrimary, OverviewPrimaryInputs, first_run_step,
-        overview_primary,
+        is_first_run, overview_primary,
     };
 
     #[test]
@@ -1520,6 +1539,15 @@ mod tests {
                 assert_ne!(language.message(detail), detail);
             }
         }
+    }
+
+    #[test]
+    fn operational_overview_is_hidden_only_for_a_truly_empty_workspace() {
+        assert!(is_first_run(false, false, false));
+        assert!(!is_first_run(true, false, false));
+        assert!(!is_first_run(false, true, false));
+        assert!(!is_first_run(true, true, false));
+        assert!(!is_first_run(false, false, true));
     }
 
     #[test]

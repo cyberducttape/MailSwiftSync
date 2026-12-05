@@ -36,17 +36,29 @@ impl App {
                     self.language
                         .message(qualification_status_key(status.status)),
                 );
-            ui.label(
-                RichText::new(heading)
-                    .strong()
-                    .family(crate::ui::fonts::medium())
-                    .color(status_color),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(heading)
+                        .strong()
+                        .family(crate::ui::fonts::medium())
+                        .color(status_color),
+                )
+                .wrap(),
             );
-            ui.label(RichText::new(&status.limitations).color(colors.text_secondary));
-            if status.status != provider_qualification::QualificationState::Qualified {
-                ui.label(
-                    RichText::new(self.language.message("ui.provider-qualification-warning"))
-                        .color(colors.text_secondary),
+            if status.status == provider_qualification::QualificationState::Qualified {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&status.limitations).color(colors.text_secondary),
+                    )
+                    .wrap(),
+                );
+            } else {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(self.language.message("ui.provider-qualification-warning"))
+                            .color(colors.text_secondary),
+                    )
+                    .wrap(),
                 );
             }
         });

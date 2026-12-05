@@ -400,7 +400,7 @@ mod tests {
             "Downloading…",
             "Downloading… {}%",
             "Downloads from the official imapsync site and installs only if the pinned SHA-256 matches.",
-            "Install qualified imapsync {}",
+            "Install imapsync {}",
             "Installing… approve the system prompt if one appears.",
             "imapsync {} engine",
             "✓ Installed imapsync {} and selected it for this plan",

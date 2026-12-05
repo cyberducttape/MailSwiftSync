@@ -110,7 +110,7 @@ impl App {
             if desktop_install_available(plan) {
                 let label = self
                     .language
-                    .text("Install qualified imapsync {}")
+                    .text("Install imapsync {}")
                     .replace("{}", QUALIFIED_IMAPSYNC_VERSION);
                 let clicked = if busy {
                     ui.add_enabled(false, egui::Button::new(label)).clicked()
@@ -240,7 +240,7 @@ impl App {
                 if desktop_install_available(crate::engine_install::plan_for_host()) {
                     let label = self
                         .language
-                        .text("Install qualified imapsync {}")
+                        .text("Install imapsync {}")
                         .replace("{}", QUALIFIED_IMAPSYNC_VERSION);
                     let clicked = if busy || !editable {
                         ui.add_enabled(false, egui::Button::new(label)).clicked()

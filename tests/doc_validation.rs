@@ -33,11 +33,13 @@ fn user_guides_describe_the_current_first_migration_controls() {
         }
     }
     let guide = fs::read_to_string("docs/wiki/Move-your-mailbox.md").unwrap();
+    let guide_flat = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     for control in [
         "Configure first mailbox",
+        "Install imapsync 2.314",
         "Assess configuration",
         "Test both accounts",
-        "Run preflight",
+        "Rehearse migration",
         "Start live migration",
     ] {
         assert!(
@@ -45,6 +47,58 @@ fn user_guides_describe_the_current_first_migration_controls() {
             "the end-user guide omits {control:?}"
         );
     }
+    assert!(guide.contains("When the rehearsal has passed"));
+    assert!(guide.contains("one primary button"));
+    assert!(!guide.contains("one blue button"));
+    assert!(guide.contains("Install imapsync 2.314"));
+    assert!(guide.contains("sign-in method your provider allows"));
+    assert!(guide.contains("Browser sign-in with a registered OAuth app"));
+    assert!(guide.contains("Complete the sign-in method shown for that provider"));
+    assert!(guide_flat.contains("click **Look up settings for …** under the server field"));
+    assert!(guide_flat.contains("it sends the domain, not your full email address"));
+    assert!(guide_flat.contains("If the new mailbox is a local Dovecot account"));
+    assert!(guide_flat.contains("you do not enter a destination server, password, or port"));
+    assert!(guide_flat.contains("If you chose the IMAP-to-IMAP route and skipped installation"));
+    assert!(guide_flat.contains(
+        "For the usual IMAP-to-IMAP move, you can leave the other **Advanced** settings alone"
+    ));
+    assert!(guide_flat.contains(
+        "If you chose the local Dovecot route, keep **Local Dovecot migration (doveadm)** selected there"
+    ));
+    assert!(
+        guide_flat.contains(
+            "If you reopened MailSwiftSync, re-enter passwords or temporary access tokens"
+        )
+    );
+    assert!(
+        guide_flat.contains("Profiles save credential references, not passwords or access tokens")
+    );
+    assert!(!guide.contains("Enter the password or app password"));
+    assert!(guide.contains("The engine may check messages it"));
+    let setup_guide = fs::read_to_string("docs/wiki/Install-and-first-launch.md").unwrap();
+    assert!(setup_guide.contains("Saving a profile is optional"));
+    assert!(setup_guide.contains("A separate test mailbox is optional"));
+    assert!(setup_guide.contains("On **Overview**, click **Configure first mailbox**"));
+    assert!(setup_guide.contains("Most users do not need to set an engine path"));
+    assert!(setup_guide.contains("migrate and verify one representative"));
+    assert!(setup_guide.contains("open **Verification** and export the report"));
+    let troubleshooting = fs::read_to_string("docs/wiki/Troubleshooting.md").unwrap();
+    let troubleshooting_flat = troubleshooting
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(troubleshooting_flat.contains("click **Rehearse migration** before going live"));
+    assert!(!troubleshooting_flat.contains("preflight again before going live"));
+    assert!(
+        troubleshooting_flat
+            .contains("Do not start the live copy while folders are going to the wrong places")
+    );
+    assert!(troubleshooting_flat.contains("click **Suggest mappings from server folder roles**"));
+    assert!(guide_flat.contains("it does not compare message bodies"));
+    assert!(
+        !guide_flat.contains("messages already copied are not copied twice"),
+        "the guide must not promise exactly-once resume behavior"
+    );
 }
 use std::path::Path;
 

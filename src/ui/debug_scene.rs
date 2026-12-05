@@ -35,6 +35,7 @@ pub(crate) fn apply(app: &mut App) {
     }
     if let Ok(view) = std::env::var("MAILSWIFTSYNC_DEBUG_VIEW") {
         app.active_view = match view.as_str() {
+            "first-run" => WorkspaceView::Overview,
             "plan" => WorkspaceView::Plan,
             "mailboxes" => WorkspaceView::Mailboxes,
             "activity" => WorkspaceView::Activity,

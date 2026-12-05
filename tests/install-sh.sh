@@ -96,6 +96,15 @@ for dir in "$work/plain dir" "$work/q'uote" "$work/\$(touch $marker)" "$work/\`t
 done
 [ ! -e "$marker" ] || fail "a PATH line executed text from the install directory"
 
+# The installer must show a working command whether PATH was already set up
+# or the operator needs to use the explicit install path.
+command="$(load --dir "$work/plain dir"; launch_command 0)"
+[ "$command" = "'$work/plain dir/mailswiftsync'" ] ||
+  fail "an off-PATH install printed an unsafe or unusable command: $command"
+command="$(load --dir "$work/plain dir"; launch_command 1)"
+[ "$command" = "mailswiftsync" ] ||
+  fail "an on-PATH install did not print the short command: $command"
+
 newline_dir="$work/new
 line"
 if ( load --dir "$newline_dir" ) 2>/dev/null; then

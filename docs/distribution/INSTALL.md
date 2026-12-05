@@ -21,8 +21,9 @@ current user, adds a menu or Start menu entry and a PATH entry (asking first),
 and offers to run `mailswiftsync install-engine` for the qualified imapsync.
 Where no build is published for the host it builds from source with Cargo.
 Options: `--dir`, `--version TAG`, `--no-engine`, `--no-desktop`,
-`--from-source`, and `--yes` for unattended installs (`sh -s -- --yes` when
-piping); the Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
+`--from-source`, and `--yes` to answer installer questions automatically
+(`sh -s -- --yes` when piping). Engine package installation can still require
+administrator authorization. The Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
 `-NoShortcut`, and `-Yes`. Rerun it to update.
 
 The checksum protects against a corrupted or truncated download, not against
@@ -126,7 +127,7 @@ then, install the verified package files directly.
 5. Install the engine required by the migration:
    - arbitrary IMAP-to-IMAP on Debian/Ubuntu, Fedora/RHEL, Arch, macOS
      (with Homebrew) or Windows: run `mailswiftsync install-engine` (or
-     **Install qualified imapsync 2.314** in **Choose migration engine**). It
+     **Install imapsync 2.314** in **Choose migration engine**). It
      asks for confirmation first; pass `--yes` for a non-interactive install.
      Then, per platform:
      - Debian/Ubuntu: downloads the official 2.314 `.deb` over HTTPS, refuses
@@ -162,7 +163,7 @@ then, install the verified package files directly.
    `mailswiftsync-x86_64-pc-windows-msvc.exe`.
 
 8. If the engine is not on `PATH`, enter its absolute path in **imapsync executable**
-   on the **Plan** page. Run preflight against a representative destination
+   on the **Plan** page. Rehearse the migration against a representative destination
    mailbox first; **Start live migration** is offered only after it passes.
 
 ## Operational suitability

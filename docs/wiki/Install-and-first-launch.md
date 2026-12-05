@@ -2,12 +2,16 @@
 
 ## What you need
 
-- A computer running a released MailSwiftSync archive or a development
-  checkout.
-- A working `imapsync` installation for arbitrary IMAP migrations, or local
-  `doveadm` access for a Dovecot destination.
+- MailSwiftSync installed. Follow the [README quick start](../../README.md#quick-start)
+  or [installation guide](../distribution/INSTALL.md).
+- For most IMAP-to-IMAP migrations, let MailSwiftSync install the recommended
+  `imapsync` engine when it offers. Some Linux package managers ask for an
+  administrator password. For a local Dovecot destination, use the Dovecot
+  engine and make sure `doveadm` is available on this computer.
 - Login details for both IMAP accounts.
-- A test mailbox at the destination, strongly recommended for the first run.
+- A separate test mailbox is optional. Use one if you want to try a live copy
+  before moving important mail; the sign-in tests and rehearsal do not copy
+  messages.
 
 ## Start MailSwiftSync
 
@@ -21,16 +25,24 @@ For a source checkout only, build and start with:
 cargo run --release
 ```
 
-MailSwiftSync looks for `imapsync` on your PATH. If it is installed elsewhere, enter the full path in **imapsync executable** in the **imapsync options** card on the **Plan** page.
+Most users do not need to set an engine path: choose **Install imapsync 2.314**
+in the setup banner, or open **Engine setup…**. Only if you installed imapsync
+manually outside your PATH, enter its full path in **imapsync executable** on
+the **Plan** page.
 
 ## Follow the safe first migration
 
-1. Configure source and destination on **Plan** and click **Save profile**.
-2. Click the primary button through **Assess configuration**, **Test both accounts**, and **Run preflight**. None of these write to the destination.
-3. Review the plan, capability results, and any Attention items.
-4. Use one representative mailbox as a pilot before selecting a larger batch.
-5. Approve live execution only after the pilot is understood, then verify and
-   export the customer-safe proof.
+![First launch — the Overview shows the four steps for a first mailbox migration](assets/first-run.png)
+
+1. On **Overview**, click **Configure first mailbox**. On **Plan**, enter the
+   source and destination. Saving a profile is optional; it lets you reuse
+   server names and options later, but does not save passwords.
+2. Click the primary button through **Assess configuration**, **Test both accounts**, and **Rehearse migration**. None of these write to the destination.
+3. Read any warnings and check that the destination and folder plan are right.
+4. If you are moving many accounts, migrate and verify one representative
+   mailbox before adding the rest.
+5. Click **Start live migration** and confirm the destination named in the
+   dialog. After the copy finishes, open **Verification** and export the report.
 
 ## Fill in the two account cards
 

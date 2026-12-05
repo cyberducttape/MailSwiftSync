@@ -35,11 +35,24 @@ pub(crate) fn autoconfig_urls(domain: &str) -> [String; 2] {
 
 /// Ask the domain's autoconfig endpoints, in order, for its IMAP server.
 pub(crate) fn discover(domain: &str) -> Result<DiscoveredImap, String> {
+    let redirect_domain = domain.trim_end_matches('.').to_ascii_lowercase();
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::limited(3))
+        // A domain may point its autoconfig endpoint at another host. Keep
+        // redirects within the domain the operator asked us to inspect.
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            let allowed = attempt
+                .url()
+                .host_str()
+                .is_some_and(|host| redirect_host_is_in_domain(host, &redirect_domain));
+            if allowed && attempt.previous().len() < 3 {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .user_agent(concat!("MailSwiftSync/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("could not prepare the lookup: {error}"))?;
@@ -73,6 +86,11 @@ pub(crate) fn discover(domain: &str) -> Result<DiscoveredImap, String> {
     Err(format!(
         "{domain} publishes no mail settings MailSwiftSync could use ({last_error}). Enter the server from your provider's documentation."
     ))
+}
+
+fn redirect_host_is_in_domain(host: &str, domain: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host.eq_ignore_ascii_case(domain) || host.eq_ignore_ascii_case(&format!("autoconfig.{domain}"))
 }
 
 #[derive(Default)]
@@ -190,7 +208,7 @@ fn usable(candidate: &Candidate, domain: &str) -> Option<DiscoveredImap> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiscoveredImap, autoconfig_urls, parse_autoconfig};
+    use super::{DiscoveredImap, autoconfig_urls, parse_autoconfig, redirect_host_is_in_domain};
 
     const CONFIG: &str = r#"<?xml version="1.0"?>
 <clientConfig version="1.1">
@@ -277,6 +295,21 @@ mod tests {
         );
         for url in urls {
             assert!(!url.contains('@') && !url.contains('?'));
+        }
+    }
+
+    #[test]
+    fn autoconfig_redirects_stay_within_the_requested_domain() {
+        for host in ["example.org", "autoconfig.example.org"] {
+            assert!(redirect_host_is_in_domain(host, "example.org"), "{host}");
+        }
+        for host in [
+            "example.org.attacker.invalid",
+            "notexample.org",
+            "attacker.invalid",
+            "mail.example.org",
+        ] {
+            assert!(!redirect_host_is_in_domain(host, "example.org"), "{host}");
         }
     }
 }

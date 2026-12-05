@@ -6,7 +6,7 @@ Choose **Local Dovecot migration (doveadm)** when the destination is managed by 
 
 ## 2. Preflight comes first
 
-The Plan page has one primary button that advances through **Assess configuration**, **Test both accounts**, and **Run preflight**. **Run preflight** validates both logins and displays the proposed folder mapping without intentionally changing the destination. **Start live migration** is offered only after a preflight of the unchanged plan has passed.
+The Plan page has one primary button that advances through **Assess configuration**, **Test both accounts**, and **Rehearse migration**. The rehearsal validates both logins and displays the proposed folder mapping without intentionally changing the destination. **Start live migration** is offered only after a preflight of the unchanged plan has passed.
 
 Run a preflight before every first live run. The imapsync tutorial recommends testing with a real source account and a test destination before a live run.
 
@@ -52,7 +52,7 @@ Remove the pin before preflight; transfer connections are CA-validated.
 
 ## 5. Run validation
 
-Click **Run preflight** on the **Plan** page. The **Activity** page streams redacted output from the selected engine. A successful Dovecot check should authenticate to the remote source and list its mailboxes; a successful imapsync check should show both logins succeeding and a sensible folder map.
+Click **Rehearse migration** on the **Plan** page. The **Activity** page streams redacted output from the selected engine. A successful Dovecot check should authenticate to the remote source and list its mailboxes; a successful imapsync check should show both logins succeeding and a sensible folder map.
 
 ## 6. Run the live migration
 

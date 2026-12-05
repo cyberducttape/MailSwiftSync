@@ -10,7 +10,7 @@
 
 ## Quick start
 
-**1. Install** (no admin rights needed; the installer verifies the download's SHA-256 checksum):
+**1. Install** the app for your user (no admin rights needed; the installer verifies the download's SHA-256 checksum):
 
 ```bash
 # Linux and macOS
@@ -24,27 +24,33 @@ irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.p
 
 The installer puts `mailswiftsync` on your PATH, adds it to your applications
 menu or Start menu, and offers to install the qualified imapsync 2.314
-engine that copies the mail. Run it again at any time to update.
+engine that copies the mail. Installing the engine may ask for an administrator
+password on Linux. Run the app installer again at any time to update MailSwiftSync.
 
 **2. Open MailSwiftSync** from your applications menu, or run `mailswiftsync`.
 
 **3. Migrate one mailbox:** on **Overview**, click **Configure first mailbox**
 and fill in the source and destination accounts. Then click the one blue
 button on the **Plan** page each time it changes: **Assess configuration**,
-**Test both accounts**, **Run preflight** (a test run that
+**Test both accounts**, **Rehearse migration** (a test run that
 writes nothing), and finally **Start live migration**, which asks you to
 confirm. Nothing is ever deleted from the source mailbox. Step-by-step:
 [Move your mailbox](docs/wiki/Move-your-mailbox.md).
 
+If your normal password is refused, your provider may require an app password
+or browser sign-in. See [sign-in steps for each provider](PROVIDER_SETUP.md).
+
 Something not working? Run `mailswiftsync doctor` for a setup check, or see
 [Install](#install) for manual and packaged installation.
 
-![Migration plan — Retro 80s Neon theme](docs/wiki/assets/migration-plan.png)
+![First launch — the Overview shows the four steps for a first mailbox migration](docs/wiki/assets/first-run.png)
 
-> Screenshots show the running desktop application in the Retro 80s Neon theme, using synthetic demo data and an isolated workspace.
+> The first-launch screenshot uses an empty isolated workspace. The other screenshots show synthetic demo data in the Retro 80s Neon theme.
 
 <details>
-<summary>Overview and verification workspace</summary>
+<summary>Migration plan and verification workspace</summary>
+
+![Migration plan — Retro 80s Neon theme](docs/wiki/assets/migration-plan.png)
 
 ![Migration overview — current phase and next action](docs/wiki/assets/migration-overview.png)
 
@@ -210,7 +216,7 @@ in MailSwiftSync's private per-user `engines` directory; with
 `brew install imapsync` on macOS; or by unpacking the portable engine into the
 `engines` directory on Windows — and then confirms that the engine reports
 2.314. The desktop offers the same
-action as **Install qualified imapsync 2.314** in **Choose migration engine**
+action as **Install imapsync 2.314** in **Choose migration engine**
 (using `pkexec` for the package manager on Linux), next to **Check installed
 engine**. `mailswiftsync doctor` points to the command whenever the configured
 engine is missing or unqualified.
@@ -260,7 +266,7 @@ If `imapsync` is not on your PATH, enter its absolute path in **imapsync executa
 2. On **Plan**, enter source details in the left card and destination details in the right card.
    For imapsync, destination transport is typed separately: implicit TLS defaults to port 993 and STARTTLS defaults to port 143; enter an explicit destination port when the provider uses a nonstandard endpoint.
 3. Click **Preview command** to review the redacted command.
-4. Click the primary button as it advances through **Assess configuration**, **Test both accounts**, and **Run preflight**, and inspect the **Activity** log for successful access and folder mapping. Preflight never writes to the destination.
+4. Click the primary button as it advances through **Assess configuration**, **Test both accounts**, and **Rehearse migration**, and inspect the **Activity** log for successful access and folder mapping. The rehearsal never writes to the destination.
 5. Only after that preflight passes does the button become **Start live migration**; click it and complete the confirmation. Changing the plan afterwards requires a new preflight.
 
 In imapsync mode, **Test both accounts** on the **Plan** page runs before a pilot to verify certificates and credentials, refresh post-auth capabilities such as QRESYNC, CONDSTORE, UIDPLUS, and SPECIAL-USE, and inspect namespace/folder listing. The visible capability-discovery dialog presents the comprehensive IMAPS inventory probe; live admission performs a lighter certificate-verified authentication/NOOP probe for encrypted plans and does not repeat full folder discovery. Plain plans use the selected engine's preflight only after explicit cleartext acknowledgement. In Dovecot mode, preflight lists the remote `imapc` source and checks the local destination userdb with `doveadm user`; it deliberately avoids enumerating the target mailbox store before the first sync because early access can cause GUID/UIDVALIDITY conflicts or make Dovecot synchronization fail. Quota capacity still requires administrative review where it is not exposed by the configured Dovecot setup.

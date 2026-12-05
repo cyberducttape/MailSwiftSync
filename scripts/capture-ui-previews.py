@@ -61,6 +61,7 @@ def main() -> None:
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True, exist_ok=True)
     for view, filename in [
+        ("first-run", "first-run.png"),
         ("overview", "migration-overview.png"),
         ("plan", "migration-plan.png"),
         ("mailboxes", "batch-queue.png"),
@@ -89,7 +90,12 @@ def main() -> None:
                 MAILSWIFTSYNC_DEBUG_VIEW=view,
                 MAILSWIFTSYNC_DEBUG_WINDOW=args.window,
             )
-            if view == "verification":
+            # Keep all screenshots independent of engines installed on the
+            # capture host. The empty PATH is scoped to this app process.
+            empty_path = Path(temporary, "empty-path")
+            empty_path.mkdir()
+            environment["PATH"] = str(empty_path)
+            if view in {"first-run", "verification"}:
                 # The generic scene has status fixtures without proof records;
                 # show the real onboarding state rather than invented evidence.
                 environment.pop("MAILSWIFTSYNC_DEBUG_DEMO")
