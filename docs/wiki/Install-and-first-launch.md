@@ -2,12 +2,12 @@
 
 ## What you need
 
-- A computer running a released MailSwiftSync archive or a development
-  checkout.
-- The qualified `imapsync` engine for arbitrary IMAP migrations, or local
-  `doveadm` access for a Dovecot destination. MailSwiftSync can install
-  imapsync on supported systems; some Linux package managers ask for an
-  administrator password.
+- MailSwiftSync installed. Follow the [README quick start](../../README.md#quick-start)
+  or [installation guide](../distribution/INSTALL.md).
+- For most IMAP-to-IMAP migrations, let MailSwiftSync install the recommended
+  `imapsync` engine when it offers. Some Linux package managers ask for an
+  administrator password. For a local Dovecot destination, use the Dovecot
+  engine and make sure `doveadm` is available on this computer.
 - Login details for both IMAP accounts.
 - A test mailbox at the destination, strongly recommended for the first run.
 
@@ -23,7 +23,10 @@ For a source checkout only, build and start with:
 cargo run --release
 ```
 
-MailSwiftSync looks for `imapsync` on your PATH. If it is installed elsewhere, enter the full path in **imapsync executable** in the **imapsync options** card on the **Plan** page.
+Most users do not need to set an engine path: choose **Install imapsync 2.314**
+in the setup banner, or open **Engine setup…**. Only if you installed imapsync
+manually outside your PATH, enter its full path in **imapsync executable** on
+the **Plan** page.
 
 ## Follow the safe first migration
 
