@@ -1336,7 +1336,7 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.active_view = WorkspaceView::Plan;
+                        self.open_first_mailbox_setup();
                     }
                     if ui
                         .link(self.language.message("ui.import-mailbox-list"))
@@ -1370,6 +1370,11 @@ impl App {
         if current == core::Phase::Attention {
             ui.label(RichText::new(self.language.message("ui.a-mailbox-or-run-needs-operator-review-normal-lifecycle-progress-is-paused-46a8d56892")).small().color(colors.danger));
         }
+    }
+
+    pub(crate) fn open_first_mailbox_setup(&mut self) {
+        self.focus_source_user_after_navigation = true;
+        self.active_view = WorkspaceView::Plan;
     }
 }
 

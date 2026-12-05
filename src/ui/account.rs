@@ -176,6 +176,10 @@ impl App {
                         .desired_width(f32::INFINITY),
                 )
             });
+            if source && self.focus_source_user_after_navigation {
+                user_response.request_focus();
+                self.focus_source_user_after_navigation = false;
+            }
             touched[0] |= user_response.changed() || user_response.lost_focus();
             inline_field_error(ui, language, language.message("ui.user"), user, touched[0]);
             if fixed_endpoint {

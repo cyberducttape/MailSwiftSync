@@ -504,6 +504,22 @@ fn plan_page_exposes_provider_qualification_before_execution_controls() {
 }
 
 #[test]
+fn first_mailbox_setup_focuses_the_source_user_field() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.open_first_mailbox_setup();
+    assert_eq!(harness.app.active_view, WorkspaceView::Plan);
+
+    let (nodes, focus) = harness.tree_and_focus();
+    let focused = focus.and_then(|id| nodes.get(&id));
+    assert!(
+        focused.is_some_and(|node| node.role() == accesskit::Role::TextInput),
+        "first-run navigation should focus a text field; focused node: {:?}",
+        focused.map(|node| (node.role(), node.label(), node.value()))
+    );
+    assert!(!harness.app.focus_source_user_after_navigation);
+}
+
+#[test]
 fn live_migration_confirmation_exposes_provider_qualification_boundary() {
     let mut harness = Harness::new(1.0, false);
     harness.app.source_provider = crate::provider::ProviderPreset::CpanelDovecot;

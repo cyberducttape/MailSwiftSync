@@ -199,6 +199,9 @@ pub(crate) struct App {
     /// destination [1] account cards have been edited or left, so empty
     /// "required" fields are flagged only after the operator used them.
     pub(crate) account_fields_touched: [[bool; 2]; 2],
+    /// The first-run action should land the operator in the first field they
+    /// need to fill, rather than making them locate it on the Plan page.
+    pub(crate) focus_source_user_after_navigation: bool,
     /// Opt-in lookup of a domain's published IMAP settings: which account
     /// (source?), the domain, and the result.
     pub(crate) autoconfig_receiver: Option<Receiver<AutoconfigLookup>>,
