@@ -5,7 +5,7 @@ engine or configure a mail server.
 
 ## Desktop installation (recommended)
 
-The currently published preview includes portable ZIP archives for Windows and macOS, Linux `.tar.gz` archives, Debian packages, and RPM packages. It does **not** include a Windows graphical setup executable or a macOS DMG. Download from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases) and select an artifact listed for your platform below. The inventory was checked against `v0.1.0-alpha.4`; the accompanying [release manifest snapshot](release-manifest-v0.1.0-alpha.4.txt) records that release's artifact names and SHA-256 digests. There is not yet a stable release.
+Download from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases) and select a published artifact for your platform from the list below. Preview availability and formats can change between releases. The accompanying [preview release manifest](release-manifest-preview.txt) records the artifact names and SHA-256 digests used to check this list. There is not yet a stable release.
 
 | Platform | Published artifact |
 |---|---|
@@ -14,9 +14,6 @@ The currently published preview includes portable ZIP archives for Windows and m
 | macOS Intel | `mailswiftsync-x86_64-apple-darwin.zip` |
 | Linux x86_64 | `mailswiftsync-x86_64-unknown-linux-gnu.tar.gz`, `mailswiftsync_0.1.0.alpha.4_amd64.deb`, or `mailswiftsync-0.1.0.alpha.4-1.x86_64.rpm` |
 | Linux aarch64 | `mailswiftsync-aarch64-unknown-linux-gnu.tar.gz`, `mailswiftsync_0.1.0.alpha.4_arm64.deb`, or `mailswiftsync-0.1.0.alpha.4-1.aarch64.rpm` |
-
-Windows setup executables and macOS DMG bundles are planned formats; they are
-not available in the published preview inventory yet.
 
 **Windows provider limitation:** Microsoft 365 requires OAuth, but automatic
 saved-token refresh is not yet supported by the Windows migration engine
@@ -46,9 +43,8 @@ errors distinctly. It only compiles from source when explicitly passed
 `--from-source`.
 The Unix installer requires Perl with its core `JSON::PP` module to select
 release assets from GitHub's JSON metadata.
-Options: `--dir`, `--version TAG`, `--prerelease` (prefer previews even when
-stable releases exist; if no stable release has been published, the default
-automatically selects the newest preview), `--no-engine`, `--no-desktop`, `--from-source`, and
+Options: `--dir`, `--version TAG`, `--prerelease` (prefer previews, falling
+back to stable releases when no matching preview asset is available), `--no-engine`, `--no-desktop`, `--from-source`, and
 `--yes` to answer installer questions automatically
 (`sh -s -- --yes` when piping). Engine package installation can still require
 administrator authorization. The Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
@@ -216,10 +212,9 @@ message-level reconciliation (metadata by default, optional bounded body
 hashing); it has not yet been qualified against live providers. Browser OAuth
 consent with PKCE for Google Workspace and Microsoft 365 is included (desktop
 and `mailswiftsync oauth-authorize`) but not yet qualified against live
-tenants; secret-safe remote Dovecot execution is not included. Future release
-work may add Windows setup executables and macOS DMGs; do not assume those
-formats are published until they appear in that release's asset list.
-Publisher signatures are included only when the
+tenants; secret-safe remote Dovecot execution is not included. Consult the
+current release's asset list for available installer formats. Publisher
+signatures are included only when the
 release signing environment is configured; stable CLI installer use remains
 blocked until its publisher trust anchors are pinned. Do not treat a checksum
 alone as independent publisher authentication.

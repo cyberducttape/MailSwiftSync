@@ -1154,12 +1154,42 @@ impl App {
     /// an edit-and-revert cycle from making an old result current again.
     pub(crate) fn autoconfig_account_fingerprint(&self, source: bool) -> String {
         let mut digest = Sha256::new();
-        digest.update(self.account_identity_key(source));
-        digest.update(
-            self.effective_provider(source)
-                .qualification_id()
-                .as_bytes(),
-        );
+        let profile = &self.form.profile;
+        let (host, port, user, tls, auth) = if source {
+            (
+                &profile.source_host,
+                &profile.source_port,
+                &profile.source_user,
+                &profile.source_tls,
+                &profile.source_auth,
+            )
+        } else {
+            (
+                &profile.destination_host,
+                &profile.destination_port,
+                &profile.destination_user,
+                &profile.destination_tls,
+                &profile.destination_auth,
+            )
+        };
+        let project_id = self
+            .current_editable_project_id()
+            .map(str::to_owned)
+            .or_else(|| self.selected_project_id.clone())
+            .unwrap_or_default();
+        for field in [
+            if source { "source" } else { "destination" },
+            self.effective_provider(source).qualification_id(),
+            host.trim(),
+            port.trim(),
+            user.trim(),
+            tls.trim(),
+            auth.trim(),
+            &project_id,
+        ] {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field.as_bytes());
+        }
         digest.update(self.account_generations[usize::from(!source)].to_le_bytes());
         digest
             .finalize()

@@ -8,12 +8,22 @@ on:
     paths:
       - "install.sh"
       - "install.ps1"
+      - "docs/distribution/INSTALL.md"
+      - "docs/distribution/release-manifest-preview.txt"
+      - "scripts/test-install-docs.py"
+      - "scripts/smoke-installed-gui.sh"
+      - "src/ui/accessibility_audit.rs"
       - ".github/workflows/installer-smoke.yml"
   push:
     branches: [main]
     paths:
       - "install.sh"
       - "install.ps1"
+      - "docs/distribution/INSTALL.md"
+      - "docs/distribution/release-manifest-preview.txt"
+      - "scripts/test-install-docs.py"
+      - "scripts/smoke-installed-gui.sh"
+      - "src/ui/accessibility_audit.rs"
       - ".github/workflows/installer-smoke.yml"
   # A release published by the release workflow's GITHUB_TOKEN does not
   # trigger `release` events, so run after that workflow finishes instead.
@@ -53,7 +63,12 @@ jobs:
           diff -u assets/icons/mailswiftsync.svg "$RUNNER_TEMP/installer-icon.svg"
       - name: Installation documentation matches the published preview manifest
         if: runner.os == 'Linux'
-        run: python3 scripts/test-install-docs.py
+        run: python3 scripts/test-install-docs.py --channel preview
+      - name: Prepare a virtual display for native desktop launch
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb xdotool
       - name: Install into a fresh home through stdin, as curl | sh does
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -68,6 +83,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             test -f "$home/.local/share/applications/mailswiftsync.desktop"
             test -f "$home/.local/share/icons/hicolor/scalable/apps/mailswiftsync.svg"
+            scripts/smoke-installed-gui.sh "$home/.local/bin/mailswiftsync"
           fi
       - name: Reinstalling is safe and does not duplicate the PATH line
         env:

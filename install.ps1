@@ -12,7 +12,7 @@
 #
 #   -InstallDir DIR   install into DIR (default: %LOCALAPPDATA%\Programs\MailSwiftSync)
 #   -Version TAG      install a specific release tag instead of the newest
-#   -Prerelease       prefer preview releases even when stable builds exist
+#   -Prerelease       prefer previews, falling back to stable if needed
 #   -NoEngine         do not offer to install imapsync
 #   -NoShortcut       do not add a Start menu shortcut
 #   -Yes              answer yes to every question
@@ -48,7 +48,7 @@ function Confirm-Step([string]$Question) {
     return ($answer -eq '' -or $answer -match '^(y|yes)$')
 }
 
-function Test-StableTag([string]$Tag) { return $Tag -match '^v\d+\.\d+\.\d+$' }
+function Test-StableTag([string]$Tag) { return $Tag -cmatch '^v\d+\.\d+\.\d+$' }
 
 function Assert-Publisher([string]$Path, [string]$Tag) {
     $stable = Test-StableTag $Tag
@@ -85,19 +85,35 @@ function Find-AssetUrl([string]$Asset) {
     # release (and its draft flag and tag) is examined on its own.
     $releases = @($response | ForEach-Object { $_ })
     $stableReleaseExists = @($releases | Where-Object {
-        $_.draft -eq $false -and $_.prerelease -eq $false -and
-        $_.tag_name -match '^v?\d+\.\d+\.\d+$'
+        $_.draft -eq $false -and
+        (Test-StableTag $_.tag_name)
     }).Count -gt 0
     $previewFallback = -not $Prerelease -and -not $Version -and -not $stableReleaseExists
     if ($previewFallback) {
         Write-Host 'No stable release is published; selecting the newest preview build.'
     }
-    foreach ($release in $releases) {
-        # Never install from a draft (visible to authenticated callers);
-        if ($release.draft -ne $false) { continue }
-        if (-not $Prerelease -and -not $previewFallback -and ($release.prerelease -or $release.tag_name -notmatch '^v?\d+\.\d+\.\d+$')) { continue }
+    $published = @($releases | Where-Object { $_.draft -eq $false })
+    if ($Version) {
+        $requested = @($published | Where-Object { $_.tag_name -ceq $Version })
+        if ($requested.Count -gt 0 -and -not $Prerelease -and -not (Test-StableTag $Version)) {
+            $matchingAssets = @($requested[0].assets | Where-Object { $_.name -ceq $Asset })
+            if ($matchingAssets.Count -gt 0) {
+                throw "Release $Version is a preview. Re-run with -Version $Version -Prerelease to install it."
+            }
+        }
+    }
+    if ($Prerelease) {
+        $candidateReleases = @($published | Where-Object { -not (Test-StableTag $_.tag_name) }) +
+            @($published | Where-Object { Test-StableTag $_.tag_name })
+    } elseif ($previewFallback) {
+        $candidateReleases = @($published | Where-Object { -not (Test-StableTag $_.tag_name) })
+    } else {
+        $candidateReleases = @($published | Where-Object { Test-StableTag $_.tag_name })
+    }
+    foreach ($release in $candidateReleases) {
+        if ($Version -and $release.tag_name -cne $Version) { continue }
         foreach ($item in $release.assets) {
-            if ($item.name -eq $Asset) {
+            if ($item.name -ceq $Asset) {
                 return [pscustomobject]@{ Url = $item.browser_download_url; Tag = $release.tag_name }
             }
         }

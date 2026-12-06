@@ -12,7 +12,7 @@
 # Options (after `sh -s --` when piping):
 #   --dir DIR        install the binary into DIR (default: ~/.local/bin)
 #   --version TAG    install a specific release tag instead of the newest
-#   --prerelease     prefer preview releases even when stable builds exist
+#   --prerelease     prefer previews, falling back to stable if needed
 #   --from-source    build with Cargo even if a published build exists
 #   --no-engine      do not offer to install imapsync
 #   --no-desktop     do not add a desktop menu entry (Linux)
@@ -53,7 +53,7 @@ Usage: install.sh [options]
 Options:
   --dir DIR        install the binary into DIR (default: ~/.local/bin)
   --version TAG    install a specific release tag instead of the newest
-  --prerelease     prefer preview releases even when stable builds exist
+  --prerelease     prefer previews, falling back to stable if needed
   --from-source    build with Cargo even if a published build exists
   --no-engine      do not offer to install imapsync
   --no-desktop     do not add a desktop menu entry (Linux)
@@ -201,21 +201,26 @@ select_release_asset() {
     local $/;
     my $data = decode_json(<$fh>);
     my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
-    for my $release (@releases) {
-      die "invalid release object\n" unless ref($release) eq "HASH";
-      die "invalid release draft flag\n" unless exists $release->{draft};
-      next if $release->{draft};
-      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
-      next if !$allow_prerelease && ($release->{prerelease} || $release->{tag_name} !~ /\Av?\d+\.\d+\.\d+\z/);
-      next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
-      die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
-      for my $item (@{$release->{assets}}) {
-        die "invalid release asset\n" unless ref($item) eq "HASH";
-        next unless defined $item->{name} && !ref($item->{name});
-        next unless $item->{name} eq "$base.tar.gz" || $item->{name} eq "$base.zip";
-        next unless defined $item->{browser_download_url} && $item->{browser_download_url} =~ m{\Ahttps://[^\s]+\z};
-        print "$item->{browser_download_url}\n";
-        exit 0;
+    my @passes = $allow_prerelease ? (1, 0) : (0);
+    for my $preview_pass (@passes) {
+      for my $release (@releases) {
+        die "invalid release object\n" unless ref($release) eq "HASH";
+        die "invalid release draft flag\n" unless exists $release->{draft};
+        next if $release->{draft};
+        die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
+        next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
+        my $stable = $release->{tag_name} =~ /\Av\d+\.\d+\.\d+\z/;
+        next if $allow_prerelease && ($preview_pass ? $stable : !$stable);
+      next if !$allow_prerelease && !$stable;
+        die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
+        for my $item (@{$release->{assets}}) {
+          die "invalid release asset\n" unless ref($item) eq "HASH";
+          next unless defined $item->{name} && !ref($item->{name});
+          next unless $item->{name} eq "$base.tar.gz" || $item->{name} eq "$base.zip";
+          next unless defined $item->{browser_download_url} && $item->{browser_download_url} =~ m{\Ahttps://[^\s]+\z};
+          print "$item->{browser_download_url}\n";
+          exit 0;
+        }
       }
     }
   ' "$1" "$2" "$3" "$4" 2>/dev/null
@@ -233,8 +238,7 @@ has_published_stable_release() {
       die "invalid release object\n" unless ref($release) eq "HASH";
       next if !exists($release->{draft}) || $release->{draft};
       next unless defined($release->{tag_name}) && !ref($release->{tag_name});
-      next if $release->{prerelease};
-      exit 0 if $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+      exit 0 if $release->{tag_name} =~ /\Av\d+\.\d+\.\d+\z/;
     }
     exit 1;
   ' "$1" 2>/dev/null
@@ -253,6 +257,59 @@ select_default_release_asset() {
   elif ! has_published_stable_release "$default_json_file"; then
     select_release_asset "$default_json_file" "$default_asset_base" "$default_wanted_tag" 1
   fi
+}
+
+classify_missing_release_asset() {
+  # classify_missing_release_asset JSON_FILE ASSET_BASE WANTED_TAG ALLOW_PREVIEW
+  perl -MJSON::PP -e '
+    use strict;
+    use warnings;
+    my ($path, $base, $wanted_tag, $allow_preview) = @ARGV;
+    open my $fh, "<", $path or die "metadata file could not be opened\n";
+    local $/;
+    my $data = decode_json(<$fh>);
+    my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
+    my ($stable, $published, $eligible, $any_assets, $archives) = (0, 0, 0, 0, 0);
+    my $preview_match = 0;
+    my $expected_suffix = $base;
+    $expected_suffix =~ s/\Amailswiftsync-(?:x86_64|aarch64)-//;
+    for my $release (@releases) {
+      die "invalid release object\n" unless ref($release) eq "HASH";
+      die "invalid release draft flag\n" unless exists $release->{draft};
+      next if $release->{draft};
+      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name});
+      next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
+      $published++;
+      my $is_preview = $release->{tag_name} !~ /\Av\d+\.\d+\.\d+\z/;
+      $stable++ unless $is_preview;
+      die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
+      for my $item (@{$release->{assets}}) {
+        die "invalid release asset\n" unless ref($item) eq "HASH";
+        next unless defined $item->{name} && !ref($item->{name});
+        $any_assets++;
+        if ($item->{name} eq "$base.tar.gz" || $item->{name} eq "$base.zip") {
+          $preview_match = 1 if $is_preview && !$allow_preview;
+        }
+        if ($item->{name} =~ /\Amailswiftsync-(?:x86_64|aarch64)-\Q$expected_suffix\E\.(?:tar\.gz|zip)\z/) {
+          $archives++;
+        }
+      }
+      $eligible++ unless $is_preview && !$allow_preview;
+    }
+    if ($preview_match && (length($wanted_tag) || $stable)) {
+      print "preview_opt_in_required\n";
+    } elsif ($archives && $expected_suffix =~ /\A(?:unknown-linux-gnu|apple-darwin)\z/) {
+      print "unsupported_architecture\n";
+    } elsif (!$published) {
+      print "no_published_release\n";
+    } elsif (!$stable && !$allow_preview && !length($wanted_tag)) {
+      print "no_stable_release\n";
+    } elsif (!$eligible || !$any_assets) {
+      print "release_no_assets\n";
+    } else {
+      print "no_compatible_assets\n";
+    }
+  ' "$1" "$2" "$3" "$4" 2>/dev/null
 }
 
 find_asset_url() {
@@ -316,7 +373,12 @@ find_asset_url() {
     return 1
   }
   if [ -z "$asset_url" ]; then
-    release_lookup_failure="asset_missing"
+    release_lookup_failure="$(classify_missing_release_asset \
+      "$work/releases.json" "$asset" "$version" "$allow_prerelease")" || {
+      release_lookup_failure="invalid_metadata"
+      return 1
+    }
+    [ -n "$release_lookup_failure" ] || release_lookup_failure="invalid_metadata"
     return 1
   fi
   printf '%s\n' "$asset_url"
@@ -382,7 +444,19 @@ release_lookup_message() {
     rate_limit) printf '%s' "GitHub limited the release lookup. Wait and retry, or set GITHUB_TOKEN; no source build was started." ;;
     authentication) printf '%s' "GitHub rejected the release lookup credentials. Check GITHUB_TOKEN; no source build was started." ;;
     release_not_found) printf '%s' "Release $version was not found; no source build was started." ;;
-    asset_missing) printf '%s' "No published binary archive matches this platform. Re-run with --from-source to build explicitly." ;;
+    preview_opt_in_required)
+      if [ -n "$version" ]; then
+        printf '%s' "Release $version is a preview and its binary was excluded. Re-run with --version $version --prerelease to install it."
+      else
+        printf '%s' "A matching binary exists only in a preview release. Re-run with --prerelease to install the newest preview."
+      fi
+      ;;
+    no_stable_release) printf '%s' "No stable release is published, and no compatible preview archive matches this host. Review the published preview assets before building; pass --from-source only if you intend to compile." ;;
+    no_published_release) printf '%s' "No published release is available. Check the GitHub Releases page; pass --from-source only if you intend to compile." ;;
+    release_no_assets) printf '%s' "The selected release exists but contains no downloadable release assets. Choose another release or platform; --from-source is an explicit developer option." ;;
+    unsupported_architecture) printf '%s' "Published archives exist for this operating system, but not for this CPU architecture. Check the release's supported targets before considering --from-source." ;;
+    no_compatible_assets) printf '%s' "The selected release has assets, but none are compatible with this operating system and architecture. Check the release inventory; --from-source is an explicit developer option." ;;
+    asset_missing) printf '%s' "No compatible published release asset was found. Check the release inventory before choosing --from-source." ;;
     invalid_metadata) printf '%s' "GitHub returned invalid release metadata. Retry later; use --from-source only if you intend to build explicitly." ;;
     missing_curl) printf '%s' "curl is required to query GitHub's release API; no source build was started." ;;
     missing_json_parser) printf '%s' "Perl with its core JSON::PP module is required to read release metadata safely; install Perl and retry." ;;

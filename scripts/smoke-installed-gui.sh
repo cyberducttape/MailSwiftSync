@@ -1,0 +1,68 @@
+#!/bin/sh
+# Launch the installed release artifact in an isolated desktop environment,
+# wait for its native window to appear, then close it and require clean exit.
+set -eu
+
+[ "$#" -eq 1 ] || { echo "usage: $0 /path/to/mailswiftsync" >&2; exit 2; }
+app=$1
+[ -x "$app" ] || { echo "installed app is not executable: $app" >&2; exit 1; }
+root=$(mktemp -d "${TMPDIR:-/tmp}/mailswiftsync-gui-smoke.XXXXXX")
+trap 'rm -rf "$root"' EXIT HUP INT TERM
+mkdir -p "$root/home" "$root/config" "$root/data" "$root/state" "$root/cache" "$root/runtime"
+chmod 700 "$root/runtime"
+
+HOME="$root/home" \
+XDG_CONFIG_HOME="$root/config" \
+XDG_DATA_HOME="$root/data" \
+XDG_STATE_HOME="$root/state" \
+XDG_CACHE_HOME="$root/cache" \
+XDG_RUNTIME_DIR="$root/runtime" \
+MAILSWIFTSYNC_STATE_PATH="$root/state/smoke.db" \
+LIBGL_ALWAYS_SOFTWARE=1 \
+xvfb-run -a sh -c '
+  app=$1
+  root=$2
+  "$app" >"$root/gui.log" 2>&1 &
+  pid=$!
+  window=
+  i=0
+  while [ "$i" -lt 30 ]; do
+    window=$(xdotool search --onlyvisible --name "MailSwiftSync" 2>/dev/null | head -n 1 || true)
+    [ -n "$window" ] && break
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" || true
+      cat "$root/gui.log" >&2
+      echo "installed GUI exited before its first window appeared" >&2
+      exit 1
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  if [ -z "$window" ]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+    cat "$root/gui.log" >&2
+    echo "installed GUI did not display its first window within 30 seconds" >&2
+    exit 1
+  fi
+  title=$(xdotool getwindowname "$window")
+  case "$title" in
+    *MailSwiftSync*) ;;
+    *) echo "unexpected application window: $title" >&2; exit 1 ;;
+  esac
+  echo "Native first-run window opened: $title"
+  xdotool windowclose "$window"
+  i=0
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 15 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+    cat "$root/gui.log" >&2
+    echo "installed GUI did not exit after the window was closed" >&2
+    exit 1
+  fi
+  wait "$pid"
+' sh "$app" "$root"

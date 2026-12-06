@@ -114,14 +114,14 @@ fi
 # --- release selection and failure classification --------------------------
 cat >"$work/releases.json" <<'JSON'
 [{"tag_name":"v9.9.9","draft":true,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/untagged-1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
- {"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
- {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}] }]
+ {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
+ {"tag_name":"v1.1.0-beta.1","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.1.0-beta.1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}] }]
 JSON
 selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "stable release selection picked '$selected'"
 selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
-[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+[ "$selected" = "https://github.com/o/r/releases/download/v1.1.0-beta.1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "prerelease opt-in picked '$selected'"
 selected="$( load; select_default_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
@@ -200,11 +200,40 @@ http_failure 404 '' invalid_metadata || fail "a failed release inventory lookup 
   [ "$release_lookup_failure" = network ]
 ) || fail "find_published lost the release lookup failure reason in a command-substitution subshell"
 message="$( load; release_lookup_failure=asset_missing; release_lookup_message )"
-case "$message" in *"--from-source"*) ;; *) fail "missing asset did not explain explicit source opt-in" ;; esac
+case "$message" in *"release inventory"*) ;; *) fail "missing asset did not point users to the release inventory" ;; esac
 (
   load --from-source
   [ "$from_source" -eq 1 ]
 ) || fail "--from-source was not an explicit installer option"
+
+# Release-channel failures preserve useful context rather than recommending
+# source builds for missing tags or platforms.
+classify() {
+  load
+  classify_missing_release_asset "$1" "$2" "$3" "$4"
+}
+classification="$(classify "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0-alpha.3 0)"
+[ "$classification" = preview_opt_in_required ] || fail "explicit preview tag was classified as '$classification'"
+message="$( load; version=v1.0.0-alpha.3; release_lookup_failure=preview_opt_in_required; release_lookup_message )"
+case "$message" in *"--version v1.0.0-alpha.3 --prerelease"*) ;; *) fail "preview-version recovery command was not explicit: $message" ;; esac
+printf '[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[]}]' >"$work/empty-release.json"
+classification="$(classify "$work/empty-release.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0)"
+[ "$classification" = release_no_assets ] || fail "empty release was classified as '$classification'"
+printf '[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-aarch64-unknown-linux-gnu.tar.gz"}]}]' >"$work/other-arch.json"
+classification="$(classify "$work/other-arch.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0)"
+[ "$classification" = unsupported_architecture ] || fail "wrong architecture was classified as '$classification'"
+printf '[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-pc-windows-msvc.zip"}]}]' >"$work/other-platform.json"
+classification="$(classify "$work/other-platform.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0)"
+[ "$classification" = no_compatible_assets ] || fail "wrong platform was classified as '$classification'"
+printf '[{"tag_name":"1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.invalid/app.tar.gz"}]}]' >"$work/no-v-stable.json"
+selected="$( load; select_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ -z "$selected" ] || fail "a no-v tag bypassed stable-release signature policy"
+if ( load; is_stable_tag 1.0.0 ); then
+  fail "an unprefixed numeric tag was considered stable for signature enforcement"
+fi
+selected="$( load; select_default_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ "$selected" = "https://example.invalid/app.tar.gz" ] ||
+  fail "an unprefixed numeric tag was not treated as preview in default selection"
 
 # --- token handling --------------------------------------------------------
 # shellcheck disable=SC2034 # read by github_token_usable

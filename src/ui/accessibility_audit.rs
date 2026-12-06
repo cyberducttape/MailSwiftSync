@@ -216,6 +216,33 @@ impl Harness {
         self.frame(Vec::new());
     }
 
+    fn click_checkbox(&mut self, label: &str) {
+        let nodes = self.tree();
+        let target = nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == accesskit::Role::CheckBox && node.label() == Some(label)
+            })
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| {
+                let checkboxes = nodes
+                    .values()
+                    .filter(|node| node.role() == accesskit::Role::CheckBox)
+                    .filter_map(|node| node.label())
+                    .collect::<Vec<_>>();
+                panic!("no checkbox named {label:?}; checkboxes: {checkboxes:?}")
+            });
+        self.frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            },
+        )]);
+        self.frame(Vec::new());
+    }
+
     /// Run frames until `done` holds, as the app does while work is in flight.
     fn wait_until(&mut self, what: &str, limit: Duration, done: impl Fn(&App) -> bool) {
         let deadline = std::time::Instant::now() + limit;
@@ -770,6 +797,7 @@ fn autoconfig_username_suggestion_is_accessible_after_server_discovery() {
         }),
     );
     assert_eq!(harness.app.form.profile.source_host, "mail.example.org");
+    harness.type_into_input("Password", "example-password", true);
     harness.frame(Vec::new());
 
     let use_username = harness
@@ -1338,7 +1366,39 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
         .language
         .message("ui.i-understand-start-migration")
         .to_owned();
+    assert!(
+        crate::controller::mailbox_identity_acknowledgement_required(
+            &harness.app.form.profile.source_host,
+            &harness.app.form.profile.source_user,
+            &harness.app.form.profile.destination_host,
+            &harness.app.form.profile.destination_user,
+            harness
+                .app
+                .source_capabilities
+                .as_ref()
+                .zip(harness.app.destination_capabilities.as_ref()),
+        )
+    );
+    assert!(!harness.app.mailbox_identity_acknowledged);
     harness.click(&confirm);
+    assert!(harness.app.live_confirm_open);
+    assert!(
+        !harness.app.running(),
+        "live migration started without identity review"
+    );
+    let identity_ack = harness
+        .app
+        .language
+        .message("ui.mailbox-identity-confirm-different")
+        .to_owned();
+    harness.click_checkbox(&identity_ack);
+    assert!(harness.app.mailbox_identity_acknowledged);
+    assert!(harness.app.live_confirm_open);
+    harness.click(&confirm);
+    assert!(
+        harness.app.running(),
+        "acknowledging identity should enable live migration"
+    );
     harness.wait_until("the live copy", Duration::from_secs(300), idle);
 
     assert_eq!(
