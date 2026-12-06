@@ -77,5 +77,13 @@ xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render -noreset" sh -c '
     echo "installed GUI did not exit after the window was closed" >&2
     exit 1
   fi
+  set +e
   wait "$pid"
+  status=$?
+  set -e
+  if [ "$status" -ne 0 ]; then
+    cat "$root/gui.log" >&2
+    echo "GUI process exited with status $status after its window was closed" >&2
+    exit "$status"
+  fi
 ' sh "$app" "$root"
