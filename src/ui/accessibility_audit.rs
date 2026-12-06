@@ -355,6 +355,10 @@ fn empty_workspace_overview_keeps_the_first_action_and_hides_empty_status_cards(
         text.contains("Configure first mailbox"),
         "first-run overview must expose its primary action:\n{text}"
     );
+    assert!(
+        text.contains("Read the step-by-step guide"),
+        "first-run overview must link the beginner guide:\n{text}"
+    );
     for empty_state in ["No project yet", "None configured", "Not available"] {
         assert!(
             !text.contains(empty_state),
