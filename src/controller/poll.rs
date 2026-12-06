@@ -915,6 +915,19 @@ mod tests {
     }
 
     #[test]
+    fn stale_capability_observation_is_invalidated_during_poll() {
+        with_app(|app| {
+            app.capability_observation_fingerprint = Some("previous-plan".into());
+
+            app.poll();
+
+            assert!(app.capability_observation_fingerprint.is_none());
+            assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+            assert!(app.status.text.contains("plan changed"));
+        });
+    }
+
+    #[test]
     fn stopped_keyring_worker_releases_credential_controls() {
         for panic in [false, true] {
             with_app(|app| {
