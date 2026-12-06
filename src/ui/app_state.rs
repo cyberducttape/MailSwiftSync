@@ -23,6 +23,7 @@ pub(crate) struct ManualOAuthRefreshResult {
 }
 
 pub(crate) struct OAuthAuthorizationResult {
+    pub(crate) request_id: String,
     pub(crate) source: bool,
     pub(crate) marker: String,
     pub(crate) provider: String,
@@ -37,6 +38,7 @@ pub(crate) struct OAuthAuthorizationResult {
     /// Held only in process memory until the UI accepts a current, fully
     /// validated result, then written to the OS keyring.
     pub(crate) pending_config: Option<crate::oauth_refresh::OAuthRefreshConfig>,
+    pub(crate) stored_credential_id: Option<String>,
 }
 
 pub(crate) struct KeyringCredentialCheck {
@@ -50,11 +52,21 @@ pub(crate) enum OAuthAuthorizationStage {
     ExchangingCode,
     TestingRefresh,
     VerifyingImap,
+    SavingCredential,
+}
+
+pub(crate) struct OAuthAuthorizationPersisted {
+    pub(crate) result: OAuthAuthorizationResult,
+    pub(crate) credential_id: String,
+    pub(crate) keyring_result: Result<(), String>,
+    pub(crate) registrations: crate::oauth_onboarding::ClientRegistrations,
+    pub(crate) registration_save_error: Option<String>,
 }
 
 pub(crate) enum OAuthAuthorizationMessage {
     Progress(OAuthAuthorizationStage),
     Finished(OAuthAuthorizationResult),
+    Persisted(OAuthAuthorizationPersisted),
 }
 
 /// The application's full in-memory state. This struct lives in `ui` (rather
@@ -250,6 +262,7 @@ pub(crate) struct App {
     pub(crate) keyring_credential_checks: [Option<KeyringCredentialCheck>; 2],
     pub(crate) keyring_credential_check_pending: [Option<String>; 2],
     pub(crate) oauth_authorization_receiver: Option<Receiver<OAuthAuthorizationMessage>>,
+    pub(crate) oauth_authorization_active_request: Option<(String, bool, String)>,
     pub(crate) oauth_authorization_cancel: Option<Arc<AtomicBool>>,
     pub(crate) oauth_authorization_stage: Option<OAuthAuthorizationStage>,
     pub(crate) oauth_authorization_provider: String,
@@ -350,6 +363,9 @@ pub(crate) struct App {
     /// Case-folded destination collisions are ambiguous for generic IMAP
     /// endpoints and require acknowledgement inside the live confirmation.
     pub(crate) bulk_destination_case_acknowledged: bool,
+    /// Source/destination identity review is independent from destination
+    /// name case-folding acknowledgement.
+    pub(crate) bulk_mailbox_identity_acknowledged: bool,
     pub(crate) live_destination_loss_acknowledged: bool,
     pub(crate) bulk_confirmation_summary: Option<BatchActionPlan>,
     /// Proof of what the operator saw when they opened the confirmation dialog.

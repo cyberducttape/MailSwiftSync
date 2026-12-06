@@ -172,16 +172,32 @@ impl App {
                     self.complete_oauth_authorization(result);
                     break;
                 }
+                Some(Ok(crate::ui::OAuthAuthorizationMessage::Persisted(persisted))) => {
+                    self.oauth_authorization_receiver = None;
+                    self.oauth_authorization_cancel = None;
+                    self.oauth_authorization_stage = None;
+                    self.complete_oauth_persistence(persisted);
+                    break;
+                }
                 Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                     self.oauth_authorization_receiver = None;
                     self.oauth_authorization_cancel = None;
                     self.oauth_authorization_stage = None;
-                    self.set_status(
-                        self.language.message(
-                            "ui.oauth-authorization-worker-stopped-before-returning-a-result",
-                        ),
-                        StatusSeverity::Error,
-                    );
+                    let current = self
+                        .oauth_authorization_active_request
+                        .as_ref()
+                        .is_some_and(|(_, source, marker)| {
+                            marker == &self.current_oauth_marker(*source)
+                        });
+                    self.oauth_authorization_active_request = None;
+                    if current {
+                        self.set_status(
+                            self.language.message(
+                                "ui.oauth-authorization-worker-stopped-before-returning-a-result",
+                            ),
+                            StatusSeverity::Error,
+                        );
+                    }
                     break;
                 }
                 Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => break,

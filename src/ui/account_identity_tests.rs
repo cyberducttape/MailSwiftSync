@@ -5,7 +5,6 @@ use super::account::CredentialState;
 use super::app_state::{AccountCheck, OAuthAuthorizationResult};
 use crate::App;
 use crate::provider::ProviderPreset;
-use crate::ui::StatusSeverity;
 
 struct TestApp {
     app: App,
@@ -32,6 +31,7 @@ impl Drop for TestApp {
 
 fn oauth_result(app: &App, source: bool, stored: bool, verified: bool) -> OAuthAuthorizationResult {
     OAuthAuthorizationResult {
+        request_id: uuid::Uuid::new_v4().to_string(),
         source,
         marker: app.current_oauth_marker(source),
         provider: app.oauth_authorization_provider.clone(),
@@ -44,6 +44,7 @@ fn oauth_result(app: &App, source: bool, stored: bool, verified: bool) -> OAuthA
         cancelled: false,
         detail: None,
         pending_config: None,
+        stored_credential_id: None,
     }
 }
 
@@ -133,14 +134,21 @@ fn oauth_result_for_another_account_or_tenant_is_not_shown() {
 }
 
 #[test]
-fn stale_oauth_completion_changes_nothing_but_the_warning() {
+fn stale_cancelled_oauth_completion_changes_nothing() {
     let mut test = TestApp::new();
     let app = &mut test.app;
     app.form.profile.source_user = "before@example.test".into();
     app.form.profile.source_auth = "password".into();
     app.form.source_password = "kept-secret".to_owned().into();
     app.open_card_oauth_connect(true, "google", "before@example.test");
-    let result = oauth_result(app, true, true, false);
+    let mut result = oauth_result(app, true, true, false);
+    result.cancelled = true;
+    app.oauth_authorization_active_request = Some((
+        result.request_id.clone(),
+        result.source,
+        result.marker.clone(),
+    ));
+    let prior_status = (app.status.text.clone(), app.status.severity);
 
     app.form.profile.source_user = "after@example.test".into();
     app.complete_oauth_authorization(result);
@@ -148,8 +156,7 @@ fn stale_oauth_completion_changes_nothing_but_the_warning() {
     assert!(app.oauth_authorization_result.is_none());
     assert_eq!(app.form.profile.source_auth, "password");
     assert!(!app.form.source_password.is_empty());
-    assert_eq!(app.status.severity, StatusSeverity::Warning);
-    assert!(app.status.text.contains("changed during sign-in"));
+    assert_eq!((app.status.text.clone(), app.status.severity), prior_status);
     assert_ne!(
         app.account_credential_state(true),
         CredentialState::Verified
@@ -157,19 +164,24 @@ fn stale_oauth_completion_changes_nothing_but_the_warning() {
 }
 
 #[test]
-fn current_oauth_completion_is_applied_and_judged_by_its_test() {
+fn current_incomplete_oauth_completion_is_reported_without_claiming_a_saved_credential() {
     let mut test = TestApp::new();
     let app = &mut test.app;
     app.form.profile.source_user = "person@example.test".into();
     app.open_card_oauth_connect(true, "google", "person@example.test");
     // Stored, but the token refresh and IMAP sign-in were not confirmed.
-    let result = oauth_result(app, true, true, false);
+    let result = oauth_result(app, true, false, false);
+    app.oauth_authorization_active_request = Some((
+        result.request_id.clone(),
+        result.source,
+        result.marker.clone(),
+    ));
     app.complete_oauth_authorization(result);
-    assert_eq!(app.form.profile.source_auth, "oauth2");
+    assert_ne!(app.form.profile.source_auth, "oauth2");
     assert!(app.oauth_authorization_result.is_some());
     assert_eq!(
         app.account_credential_state(true),
-        CredentialState::ReauthenticationRequired
+        CredentialState::NotConfigured
     );
 }
 

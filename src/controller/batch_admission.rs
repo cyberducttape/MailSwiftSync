@@ -66,6 +66,9 @@ pub(crate) struct BatchLaunchRequest<'a> {
     /// case-folded destination names collide on an endpoint with unknown
     /// account-name case semantics.
     pub(crate) acknowledge_ambiguous_destination_case: bool,
+    /// Separate operator acknowledgement for source/destination mailbox
+    /// identity ambiguity. This must not satisfy the destination case gate.
+    pub(crate) acknowledge_ambiguous_mailbox_identity: bool,
     pub(crate) run_id: &'a str,
 }
 
@@ -107,6 +110,7 @@ pub(crate) fn admit_batch_launch(
         session_secrets,
         expected_action_plan_hash,
         acknowledge_ambiguous_destination_case,
+        acknowledge_ambiguous_mailbox_identity,
         run_id,
     } = request;
     let concurrency =
@@ -302,9 +306,11 @@ pub(crate) fn admit_batch_launch(
         acknowledge_ambiguous_destination_case,
         concurrency,
     )?;
-    if mode.is_live() && ambiguous_mailbox_identity && !acknowledge_ambiguous_destination_case {
-        return Err("Live batch blocked: one or more selected source and destination identities may refer to the same mailbox. Review the account identities and acknowledge the possible collision before starting.".into());
-    }
+    validate_mailbox_identity_acknowledgement(
+        mode,
+        ambiguous_mailbox_identity,
+        acknowledge_ambiguous_mailbox_identity,
+    )?;
     validate_batch_throttle_with_policy(fallback_profile, concurrency, &organization_policy)?;
     let prepared = preparation.finish()?;
     let active_run = admit_batch_run(store, project_id, run_id, mode, prepared.clone())?;
@@ -531,6 +537,17 @@ fn validate_destination_case_acknowledgement(
     Ok(())
 }
 
+fn validate_mailbox_identity_acknowledgement(
+    mode: BatchExecutionMode,
+    ambiguous: bool,
+    acknowledged: bool,
+) -> Result<(), String> {
+    if mode.is_live() && ambiguous && !acknowledged {
+        return Err("Live batch blocked: one or more selected source and destination identities may refer to the same mailbox. Review the account identities and acknowledge the possible collision before starting.".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct PreparedBatchRun {
     /// Distinct imapsync executables the selected plans use, resolved once
@@ -729,6 +746,7 @@ mod tests {
         BatchExecutionMode, BatchLaunchRequest, admit_batch_launch, batch_project_identity,
         decode_persisted_batch_profile, duplicate_destination,
         has_ambiguous_destination_casefold_collision, validate_destination_case_acknowledgement,
+        validate_mailbox_identity_acknowledgement,
     };
     use crate::controller::queue::{SessionSecrets, persist_imported_queue};
     use crate::controller::{BatchActionRow, BulkRetryScope, SelectionScope};
@@ -778,6 +796,7 @@ mod tests {
             session_secrets: secrets,
             expected_action_plan_hash: expected_hash,
             acknowledge_ambiguous_destination_case: false,
+            acknowledge_ambiguous_mailbox_identity: false,
             run_id,
         })
     }
@@ -1078,6 +1097,27 @@ mod tests {
         );
         validate_destination_case_acknowledgement(BatchExecutionMode::Preflight, true, false, 4)
             .unwrap();
+    }
+
+    #[test]
+    fn destination_case_ack_is_not_a_source_destination_identity_ack() {
+        let case_acknowledged = true;
+        assert!(
+            validate_mailbox_identity_acknowledgement(BatchExecutionMode::Live, true, false,)
+                .unwrap_err()
+                .contains("source and destination identities")
+        );
+        assert!(
+            validate_destination_case_acknowledgement(BatchExecutionMode::Live, true, false, 1,)
+                .unwrap_err()
+                .contains("destination mailbox names differ only by case")
+        );
+        validate_mailbox_identity_acknowledgement(
+            BatchExecutionMode::Live,
+            true,
+            case_acknowledged,
+        )
+        .unwrap();
     }
 
     #[test]

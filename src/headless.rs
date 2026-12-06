@@ -893,6 +893,7 @@ pub(crate) fn headless_batch_execute_selected(
     requested_ids: Option<&HashSet<String>>,
     acknowledge_destination_loss: bool,
     acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     diagnostic_log: Option<&std::path::Path>,
 ) -> Result<String, String> {
     headless_batch_execute_selected_inner(
@@ -901,6 +902,7 @@ pub(crate) fn headless_batch_execute_selected(
         requested_ids,
         acknowledge_destination_loss,
         acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         diagnostic_log,
         None,
         None,
@@ -922,6 +924,7 @@ pub(crate) fn headless_worker_execute(
     safe_deadline: std::time::Instant,
     acknowledge_destination_loss: bool,
     acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     stop: &AtomicBool,
 ) -> Result<String, String> {
     let requested = HashSet::from([job_id.to_owned()]);
@@ -931,6 +934,7 @@ pub(crate) fn headless_worker_execute(
         Some(&requested),
         acknowledge_destination_loss,
         acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         None,
         Some(project_id),
         None,
@@ -946,6 +950,7 @@ fn headless_batch_execute_project(
     project_id: &str,
     acknowledge_destination_loss: bool,
     acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
 ) -> Result<String, HeadlessBatchError> {
     let mut instance_owned = false;
     match headless_batch_execute_selected_inner(
@@ -954,6 +959,7 @@ fn headless_batch_execute_project(
         None,
         acknowledge_destination_loss,
         acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         None,
         Some(project_id),
         None,
@@ -992,6 +998,7 @@ pub(crate) fn headless_cutover_batch_execute(
     state_path: &std::path::Path,
     acknowledge_destination_loss: bool,
     acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     project_id: &str,
     expected_stage: core::CutoverStage,
 ) -> Result<String, String> {
@@ -1001,6 +1008,7 @@ pub(crate) fn headless_cutover_batch_execute(
         None,
         acknowledge_destination_loss,
         acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         None,
         None,
         Some((project_id, expected_stage)),
@@ -1105,6 +1113,7 @@ fn headless_batch_execute_selected_inner(
     requested_ids: Option<&HashSet<String>>,
     acknowledge_destination_loss: bool,
     acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     diagnostic_log: Option<&std::path::Path>,
     queue_project_override: Option<&str>,
     cutover_guard: Option<(&str, core::CutoverStage)>,
@@ -1115,7 +1124,8 @@ fn headless_batch_execute_selected_inner(
 ) -> Result<String, String> {
     let mut app = App::try_from_state_path_for_project(Some(state_path), queue_project_override)
         .map_err(|failure| failure.to_string())?;
-    app.bulk_destination_case_acknowledged = acknowledge_ambiguous_mailbox_identity;
+    app.bulk_destination_case_acknowledged = acknowledge_ambiguous_destination_case;
+    app.bulk_mailbox_identity_acknowledged = acknowledge_ambiguous_mailbox_identity;
     if app.instance_lock_busy {
         if let Some(instance_owned) = instance_owned {
             *instance_owned = true;
@@ -1429,6 +1439,7 @@ pub(crate) fn headless_supervise(
     maintenance_window: Option<MaintenanceWindow>,
     acknowledge_destination_loss: bool,
     acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
 ) -> Result<String, String> {
     let mut idle_polls = 0_usize;
     let mut completed_passes = 0_usize;
@@ -1552,6 +1563,7 @@ pub(crate) fn headless_supervise(
             &project_id,
             acknowledge_destination_loss,
             acknowledge_ambiguous_mailbox_identity,
+            acknowledge_ambiguous_destination_case,
         ) {
             Ok(message) => {
                 completed_passes = completed_passes.saturating_add(1);

@@ -1548,9 +1548,14 @@ impl App {
                     Some(crate::ui::app_state::OAuthAuthorizationStage::VerifyingImap) => {
                         "ui.verifying-imap-authentication"
                     }
+                    Some(crate::ui::app_state::OAuthAuthorizationStage::SavingCredential) => {
+                        "ui.saving-oauth-credential"
+                    }
                     None => "ui.waiting-for-provider-browser-authorization",
                 }));
-                if ui
+                if stage == Some(crate::ui::app_state::OAuthAuthorizationStage::SavingCredential) {
+                    ui.label(self.language.message("ui.wait-for-keyring-save"));
+                } else if ui
                     .button(self.language.text("Cancel authorization"))
                     .clicked()
                     && let Some(cancel) = &self.oauth_authorization_cancel
@@ -1724,6 +1729,9 @@ impl App {
         };
         let redirect_uri = authorization.redirect_uri().to_owned();
         let marker = self.current_oauth_marker(source);
+        let request_id = uuid::Uuid::new_v4().to_string();
+        self.oauth_authorization_active_request =
+            Some((request_id.clone(), source, marker.clone()));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let mailbox = user.clone();
@@ -1742,6 +1750,7 @@ impl App {
                     crate::ui::app_state::OAuthAuthorizationStage::WaitingForBrowser,
                 ));
                 let mut result = crate::ui::app_state::OAuthAuthorizationResult {
+                    request_id,
                     source,
                     marker,
                     provider: provider_label,
@@ -1754,6 +1763,7 @@ impl App {
                     cancelled: false,
                     detail: None,
                     pending_config: None,
+                    stored_credential_id: None,
                 };
                 match authorization.complete(&worker_cancel, |progress| {
                     let stage = match progress {
@@ -1847,95 +1857,179 @@ impl App {
                     StatusSeverity::Info,
                 );
             }
-            Err(error) => self.set_status(
-                format!("Could not start OAuth authorization worker: {error}"),
-                StatusSeverity::Error,
-            ),
+            Err(error) => {
+                self.oauth_authorization_active_request = None;
+                self.set_status(
+                    format!("Could not start OAuth authorization worker: {error}"),
+                    StatusSeverity::Error,
+                );
+            }
         }
     }
 
     pub(crate) fn complete_oauth_authorization(
         &mut self,
-        mut result: crate::ui::app_state::OAuthAuthorizationResult,
+        result: crate::ui::app_state::OAuthAuthorizationResult,
     ) {
+        // Obsolete success, failure, or cancellation must have no visible
+        // side effect on the account currently being edited.
+        let request_is_current = self
+            .oauth_authorization_active_request
+            .as_ref()
+            .is_some_and(|(request_id, source, marker)| {
+                request_id == &result.request_id
+                    && *source == result.source
+                    && marker == &result.marker
+            });
+        if !request_is_current {
+            return;
+        }
+        if result.marker != self.current_oauth_marker(result.source) {
+            self.oauth_authorization_active_request = None;
+            return;
+        }
         if result.cancelled {
             self.set_status(
                 "OAuth authorization was cancelled. No new credential was saved.",
                 StatusSeverity::Info,
             );
+            self.oauth_authorization_active_request = None;
+            self.oauth_authorization_result = Some(result);
             return;
         }
-        let tenant = if self.oauth_authorization_provider == "microsoft" {
-            self.oauth_authorization_tenant.trim().to_owned()
-        } else {
-            String::new()
+        if result.refresh_tested && result.imap_authenticated && result.pending_config.is_some() {
+            self.start_oauth_credential_persistence(result);
+            return;
+        }
+        self.publish_oauth_authorization(result);
+    }
+
+    fn start_oauth_credential_persistence(
+        &mut self,
+        mut result: crate::ui::app_state::OAuthAuthorizationResult,
+    ) {
+        // Authorization always creates a fresh keyring reference. This worker
+        // can therefore never overwrite a credential if settings change while
+        // keyring IPC is in progress.
+        let target = self.oauth_keyring_target(result.source).to_owned();
+        if let Err(error) = crate::oauth_authorize::validate_keyring_id(&target) {
+            result.detail = Some(format!(
+                "The mailbox authenticated, but its OAuth credential reference is invalid: {error}"
+            ));
+            self.publish_oauth_authorization(result);
+            return;
+        }
+        let Some(config) = result.pending_config.take() else {
+            self.publish_oauth_authorization(result);
+            return;
         };
-        let current_marker = self.current_oauth_marker(result.source);
-        if result.marker != current_marker {
-            // The account, provider, tenant or client changed while the
-            // browser sign-in ran. Nothing of that sign-in describes the
-            // account as it is now configured.
-            self.set_status(
-                self.language
-                    .text("Account settings changed during sign-in. Connect the account again."),
-                StatusSeverity::Warning,
-            );
+        let provider = self.oauth_authorization_provider.clone();
+        let mut registrations = self.oauth_registrations.clone();
+        registrations.remember(
+            &provider,
+            crate::oauth_onboarding::ClientRegistration {
+                client_id: self.oauth_authorization_client_id.trim().to_owned(),
+                tenant: result.tenant.clone(),
+            },
+        );
+        let (sender, receiver) = mpsc::channel();
+        self.oauth_authorization_receiver = Some(receiver);
+        self.oauth_authorization_stage =
+            Some(crate::ui::app_state::OAuthAuthorizationStage::SavingCredential);
+        self.oauth_authorization_result = None;
+        std::thread::spawn(move || {
+            let keyring_result = crate::oauth_authorize::store_refresh_config(&target, &config);
+            let registration_save_error = if keyring_result.is_ok() {
+                registrations.save().err()
+            } else {
+                None
+            };
+            let _ = sender.send(crate::ui::app_state::OAuthAuthorizationMessage::Persisted(
+                crate::ui::app_state::OAuthAuthorizationPersisted {
+                    result,
+                    credential_id: target,
+                    keyring_result,
+                    registrations,
+                    registration_save_error,
+                },
+            ));
+        });
+    }
+
+    pub(crate) fn complete_oauth_persistence(
+        &mut self,
+        mut persisted: crate::ui::app_state::OAuthAuthorizationPersisted,
+    ) {
+        let request_is_current = self
+            .oauth_authorization_active_request
+            .as_ref()
+            .is_some_and(|(request_id, source, marker)| {
+                request_id == &persisted.result.request_id
+                    && *source == persisted.result.source
+                    && marker == &persisted.result.marker
+            });
+        if !request_is_current {
             return;
         }
-        if result.refresh_tested && result.imap_authenticated {
-            if let Some(config) = result.pending_config.take() {
-                let target = self.oauth_keyring_target(result.source).to_owned();
-                match crate::oauth_authorize::store_refresh_config(&target, &config) {
-                    Ok(()) => result.stored = true,
-                    Err(error) => {
-                        result.detail = Some(format!(
-                            "The mailbox authenticated, but its OAuth credential could not be saved: {error}"
-                        ));
-                    }
+        if persisted.result.marker != self.current_oauth_marker(persisted.result.source) {
+            // A stale completion leaves only a fresh, unattached keyring
+            // entry; it cannot replace or bind credentials to the edited plan.
+            self.oauth_authorization_active_request = None;
+            return;
+        }
+        match persisted.keyring_result {
+            Ok(()) => {
+                persisted.result.stored = true;
+                persisted.result.stored_credential_id = Some(persisted.credential_id.clone());
+                self.oauth_registrations = persisted.registrations;
+                self.oauth_keyring_draft[usize::from(!persisted.result.source)] = None;
+                if persisted.result.source {
+                    self.form.profile.source_oauth_refresh_credential_id = persisted.credential_id;
+                    self.form.profile.source_credential_id.clear();
+                    self.form.profile.source_auth = "oauth2".into();
+                    self.form.source_password = SecretString::default();
+                } else {
+                    self.form.profile.destination_oauth_refresh_credential_id =
+                        persisted.credential_id;
+                    self.form.profile.destination_credential_id.clear();
+                    self.form.profile.destination_auth = "oauth2".into();
+                    self.form.destination_password = SecretString::default();
+                }
+                if let Some(error) = persisted.registration_save_error {
+                    persisted.result.detail = Some(format!(
+                        "OAuth was saved and verified, but the application registration could not be remembered: {error}"
+                    ));
                 }
             }
-        }
-        if result.stored {
-            let target = self.oauth_keyring_target(result.source).to_owned();
-            self.oauth_keyring_draft[usize::from(!result.source)] = None;
-            if result.source {
-                self.form.profile.source_oauth_refresh_credential_id = target;
-                self.form.profile.source_credential_id.clear();
-                self.form.profile.source_auth = "oauth2".into();
-                self.form.source_password = SecretString::default();
-            } else {
-                self.form.profile.destination_oauth_refresh_credential_id = target;
-                self.form.profile.destination_credential_id.clear();
-                self.form.profile.destination_auth = "oauth2".into();
-                self.form.destination_password = SecretString::default();
+            Err(error) => {
+                persisted.result.detail = Some(format!(
+                    "The mailbox authenticated, but its OAuth credential could not be saved: {error}"
+                ));
             }
         }
+        self.publish_oauth_authorization(persisted.result);
+    }
+
+    fn publish_oauth_authorization(
+        &mut self,
+        mut result: crate::ui::app_state::OAuthAuthorizationResult,
+    ) {
+        self.oauth_authorization_active_request = None;
         result.marker = self.current_oauth_marker(result.source);
         let successful = result.stored && result.refresh_tested && result.imap_authenticated;
         if result.stored {
-            // Only a refreshed token that also signed in to the configured
-            // mailbox verifies the account.
             let identity = self.account_identity_key(result.source);
             self.record_account_check(result.source, &identity, successful);
-        }
-        if successful {
-            // Later accounts of this organization reuse the registration.
-            self.oauth_registrations.remember(
-                &self.oauth_authorization_provider.clone(),
-                crate::oauth_onboarding::ClientRegistration {
-                    client_id: self.oauth_authorization_client_id.trim().to_owned(),
-                    tenant,
-                },
-            );
-            if let Err(error) = self.oauth_registrations.save() {
-                eprintln!("could not remember the OAuth client registration: {error}");
-            }
         }
         self.set_status(
             result.detail.clone().unwrap_or_else(|| {
                 if successful {
                     self.language
                         .message("ui.oauth-authorized-refreshed-and-imap-verified")
+                        .to_owned()
+                } else if !result.stored {
+                    self.language
+                        .message("ui.oauth-authorization-not-saved-validation-incomplete")
                         .to_owned()
                 } else {
                     self.language
