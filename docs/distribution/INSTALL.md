@@ -18,12 +18,12 @@ sign-in.
 
 ```bash
 # Linux and macOS: installs to ~/.local/bin, no sudo
-curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh -s -- --prerelease
+curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh
 ```
 
 ```powershell
 # Windows: installs to %LOCALAPPDATA%\Programs\MailSwiftSync, no administrator rights
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1))) -Prerelease
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1)))
 ```
 
 The installer picks the newest published build for the host, refuses it
@@ -35,8 +35,9 @@ errors distinctly. It only compiles from source when explicitly passed
 `--from-source`.
 The Unix installer requires Perl with its core `JSON::PP` module to select
 release assets from GitHub's JSON metadata.
-Options: `--dir`, `--version TAG`, `--prerelease` (preview releases are
-excluded by default), `--no-engine`, `--no-desktop`, `--from-source`, and
+Options: `--dir`, `--version TAG`, `--prerelease` (prefer previews even when
+stable releases exist; if no stable release has been published, the default
+automatically selects the newest preview), `--no-engine`, `--no-desktop`, `--from-source`, and
 `--yes` to answer installer questions automatically
 (`sh -s -- --yes` when piping). Engine package installation can still require
 administrator authorization. The Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
@@ -44,8 +45,7 @@ administrator authorization. The Windows script takes `-InstallDir`, `-Version`,
 
 The release checksum detects download corruption. Stable CLI installations
 require a pinned publisher signature and are blocked until the installer
-trust anchor is configured. Preview builds require explicit `--prerelease`
-or `-Prerelease` opt-in and may be unsigned. For manual signer verification,
+trust anchor is configured. Preview builds may be unsigned. For manual signer verification,
 use the steps below.
 
 ## Install a release archive

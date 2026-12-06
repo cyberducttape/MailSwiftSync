@@ -12,7 +12,7 @@
 # Options (after `sh -s --` when piping):
 #   --dir DIR        install the binary into DIR (default: ~/.local/bin)
 #   --version TAG    install a specific release tag instead of the newest
-#   --prerelease     allow preview releases (default: stable releases only)
+#   --prerelease     prefer preview releases even when stable builds exist
 #   --from-source    build with Cargo even if a published build exists
 #   --no-engine      do not offer to install imapsync
 #   --no-desktop     do not add a desktop menu entry (Linux)
@@ -53,7 +53,7 @@ Usage: install.sh [options]
 Options:
   --dir DIR        install the binary into DIR (default: ~/.local/bin)
   --version TAG    install a specific release tag instead of the newest
-  --prerelease     allow preview releases (default: stable releases only)
+  --prerelease     prefer preview releases even when stable builds exist
   --from-source    build with Cargo even if a published build exists
   --no-engine      do not offer to install imapsync
   --no-desktop     do not add a desktop menu entry (Linux)
@@ -221,6 +221,40 @@ select_release_asset() {
   ' "$1" "$2" "$3" "$4" 2>/dev/null
 }
 
+has_published_stable_release() {
+  perl -MJSON::PP -e '
+    use strict;
+    use warnings;
+    open my $fh, "<", $ARGV[0] or exit 2;
+    local $/;
+    my $data = decode_json(<$fh>);
+    my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
+    for my $release (@releases) {
+      die "invalid release object\n" unless ref($release) eq "HASH";
+      next if !exists($release->{draft}) || $release->{draft};
+      next unless defined($release->{tag_name}) && !ref($release->{tag_name});
+      next if $release->{prerelease};
+      exit 0 if $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+    }
+    exit 1;
+  ' "$1" 2>/dev/null
+}
+
+select_default_release_asset() {
+  # Prefer a stable asset. Fall back to a preview only if no stable release
+  # has been published at all; do not fall back for a stable release that
+  # simply lacks an asset for this platform.
+  default_json_file="$1"
+  default_asset_base="$2"
+  default_wanted_tag="$3"
+  default_selected="$(select_release_asset "$default_json_file" "$default_asset_base" "$default_wanted_tag" 0)" || return 1
+  if [ -n "$default_selected" ]; then
+    printf '%s\n' "$default_selected"
+  elif ! has_published_stable_release "$default_json_file"; then
+    select_release_asset "$default_json_file" "$default_asset_base" "$default_wanted_tag" 1
+  fi
+}
+
 find_asset_url() {
   asset="$1"
   if [ -n "$version" ]; then
@@ -271,7 +305,13 @@ find_asset_url() {
     release_lookup_failure="missing_json_parser"
     return 1
   fi
-  asset_url="$(select_release_asset "$work/releases.json" "$asset" "$version" "$allow_prerelease")" || {
+  if [ "$allow_prerelease" -eq 1 ]; then
+    asset_url="$(select_release_asset "$work/releases.json" "$asset" "$version" 1)"
+  elif [ -n "$version" ]; then
+    asset_url="$(select_release_asset "$work/releases.json" "$asset" "$version" 0)"
+  else
+    asset_url="$(select_default_release_asset "$work/releases.json" "$asset" "")"
+  fi || {
     release_lookup_failure="invalid_metadata"
     return 1
   }

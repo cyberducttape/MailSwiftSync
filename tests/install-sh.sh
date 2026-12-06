@@ -123,12 +123,23 @@ selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_
 selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "prerelease opt-in picked '$selected'"
+selected="$( load; select_default_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "default selection did not prefer a published stable release"
 printf '[{"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$work/previews-only.json"
+selected="$( load; select_default_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "default selection did not fall back to preview-only inventory"
 selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
 [ -z "$selected" ] || fail "stable-only selection unexpectedly chose a preview from preview-only inventory"
 selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "the documented prerelease opt-in did not select the preview-only inventory"
+cat >"$work/stable-without-platform.json" <<'JSON'
+[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[]},{"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]
+JSON
+selected="$( load; select_default_release_asset "$work/stable-without-platform.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ -z "$selected" ] || fail "preview fallback masked a stable release missing this platform asset"
 selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0-alpha.3 1 )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "explicit preview tag did not select its release"

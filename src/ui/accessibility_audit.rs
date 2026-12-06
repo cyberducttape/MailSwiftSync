@@ -1201,46 +1201,44 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
     let engine = setting("MAILSWIFTSYNC_TEST_IMAPSYNC");
 
     let mut harness = Harness::new(1.0, false);
-    harness.app.open_first_mailbox_setup();
-    harness.app.source_provider = crate::provider::ProviderPreset::GenericImap;
-    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
-    {
-        let profile = &mut harness.app.form.profile;
-        // Different names for the same server keep the two sides distinct.
-        for (host, port_field, tls, auth, account, bundle, name, user) in [
-            (
-                &mut profile.source_host,
-                &mut profile.source_port,
-                &mut profile.source_tls,
-                &mut profile.source_auth,
-                &mut profile.source_user,
-                &mut profile.source_ca_bundle,
-                "localhost",
-                &accounts[0],
-            ),
-            (
-                &mut profile.destination_host,
-                &mut profile.destination_port,
-                &mut profile.destination_tls,
-                &mut profile.destination_auth,
-                &mut profile.destination_user,
-                &mut profile.destination_ca_bundle,
-                "127.0.0.1",
-                &accounts[1],
-            ),
-        ] {
-            *host = name.into();
-            *port_field = port.clone();
-            *tls = "imaps".into();
-            *auth = "password".into();
-            *account = user.clone();
-            *bundle = ca.clone();
-        }
-        profile.imapsync_path = engine;
-    }
-    harness.app.form.source_password = login.clone().into();
-    harness.app.form.destination_password = login.into();
-    harness.frame(Vec::new());
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    // Configure both endpoints exclusively through the controls exposed to a
+    // first-time user. The distinct DNS names resolve to the test server and
+    // are covered by its test CA.
+    harness.type_into_input("Email address or user name", &accounts[0], true);
+    harness.type_into_input("Email address or user name", &accounts[1], false);
+    harness.type_into_input("Server", "localhost", true);
+    harness.type_into_input("Server", "127.0.0.1", false);
+    let advanced = harness
+        .app
+        .language
+        .message("ui.advanced-connection-settings")
+        .to_owned();
+    harness.click_on_account(&advanced, true);
+    harness.click_on_account(&advanced, false);
+    harness.type_into_input("Port", &port, true);
+    harness.type_into_input("Port", &port, false);
+    harness.type_into_input("CA bundle", &ca, true);
+    harness.type_into_input("CA bundle", &ca, false);
+    harness.type_into_input("Password", &login, true);
+    harness.type_into_input("Password", &login, false);
+    let advanced_engine = harness
+        .app
+        .language
+        .message("ui.advanced-engine-options")
+        .to_owned();
+    harness.click(&advanced_engine);
+    let engine_label = harness
+        .app
+        .language
+        .message("ui.imapsync-executable")
+        .to_owned();
+    harness.type_into_input(&engine_label, &engine, true);
 
     let label = |harness: &Harness, step: PlanWorkflowStep| {
         match step {

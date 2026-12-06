@@ -10,18 +10,18 @@
 
 ## Quick start
 
-**1. Install** the current technical preview from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases): choose the newest published preview asset for your platform. There is not yet a published stable release, so the `/releases/latest` link is not suitable here. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them. Linux package installation may ask for administrator authorization.
+**1. Install** from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases). The command-line installers prefer a published stable release, and automatically select the newest published preview while the project has no stable release. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them. Linux package installation may ask for administrator authorization.
 
 Administrators and headless users can use the command-line installers below; they verify the release download's SHA-256 checksum:
 
 ```bash
 # Linux and macOS
-curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh -s -- --prerelease
+curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1))) -Prerelease
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1)))
 ```
 
 The command installer puts `mailswiftsync` on your PATH, adds it to your applications

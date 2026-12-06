@@ -58,7 +58,7 @@ jobs:
           set -eu
           home="$RUNNER_TEMP/home"
           mkdir -p "$home"
-          HOME="$home" SHELL=/bin/bash sh -s -- --yes --no-engine --prerelease < install.sh
+          HOME="$home" SHELL=/bin/bash sh -s -- --yes --no-engine < install.sh
           test -x "$home/.local/bin/mailswiftsync"
           env -u DISPLAY -u WAYLAND_DISPLAY "$home/.local/bin/mailswiftsync" --version
           grep -qF "$home/.local/bin" "$home/.bashrc"
@@ -72,7 +72,7 @@ jobs:
         run: |
           set -eu
           home="$RUNNER_TEMP/home"
-          HOME="$home" SHELL=/bin/bash sh -s -- --yes --no-engine --prerelease < install.sh
+          HOME="$home" SHELL=/bin/bash sh -s -- --yes --no-engine < install.sh
           test "$(grep -cF "$home/.local/bin" "$home/.bashrc")" -eq 1
       - name: The installed build is the release that just published
         if: github.event_name == 'workflow_run'
@@ -102,7 +102,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'MailSwiftSync'
-          & ./install.ps1 -InstallDir $dir -NoEngine -NoShortcut -Yes -Prerelease
+          & ./install.ps1 -InstallDir $dir -NoEngine -NoShortcut -Yes
           if (-not (Test-Path (Join-Path $dir 'mailswiftsync.exe'))) { throw 'mailswiftsync.exe was not installed' }
           $version = (& (Join-Path $dir 'mailswiftsync.exe') --version | Out-String).Trim()
           if (-not $version.StartsWith('MailSwiftSync ')) { throw "installed executable did not launch: $version" }

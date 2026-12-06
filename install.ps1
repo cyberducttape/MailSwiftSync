@@ -12,7 +12,7 @@
 #
 #   -InstallDir DIR   install into DIR (default: %LOCALAPPDATA%\Programs\MailSwiftSync)
 #   -Version TAG      install a specific release tag instead of the newest
-#   -Prerelease       allow preview releases (default: stable releases only)
+#   -Prerelease       prefer preview releases even when stable builds exist
 #   -NoEngine         do not offer to install imapsync
 #   -NoShortcut       do not add a Start menu shortcut
 #   -Yes              answer yes to every question
@@ -84,10 +84,18 @@ function Find-AssetUrl([string]$Asset) {
     # would then hold a single item; the pipeline enumerates it so each
     # release (and its draft flag and tag) is examined on its own.
     $releases = @($response | ForEach-Object { $_ })
+    $stableReleaseExists = @($releases | Where-Object {
+        $_.draft -eq $false -and $_.prerelease -eq $false -and
+        $_.tag_name -match '^v?\d+\.\d+\.\d+$'
+    }).Count -gt 0
+    $previewFallback = -not $Prerelease -and -not $Version -and -not $stableReleaseExists
+    if ($previewFallback) {
+        Write-Host 'No stable release is published; selecting the newest preview build.'
+    }
     foreach ($release in $releases) {
         # Never install from a draft (visible to authenticated callers);
         if ($release.draft -ne $false) { continue }
-        if (-not $Prerelease -and ($release.prerelease -or $release.tag_name -notmatch '^v?\d+\.\d+\.\d+$')) { continue }
+        if (-not $Prerelease -and -not $previewFallback -and ($release.prerelease -or $release.tag_name -notmatch '^v?\d+\.\d+\.\d+$')) { continue }
         foreach ($item in $release.assets) {
             if ($item.name -eq $Asset) {
                 return [pscustomobject]@{ Url = $item.browser_download_url; Tag = $release.tag_name }
