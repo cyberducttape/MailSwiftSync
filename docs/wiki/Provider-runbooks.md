@@ -106,7 +106,7 @@ IMAP server, another hosting panel):
    Google Workspace and personal Gmail should use OAuth by default, while an
    eligible Google account may be tested with an app password. Never assume a
    regular account password is accepted by either provider.
-3. Run Preflight and read the folder mapping before assuming automap did the
+3. Click **Rehearse migration** and read the folder mapping before assuming automap did the
    right thing — a source with a nonstandard folder naming scheme (anything
    outside `INBOX`/`Sent`/`Trash`/`Drafts`/`Junk`) is exactly what automap
    is least reliable for.
