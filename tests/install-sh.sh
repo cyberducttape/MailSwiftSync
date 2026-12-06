@@ -123,6 +123,15 @@ selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_
 selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "prerelease opt-in picked '$selected'"
+printf '[{"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$work/previews-only.json"
+selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ -z "$selected" ] || fail "stable-only selection unexpectedly chose a preview from preview-only inventory"
+selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "the documented prerelease opt-in did not select the preview-only inventory"
+selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0-alpha.3 1 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "explicit preview tag did not select its release"
 python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), indent=2))' "$work/releases.json" >"$work/pretty.json"
 selected="$( load; select_release_asset "$work/pretty.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0 0 )"
 case "$selected" in */v1.0.0/*) ;; *) fail "pretty-printed selection picked '$selected'" ;; esac
@@ -142,6 +151,37 @@ for failure in network rate_limit authentication release_not_found invalid_metad
     *) fail "$failure did not produce actionable no-build guidance: $message" ;;
   esac
 done
+http_failure() (
+  local status="$1" tag="$2" expected="$3"
+  load
+  work="$work/http-${status}-${tag:-latest}"
+  mkdir -p "$work"
+  version="$tag"
+  need() { return 0; }
+  curl() {
+    local output=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -o) output="$2"; shift 2 ;;
+        -w) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [ -z "$output" ] || printf '[]' >"$output"
+    printf '%s' "$status"
+  }
+  if [ "$status" = network ]; then
+    curl() { return 6; }
+  fi
+  find_asset_url mailswiftsync-x86_64-unknown-linux-gnu && exit 1
+  [ "$release_lookup_failure" = "$expected" ]
+)
+http_failure network '' network || fail "DNS/network failure was not classified as network"
+http_failure 401 '' authentication || fail "HTTP 401 was not classified as authentication failure"
+http_failure 403 '' rate_limit || fail "HTTP 403 was not classified as rate limiting"
+http_failure 429 '' rate_limit || fail "HTTP 429 was not classified as rate limiting"
+http_failure 404 v9.9.9 release_not_found || fail "a missing explicit release was not classified as not found"
+http_failure 404 '' invalid_metadata || fail "a failed release inventory lookup was not classified distinctly"
 (
   load
   find_asset_url() { release_lookup_failure=network; return 1; }

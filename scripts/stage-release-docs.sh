@@ -57,6 +57,7 @@ distribution_documents=(
   docs/provider-qualification-packs.md
   docs/release-0.1.0-alpha.md
   docs/release-readiness.md
+  docs/first-run-acceptance.md
   docs/verification-envelope.md
   docs/accessibility-evidence.md
   docs/bulk-migrations-template.csv

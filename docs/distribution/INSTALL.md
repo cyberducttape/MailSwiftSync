@@ -5,7 +5,7 @@ engine or configure a mail server.
 
 ## Desktop installation (recommended)
 
-Download the current release from [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases/latest): use the Windows setup executable, macOS DMG, or Debian package on Debian/Ubuntu. The macOS disk image contains a drag-and-drop `MailSwiftSync.app`; the Windows setup installs for the current user and creates a Start menu shortcut.
+Download the current preview from [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases): use the Windows setup executable, macOS DMG, or Debian package on Debian/Ubuntu. The macOS disk image contains a drag-and-drop `MailSwiftSync.app`; the Windows setup installs for the current user and creates a Start menu shortcut. There is not yet a stable release.
 
 **Windows provider limitation:** Microsoft 365 requires OAuth, but automatic
 saved-token refresh is not yet supported by the Windows migration engine
@@ -18,12 +18,12 @@ sign-in.
 
 ```bash
 # Linux and macOS: installs to ~/.local/bin, no sudo
-curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh -s -- --prerelease
 ```
 
 ```powershell
 # Windows: installs to %LOCALAPPDATA%\Programs\MailSwiftSync, no administrator rights
-irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1))) -Prerelease
 ```
 
 The installer picks the newest published build for the host, refuses it
