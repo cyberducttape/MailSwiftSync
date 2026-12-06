@@ -1,6 +1,14 @@
 name: Scheduled dependency audit
 
 on:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "fuzz/Cargo.toml"
+      - "fuzz/Cargo.lock"
+      - "deny.toml"
+      - "scripts/check_advisory_review_deadlines.py"
   schedule:
     - cron: "17 9 * * 1"
   workflow_dispatch:
@@ -33,6 +41,8 @@ jobs:
         run: cargo audit --file fuzz/Cargo.lock
       - name: Enforce dependency policy
         run: cargo deny check advisories bans licenses sources
+      - name: Enforce advisory exception review deadlines
+        run: python3 scripts/check_advisory_review_deadlines.py
       - name: Install pip-audit
         run: |
           python3 -m venv "$RUNNER_TEMP/pip-audit"

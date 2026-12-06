@@ -933,7 +933,20 @@ The dependency policy sets `unmaintained = "all"` so newly introduced
 unmaintained crates fail the scheduled and pull-request checks unless a specific
 advisory is explicitly excepted. The three zbus-family notices are the current
 exceptions, each with a reason in `deny.toml`; `unused-ignored-advisory = "deny"`
-makes obsolete exceptions fail. Python qualification helpers and the `pip-audit` toolchain use generated
+makes obsolete exceptions fail. Each exception now has a review deadline of
+2027-03-31, and the dependency workflow checks that every exception has a future
+deadline on each relevant pull request and scheduled audit. At each review,
+confirm upstream maintenance status, inspect the current reverse dependency
+tree, and either remove the exception or renew its deadline with a new reason.
+
+The current headless CLI is built from the same package and dependency graph as
+the desktop application. `eframe` and `keyring` are unconditional dependencies;
+on Linux they bring both accessibility and Secret Service paths into ordinary
+builds. Excluding accessibility and GUI-only dependencies from a future
+headless artifact is plausible, but requires a separate Cargo feature/build
+target and qualification of credential-storage behavior. This audit records
+that as an investigation, not a completed reduction in dependency exposure.
+Python qualification helpers and the `pip-audit` toolchain use generated
 hash-locked requirement files, installed with pip's `--require-hashes` mode.
 
 The repository's GitHub security settings were checked through the repository

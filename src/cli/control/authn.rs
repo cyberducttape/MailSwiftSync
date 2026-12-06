@@ -9,6 +9,9 @@ use argon2::{Argon2, PasswordHasher as _, PasswordVerifier as _};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::SecureRandom as _;
 use sha2::Digest as _;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,12 +120,154 @@ pub(super) fn verify_password(password: &str, stored: &str) -> bool {
 /// Spend the same work as a real verification, so a login for an unknown
 /// or password-less account takes as long as one with a wrong password.
 pub(super) fn initialize_password_timing_equalizer() -> Result<(), String> {
-    dummy_password_hash().map(drop)
+    dummy_password_hash().map(drop)?;
+    PASSWORD_POOL
+        .get_or_init(create_password_pool)
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
 }
 
+#[cfg(test)]
 pub(super) fn equalize_password_timing(password: &str) -> Result<(), String> {
     let stored = dummy_password_hash()?;
     let _ = verify_password(password, stored);
+    Ok(())
+}
+
+const PASSWORD_WORKERS: usize = 2;
+const PASSWORD_QUEUE: usize = 4;
+const PASSWORD_RATE_BURST: f64 = 20.0;
+const PASSWORD_RATE_PER_SECOND: f64 = 1.0 / 60.0;
+// Requests behind an untrusted reverse proxy or from loopback share this
+// service-wide bucket; it is deliberately larger to avoid one user starving
+// all proxied users, while the fixed worker pool remains the hard CPU bound.
+const UNATTRIBUTED_RATE_BURST: f64 = 300.0;
+const UNATTRIBUTED_RATE_PER_SECOND: f64 = 5.0;
+const MAX_PASSWORD_RATE_KEYS: usize = 4096;
+
+struct PasswordJob {
+    password: Zeroizing<String>,
+    stored: String,
+    result: mpsc::SyncSender<bool>,
+}
+
+struct PasswordPool {
+    sender: mpsc::SyncSender<PasswordJob>,
+}
+
+#[derive(Clone, Copy)]
+struct PasswordRateEntry {
+    tokens: f64,
+    updated: Instant,
+}
+
+static PASSWORD_POOL: OnceLock<Result<PasswordPool, String>> = OnceLock::new();
+static PASSWORD_RATE: OnceLock<Mutex<HashMap<String, PasswordRateEntry>>> = OnceLock::new();
+
+/// Verify a real or dummy password using the bounded Argon2 worker pool.
+/// Rate limiting runs before work is queued, and a full queue fails closed
+/// without allowing connection threads to create more hashing workers.
+pub(super) fn verify_password_admitted(
+    password: &str,
+    stored: &str,
+    client: Option<&str>,
+) -> Result<bool, PasswordAdmissionError> {
+    enforce_password_rate(client)?;
+    let pool = PASSWORD_POOL
+        .get_or_init(create_password_pool)
+        .as_ref()
+        .map_err(|error| PasswordAdmissionError::Internal(error.clone()))?;
+    let (result, receiver) = mpsc::sync_channel(1);
+    pool.sender
+        .try_send(PasswordJob {
+            password: Zeroizing::new(password.to_owned()),
+            stored: stored.to_owned(),
+            result,
+        })
+        .map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => PasswordAdmissionError::Busy,
+            mpsc::TrySendError::Disconnected(_) => PasswordAdmissionError::Internal(
+                "the password verification workers stopped".to_owned(),
+            ),
+        })?;
+    receiver.recv().map_err(|_| {
+        PasswordAdmissionError::Internal(
+            "a password verification worker stopped before returning its result".to_owned(),
+        )
+    })
+}
+
+#[derive(Debug)]
+pub(super) enum PasswordAdmissionError {
+    Throttled,
+    Busy,
+    Internal(String),
+}
+
+pub(super) fn equalize_password_timing_admitted(
+    password: &str,
+    client: Option<&str>,
+) -> Result<(), PasswordAdmissionError> {
+    let stored = dummy_password_hash().map_err(PasswordAdmissionError::Internal)?;
+    let _ = verify_password_admitted(password, stored, client)?;
+    Ok(())
+}
+
+fn create_password_pool() -> Result<PasswordPool, String> {
+    let (sender, receiver) = mpsc::sync_channel::<PasswordJob>(PASSWORD_QUEUE);
+    let receiver = std::sync::Arc::new(Mutex::new(receiver));
+    for index in 0..PASSWORD_WORKERS {
+        let receiver = std::sync::Arc::clone(&receiver);
+        std::thread::Builder::new()
+            .name(format!("password-verifier-{index}"))
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let receiver = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
+                        receiver.recv()
+                    };
+                    let Ok(job) = job else { break };
+                    let verified = verify_password(job.password.as_str(), &job.stored);
+                    let _ = job.result.send(verified);
+                }
+            })
+            .map_err(|error| format!("could not start password verification worker: {error}"))?;
+    }
+    Ok(PasswordPool { sender })
+}
+
+fn enforce_password_rate(client: Option<&str>) -> Result<(), PasswordAdmissionError> {
+    let now = Instant::now();
+    let (burst, refill) = if client.is_some() {
+        (PASSWORD_RATE_BURST, PASSWORD_RATE_PER_SECOND)
+    } else {
+        (UNATTRIBUTED_RATE_BURST, UNATTRIBUTED_RATE_PER_SECOND)
+    };
+    let key = client.unwrap_or("<unattributed-client>").to_owned();
+    let buckets = PASSWORD_RATE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut buckets = buckets.lock().unwrap_or_else(|poison| poison.into_inner());
+    buckets.retain(|_, entry| now.duration_since(entry.updated) < Duration::from_secs(600));
+    if !buckets.contains_key(&key) && buckets.len() >= MAX_PASSWORD_RATE_KEYS {
+        if let Some(oldest) = buckets
+            .iter()
+            .min_by_key(|(_, entry)| entry.updated)
+            .map(|(key, _)| key.clone())
+        {
+            buckets.remove(&oldest);
+        }
+    }
+    let entry = buckets.entry(key).or_insert(PasswordRateEntry {
+        tokens: burst,
+        updated: now,
+    });
+    let elapsed = now.duration_since(entry.updated).as_secs_f64();
+    entry.tokens = (entry.tokens + elapsed * refill).min(burst);
+    entry.updated = now;
+    if entry.tokens < 1.0 {
+        return Err(PasswordAdmissionError::Throttled);
+    }
+    entry.tokens -= 1.0;
     Ok(())
 }
 
@@ -171,6 +316,20 @@ mod tests {
         ));
         assert!(hash_password(&password[..0]).is_err());
         assert!(!verify_password(&password, "invalid"));
+    }
+
+    #[test]
+    fn password_rate_admission_is_per_client_and_bounded() {
+        let client = format!("test-client-{}", new_id("rate").unwrap());
+        for _ in 0..20 {
+            enforce_password_rate(Some(&client)).unwrap();
+        }
+        assert!(matches!(
+            enforce_password_rate(Some(&client)),
+            Err(PasswordAdmissionError::Throttled)
+        ));
+        // Another client receives an independent budget.
+        enforce_password_rate(Some("independent-test-client")).unwrap();
     }
 
     #[test]

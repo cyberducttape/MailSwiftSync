@@ -414,6 +414,24 @@ fn login(call: &Call<'_>) -> Handled {
             "Unauthorized",
             "the email address or password is not correct",
         )),
+        Err(LoginError::Throttled) => {
+            let mut response = Response::error(
+                429,
+                "Too Many Requests",
+                "too many password sign-in attempts; try again later",
+            );
+            response.headers.push(("Retry-After", "60".into()));
+            Err(response)
+        }
+        Err(LoginError::Busy) => {
+            let mut response = Response::error(
+                503,
+                "Service Unavailable",
+                "password verification is busy; retry shortly",
+            );
+            response.headers.push(("Retry-After", "1".into()));
+            Err(response)
+        }
         Err(LoginError::Internal(message)) => Err(StoreError::Internal(message).into()),
     }
 }
