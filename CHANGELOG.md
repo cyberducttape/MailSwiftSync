@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The first-run Overview links the plain-language **Move your mailbox**
+  guide ("Read the step-by-step guide").
+- Mail-setup lookup now follows a redirect from `example.org` to
+  `www.example.org`, which many sites use; redirects to any other host are
+  still refused.
+- German and Indonesian: the rehearsal is named the same way everywhere
+  ("Probelauf", "Uji coba") instead of mixing it with other words.
+
 ## [0.1.0-alpha.5] - 2026-12-05
 
 Fourth technical preview, aimed at people moving their own mailbox: plain

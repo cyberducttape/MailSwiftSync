@@ -1358,6 +1358,10 @@ impl App {
                     {
                         self.active_view = WorkspaceView::Mailboxes;
                     }
+                    ui.hyperlink_to(
+                        self.language.message("ui.read-the-step-by-step-guide"),
+                        MOVE_YOUR_MAILBOX_GUIDE_URL,
+                    );
                 });
             }
             OverviewPrimary::Navigate => {
@@ -1391,6 +1395,11 @@ impl App {
         self.active_view = WorkspaceView::Plan;
     }
 }
+
+/// The plain-language guide for people moving their own mailbox. The
+/// repository is public, so the link works without a GitHub account.
+pub(crate) const MOVE_YOUR_MAILBOX_GUIDE_URL: &str =
+    "https://github.com/cyberducttape/MailSwiftSync/blob/main/docs/wiki/Move-your-mailbox.md";
 
 /// The operator workflow, in lifecycle order. Titles use operator language
 /// ("Import accounts", "Final sync") rather than internal phase names; the
