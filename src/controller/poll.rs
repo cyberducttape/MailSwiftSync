@@ -882,6 +882,39 @@ mod tests {
     }
 
     #[test]
+    fn obsolete_or_untracked_oauth_worker_stops_do_not_change_status() {
+        with_app(|app| {
+            app.set_status("Working on another account", crate::StatusSeverity::Info);
+            let (sender, receiver) = channel::<crate::ui::OAuthAuthorizationMessage>();
+            app.oauth_authorization_receiver = Some(receiver);
+            drop(sender);
+
+            app.poll();
+
+            assert_eq!(app.status.text, "Working on another account");
+            assert_eq!(app.status.severity, crate::StatusSeverity::Info);
+            assert!(app.oauth_authorization_active_request.is_none());
+        });
+
+        with_app(|app| {
+            app.set_status("Working on another account", crate::StatusSeverity::Info);
+            let marker = app.current_oauth_marker(true);
+            app.oauth_authorization_active_request =
+                Some(("obsolete-request".into(), true, marker));
+            app.form.profile.source_user = "changed@example.test".into();
+            let (sender, receiver) = channel::<crate::ui::OAuthAuthorizationMessage>();
+            app.oauth_authorization_receiver = Some(receiver);
+            drop(sender);
+
+            app.poll();
+
+            assert_eq!(app.status.text, "Working on another account");
+            assert_eq!(app.status.severity, crate::StatusSeverity::Info);
+            assert!(app.oauth_authorization_active_request.is_none());
+        });
+    }
+
+    #[test]
     fn stopped_keyring_worker_releases_credential_controls() {
         for panic in [false, true] {
             with_app(|app| {

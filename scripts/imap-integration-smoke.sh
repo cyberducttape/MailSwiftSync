@@ -1262,6 +1262,7 @@ run_interruption_drill() {
   for ((round = 1; round <= interruptions; round++)); do
     XDG_CONFIG_HOME="$drill_config" "$binary" headless "$drill_state" live \
       --acknowledge-destination-loss \
+      --acknowledge-ambiguous-mailbox-identity \
       --source-secret-file "$source_secret" --destination-secret-file "$destination_secret" \
       > "$drill_log" 2>&1 &
     drill_pid=$!
