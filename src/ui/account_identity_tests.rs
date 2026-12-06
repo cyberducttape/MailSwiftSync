@@ -439,3 +439,35 @@ fn username_suggestions_are_independent_and_cleared_with_their_account() {
         Some("destination-login")
     );
 }
+
+#[test]
+fn stale_oauth_persistence_does_not_remember_registration_or_attach_credential() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    let result = oauth_result(app, true, false, true);
+    app.oauth_authorization_active_request =
+        Some(("a-different-request".into(), true, result.marker.clone()));
+    let registration = crate::oauth_onboarding::ClientRegistration {
+        client_id: "uncommitted-client".into(),
+        tenant: String::new(),
+    };
+
+    app.complete_oauth_persistence(crate::ui::app_state::OAuthAuthorizationPersisted {
+        result,
+        credential_id: "fresh-unattached-id".into(),
+        cleanup_if_unattached: false,
+        keyring_result: Ok(()),
+        registrations: crate::oauth_onboarding::ClientRegistrations {
+            google: Some(registration),
+            microsoft: None,
+        },
+    });
+
+    assert!(
+        app.form
+            .profile
+            .source_oauth_refresh_credential_id
+            .is_empty()
+    );
+    assert!(app.oauth_registrations.google.is_none());
+}

@@ -58,9 +58,11 @@ pub(crate) enum OAuthAuthorizationStage {
 pub(crate) struct OAuthAuthorizationPersisted {
     pub(crate) result: OAuthAuthorizationResult,
     pub(crate) credential_id: String,
+    /// True only for the UUID-scoped credential created by this authorization
+    /// request, so stale cleanup can never delete a pre-existing entry.
+    pub(crate) cleanup_if_unattached: bool,
     pub(crate) keyring_result: Result<(), String>,
     pub(crate) registrations: crate::oauth_onboarding::ClientRegistrations,
-    pub(crate) registration_save_error: Option<String>,
 }
 
 pub(crate) enum OAuthAuthorizationMessage {
@@ -163,6 +165,9 @@ pub(crate) struct App {
     /// This is deliberately separate from `active_run`, which is execution
     /// ownership and must never be inferred from UI selection.
     pub(crate) selected_project_id: Option<String>,
+    /// Incremented whenever the selected project/workspace changes, including
+    /// leaving a project and later selecting it again.
+    pub(crate) workspace_generation: u64,
     /// The project browser normally keeps a compact recent index. This flag
     /// is set only when the operator explicitly asks for the searchable full
     /// project index.
@@ -827,7 +832,7 @@ impl App {
         }
         let editable_id = self.current_editable_project_id().map(str::to_owned);
         self.workspace_read_only = editable_id.as_deref() != Some(project_id.as_str());
-        self.selected_project_id = Some(project_id);
+        self.set_selected_project_id(Some(project_id));
         self.historical_mailbox_offset = 0;
         self.historical_mailbox_cursor = None;
         self.historical_mailbox_cursor_stack.clear();
@@ -857,6 +862,13 @@ impl App {
                 "Viewing a historical project read-only. Start a new migration to edit or execute a plan.",
                 StatusSeverity::Info,
             );
+        }
+    }
+
+    pub(crate) fn set_selected_project_id(&mut self, project_id: Option<String>) {
+        if self.selected_project_id != project_id {
+            self.workspace_generation = self.workspace_generation.wrapping_add(1);
+            self.selected_project_id = project_id;
         }
     }
 

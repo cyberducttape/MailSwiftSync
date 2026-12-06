@@ -304,7 +304,7 @@ impl App {
             &self.form.profile.destination_user,
         ) {
             Ok((project, job)) => {
-                self.selected_project_id = Some(project.id.clone());
+                self.set_selected_project_id(Some(project.id.clone()));
                 self.project_id = Some(project.id);
                 self.job_id = Some(job);
                 self.set_status(

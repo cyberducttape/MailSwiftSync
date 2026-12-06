@@ -1980,18 +1980,13 @@ impl App {
         self.oauth_authorization_result = None;
         std::thread::spawn(move || {
             let keyring_result = crate::oauth_authorize::store_refresh_config(&target, &config);
-            let registration_save_error = if keyring_result.is_ok() {
-                registrations.save().err()
-            } else {
-                None
-            };
             let _ = sender.send(crate::ui::app_state::OAuthAuthorizationMessage::Persisted(
                 crate::ui::app_state::OAuthAuthorizationPersisted {
                     result,
                     credential_id: target,
+                    cleanup_if_unattached: true,
                     keyring_result,
                     registrations,
-                    registration_save_error,
                 },
             ));
         });
@@ -2010,13 +2005,25 @@ impl App {
                     && marker == &persisted.result.marker
             });
         if !request_is_current {
+            self.cleanup_unattached_oauth_credential(
+                persisted.credential_id,
+                persisted.cleanup_if_unattached,
+            );
             return;
         }
         if persisted.result.marker != self.current_oauth_marker(persisted.result.source) {
-            // A stale completion leaves only a fresh, unattached keyring
-            // entry; it cannot replace or bind credentials to the edited plan.
+            self.cleanup_unattached_oauth_credential(
+                persisted.credential_id,
+                persisted.cleanup_if_unattached,
+            );
             self.oauth_authorization_active_request = None;
             return;
+        }
+        if persisted.keyring_result.is_err() {
+            self.cleanup_unattached_oauth_credential(
+                persisted.credential_id.clone(),
+                persisted.cleanup_if_unattached,
+            );
         }
         match persisted.keyring_result {
             Ok(()) => {
@@ -2036,7 +2043,7 @@ impl App {
                     self.form.profile.destination_auth = "oauth2".into();
                     self.form.destination_password = SecretString::default();
                 }
-                if let Some(error) = persisted.registration_save_error {
+                if let Err(error) = self.oauth_registrations.save() {
                     persisted.result.detail = Some(format!(
                         "OAuth was saved and verified, but the application registration could not be remembered: {error}"
                     ));
@@ -2049,6 +2056,15 @@ impl App {
             }
         }
         self.publish_oauth_authorization(persisted.result);
+    }
+
+    fn cleanup_unattached_oauth_credential(&self, credential_id: String, cleanup: bool) {
+        if !cleanup {
+            return;
+        }
+        std::thread::spawn(move || {
+            let _ = crate::oauth_authorize::delete_unattached_refresh_config(&credential_id);
+        });
     }
 
     fn publish_oauth_authorization(

@@ -459,6 +459,7 @@ impl App {
             selected_project_id: restored_bulk_project_id
                 .clone()
                 .or_else(|| project_id.clone()),
+            workspace_generation: 0,
             ui_all_projects_loaded: false,
             workspace_read_only: false,
             projects_open: false,

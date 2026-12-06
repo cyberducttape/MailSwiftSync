@@ -29,6 +29,24 @@ pub(crate) struct DiscoveredImap {
     pub(crate) unsupported_auth: Vec<String>,
 }
 
+#[derive(Default)]
+struct DiscoveryCandidates {
+    unsupported_fallback: Option<DiscoveredImap>,
+}
+
+impl DiscoveryCandidates {
+    fn consider(&mut self, candidate: DiscoveredImap) -> Option<DiscoveredImap> {
+        if candidate.auth == "unsupported" {
+            if self.unsupported_fallback.is_none() {
+                self.unsupported_fallback = Some(candidate);
+            }
+            None
+        } else {
+            Some(candidate)
+        }
+    }
+}
+
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
 pub(crate) fn autoconfig_urls(domain: &str) -> [String; 2] {
@@ -62,6 +80,7 @@ pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, Stri
         .build()
         .map_err(|error| format!("could not prepare the lookup: {error}"))?;
     let mut last_error = String::new();
+    let mut candidates = DiscoveryCandidates::default();
     for url in autoconfig_urls(domain) {
         let response = match client
             .get(&url)
@@ -84,9 +103,16 @@ pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, Stri
             continue;
         }
         if let Some(found) = parse_autoconfig(&String::from_utf8_lossy(&body), domain, email) {
-            return Ok(found);
+            if let Some(supported) = candidates.consider(found) {
+                return Ok(supported);
+            }
+            last_error = "one endpoint published an unsupported authentication method".into();
+            continue;
         }
         last_error = "the published configuration lists no encrypted IMAP server".into();
+    }
+    if let Some(unsupported) = candidates.unsupported_fallback {
+        return Ok(unsupported);
     }
     Err(format!(
         "{domain} publishes no mail settings MailSwiftSync could use ({last_error}). Enter the server from your provider's documentation."
@@ -247,7 +273,10 @@ fn usable(candidate: &Candidate, domain: &str, email: &str) -> Option<Discovered
 
 #[cfg(test)]
 mod tests {
-    use super::{DiscoveredImap, autoconfig_urls, parse_autoconfig, redirect_host_is_in_domain};
+    use super::{
+        DiscoveredImap, DiscoveryCandidates, autoconfig_urls, parse_autoconfig,
+        redirect_host_is_in_domain,
+    };
 
     const CONFIG: &str = r#"<?xml version="1.0"?>
 <clientConfig version="1.1">
@@ -361,6 +390,34 @@ mod tests {
                 .auth,
             "unsupported"
         );
+    }
+
+    #[test]
+    fn discovery_prefers_second_supported_endpoint_over_first_unsupported_one() {
+        let unsupported = DiscoveredImap {
+            host: "first.example.org".into(),
+            port: "993".into(),
+            tls: "imaps",
+            auth: "unsupported",
+            username: Some("alice".into()),
+            unsupported_auth: vec!["SCRAM-SHA-256".into()],
+        };
+        let supported = DiscoveredImap {
+            host: "second.example.org".into(),
+            port: "993".into(),
+            tls: "imaps",
+            auth: "password",
+            username: None,
+            unsupported_auth: Vec::new(),
+        };
+        let mut candidates = DiscoveryCandidates::default();
+        assert!(candidates.consider(unsupported.clone()).is_none());
+        assert_eq!(candidates.consider(supported.clone()), Some(supported));
+        assert_eq!(candidates.unsupported_fallback, Some(unsupported.clone()));
+
+        let mut only_unsupported = DiscoveryCandidates::default();
+        assert!(only_unsupported.consider(unsupported.clone()).is_none());
+        assert_eq!(only_unsupported.unsupported_fallback, Some(unsupported));
     }
 
     #[test]

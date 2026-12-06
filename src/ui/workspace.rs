@@ -431,7 +431,7 @@ impl App {
             );
             return;
         }
-        self.selected_project_id = None;
+        self.set_selected_project_id(None);
         self.workspace_read_only = false;
         self.project_id = None;
         self.job_id = None;

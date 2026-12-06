@@ -693,6 +693,20 @@ pub(crate) fn store_refresh_config(
     Ok(())
 }
 
+/// Remove a uniquely generated OAuth credential after its authorization was
+/// found stale before attachment. Callers must never pass user-configured or
+/// previously referenced IDs here.
+pub(crate) fn delete_unattached_refresh_config(keyring_id: &str) -> Result<(), String> {
+    validate_keyring_id(keyring_id)?;
+    let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
+        .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
+    entry
+        .delete_credential()
+        .map_err(|error| format!("Could not remove the unattached OAuth credential: {error}"))?;
+    crate::migration_plan::forget_oauth_identity(keyring_id);
+    Ok(())
+}
+
 pub(crate) fn validate_keyring_id(id: &str) -> Result<(), String> {
     if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
         return Err("the keyring ID must be 1-256 characters without control characters".into());

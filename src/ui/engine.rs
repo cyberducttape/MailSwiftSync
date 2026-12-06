@@ -30,11 +30,23 @@ pub(crate) struct EngineCheckIdentity {
     pub(crate) content_digest: String,
 }
 
+/// Operator/workspace identity for an installation request. This deliberately
+/// excludes executable metadata: installing the engine is expected to change
+/// those bytes, while project and engine selection must remain unchanged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EngineInstallRequest {
+    pub(crate) project_id: Option<String>,
+    pub(crate) workspace_generation: u64,
+    pub(crate) selected_engine: core::Engine,
+    pub(crate) configured_path: String,
+    pub(crate) plan_fingerprint: String,
+}
+
 /// Messages from the engine install/check worker.
 pub(crate) enum EngineSetupMessage {
     Progress(InstallProgress),
     Installed {
-        requested: EngineCheckIdentity,
+        requested: EngineInstallRequest,
         result: Result<InstalledEngine, String>,
     },
     Checked {
@@ -80,8 +92,8 @@ fn engine_check_identity(configured_path: &str, generation: u64) -> EngineCheckI
 }
 
 fn engine_install_result_matches_plan(
-    requested: &EngineCheckIdentity,
-    current: Option<&EngineCheckIdentity>,
+    requested: &EngineInstallRequest,
+    current: Option<&EngineInstallRequest>,
 ) -> bool {
     current == Some(requested)
 }
@@ -393,12 +405,21 @@ impl App {
         }
     }
 
+    fn engine_install_request_identity(&self) -> EngineInstallRequest {
+        EngineInstallRequest {
+            project_id: self.active_project_id().map(str::to_owned),
+            workspace_generation: self.workspace_generation,
+            selected_engine: self.form.profile.engine,
+            configured_path: self.form.profile.imapsync_path.trim().to_owned(),
+            plan_fingerprint: self.form.plan_fingerprint(),
+        }
+    }
+
     fn start_engine_install(&mut self) {
         let InstallPlan::Automatic(method) = crate::engine_install::plan_for_host() else {
             return;
         };
-        self.refresh_engine_check_identity();
-        let requested = self.engine_check_identity.clone().unwrap();
+        let requested = self.engine_install_request_identity();
         let (tx, rx) = mpsc::channel();
         let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.engine_setup_cancel = (method
@@ -485,10 +506,9 @@ impl App {
                     self.engine_setup_progress = None;
                     match result {
                         Ok(engine) => {
-                            let requested_still_current = engine_install_result_matches_plan(
-                                &requested,
-                                self.engine_check_identity.as_ref(),
-                            );
+                            let current = self.engine_install_request_identity();
+                            let requested_still_current =
+                                engine_install_result_matches_plan(&requested, Some(&current));
                             if requested_still_current {
                                 self.form.profile.imapsync_path =
                                     engine.executable.to_string_lossy().into_owned();
@@ -541,7 +561,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{EngineCheckIdentity, engine_install_result_matches_plan};
+    use super::{EngineCheckIdentity, EngineInstallRequest, engine_install_result_matches_plan};
+    use crate::core;
 
     fn identity(path: &str, generation: u64) -> EngineCheckIdentity {
         EngineCheckIdentity {
@@ -555,16 +576,57 @@ mod tests {
 
     #[test]
     fn installation_selects_engine_only_for_the_plan_that_started_it() {
-        let requested = identity("imapsync", 3);
+        let requested = EngineInstallRequest {
+            project_id: Some("project-a".into()),
+            workspace_generation: 3,
+            selected_engine: core::Engine::ImapSync,
+            configured_path: "imapsync".into(),
+            plan_fingerprint: "plan-a".into(),
+        };
         assert!(engine_install_result_matches_plan(
             &requested,
             Some(&requested)
         ));
         assert!(!engine_install_result_matches_plan(
             &requested,
-            Some(&identity("custom-imapsync", 4))
+            Some(&EngineInstallRequest {
+                project_id: Some("project-b".into()),
+                ..requested.clone()
+            })
+        ));
+        assert!(!engine_install_result_matches_plan(
+            &requested,
+            Some(&EngineInstallRequest {
+                workspace_generation: 4,
+                ..requested.clone()
+            })
+        ));
+        assert!(!engine_install_result_matches_plan(
+            &requested,
+            Some(&EngineInstallRequest {
+                configured_path: "custom-imapsync".into(),
+                workspace_generation: 4,
+                ..requested.clone()
+            })
+        ));
+        assert!(!engine_install_result_matches_plan(
+            &requested,
+            Some(&EngineInstallRequest {
+                plan_fingerprint: "plan-b".into(),
+                ..requested.clone()
+            })
         ));
         assert!(!engine_install_result_matches_plan(&requested, None));
+        // Installation may alter executable bytes without changing the
+        // user's project or engine selection; that is checked separately by
+        // EngineCheckIdentity after installation completes.
+        let before_install = identity("imapsync", 3);
+        let after_install = EngineCheckIdentity {
+            file_identity: Some("inode=2".into()),
+            content_digest: "sha256:installed".into(),
+            ..before_install
+        };
+        assert_ne!(after_install, identity("imapsync", 3));
     }
 }
 
