@@ -2,13 +2,6 @@ name: Scheduled dependency audit
 
 on:
   pull_request:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "fuzz/Cargo.toml"
-      - "fuzz/Cargo.lock"
-      - "deny.toml"
-      - "scripts/check_advisory_review_deadlines.py"
   schedule:
     - cron: "17 9 * * 1"
   workflow_dispatch:
