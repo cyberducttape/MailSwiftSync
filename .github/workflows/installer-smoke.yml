@@ -68,7 +68,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes xvfb xdotool
+          sudo apt-get install --yes xvfb xdotool libxkbcommon-x11-0
       - name: Install into a fresh home through stdin, as curl | sh does
         env:
           GITHUB_TOKEN: ${{ github.token }}
