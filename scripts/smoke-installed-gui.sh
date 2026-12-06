@@ -64,7 +64,8 @@ xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render -noreset" sh -c '
     *) echo "unexpected application window: $title" >&2; exit 1 ;;
   esac
   echo "Native first-run window opened: $title"
-  xdotool windowclose "$window"
+  xdotool windowactivate --sync "$window"
+  xdotool key --clearmodifiers alt+F4
   i=0
   while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 15 ]; do
     sleep 1
