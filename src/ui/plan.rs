@@ -194,6 +194,50 @@ impl App {
         );
     }
 
+    /// The Assess button and Refresh assessment: re-check the plan and say
+    /// what was found, so pressing the button never ends on a silent "Idle".
+    pub(crate) fn assess_plan_on_request(&mut self) {
+        self.assess_plan();
+        let missing = self
+            .preflight
+            .iter()
+            .filter(|(_, _, status)| *status == crate::controller::PreflightCheckStatus::Blocked)
+            .map(|(_, detail, _)| {
+                self.language
+                    .lookup(detail)
+                    .unwrap_or(detail.as_str())
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            let next = match self.current_plan_workflow_step() {
+                crate::ui::app::PlanWorkflowStep::Assess
+                | crate::ui::app::PlanWorkflowStep::TestAccounts => {
+                    self.language.message("ui.test-both-accounts")
+                }
+                crate::ui::app::PlanWorkflowStep::DryPreflight => {
+                    self.language.message("ui.run-preflight-3cd0b7eb")
+                }
+                crate::ui::app::PlanWorkflowStep::StartLive => {
+                    self.language.message("ui.start-live-migration")
+                }
+            };
+            self.set_status(
+                self.language
+                    .text("The plan is complete. Next: {}")
+                    .replace("{}", next),
+                StatusSeverity::Success,
+            );
+        } else {
+            self.set_status(
+                self.language
+                    .text("The plan still needs: {}")
+                    .replace("{}", &missing.join("; ")),
+                StatusSeverity::Warning,
+            );
+        }
+    }
+
     pub(crate) fn create_project(&mut self) {
         self.assess_plan();
         if self.form.profile.source_host.trim().is_empty()

@@ -944,7 +944,7 @@ crate::ui::name_modal(ui, &modal_heading);
             };
             if clicked {
                 match workflow_step {
-                    PlanWorkflowStep::Assess => self.assess_plan(),
+                    PlanWorkflowStep::Assess => self.assess_plan_on_request(),
                     PlanWorkflowStep::TestAccounts => self.start_capability_probe(),
                     PlanWorkflowStep::DryPreflight => {
                         self.form.dry_run = true;
