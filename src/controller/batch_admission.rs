@@ -159,6 +159,7 @@ pub(crate) fn admit_batch_launch(
     let mut destinations = HashSet::new();
     let mut case_collisions = CaseCollisionDetector::default();
     let mut ambiguous_case_collision = false;
+    let mut ambiguous_mailbox_identity = false;
     for chunk in selected_ids.chunks(500) {
         let plans = store
             .queue_plans(project_id, chunk)
@@ -235,6 +236,17 @@ pub(crate) fn admit_batch_launch(
             organization_policy.check(&form.profile).map_err(|error| {
                 format!("Mailbox {label} is blocked by organization policy: {error}")
             })?;
+            if mode.is_live()
+                && crate::controller::mailbox_identity_acknowledgement_required(
+                    &form.profile.source_host,
+                    &form.profile.source_user,
+                    &form.profile.destination_host,
+                    &form.profile.destination_user,
+                    None,
+                )
+            {
+                ambiguous_mailbox_identity = true;
+            }
             if mode.is_live() && form.requires_insecure_transport_ack() {
                 return Err("Live batch blocked: explicitly acknowledge that plain IMAP exposes credentials and mail in transit for every affected row.".into());
             }
@@ -264,6 +276,9 @@ pub(crate) fn admit_batch_launch(
         acknowledge_ambiguous_destination_case,
         concurrency,
     )?;
+    if mode.is_live() && ambiguous_mailbox_identity && !acknowledge_ambiguous_destination_case {
+        return Err("Live batch blocked: one or more selected source and destination identities may refer to the same mailbox. Review the account identities and acknowledge the possible collision before starting.".into());
+    }
     validate_batch_throttle_with_policy(fallback_profile, concurrency, &organization_policy)?;
     let prepared = preparation.finish()?;
     let active_run = admit_batch_run(store, project_id, run_id, mode, prepared.clone())?;

@@ -375,15 +375,11 @@ crate::ui::name_modal(ui, &modal_heading);
                         .strong().family(crate::ui::fonts::medium())
                         .color(self.theme_colors().warning),
                     );
-                    ui.checkbox(
-                        &mut self.bulk_destination_case_acknowledged,
-                        self.language.text(
-                            "I reviewed these destination accounts and acknowledge the possible identity collision",
-                        ),
-                    );
-                } else {
-                    self.bulk_destination_case_acknowledged = false;
                 }
+                ui.checkbox(
+                    &mut self.bulk_destination_case_acknowledged,
+                    self.language.message("ui.batch-mailbox-identity-ack"),
+                );
                 ui.label(
                     self.language
                         .text("Scope: {}.")
@@ -424,9 +420,8 @@ crate::ui::name_modal(ui, &modal_heading);
                                 && summary.eligible_count > 0
                                 && (summary.destructive_count == 0
                                     || self.bulk_destination_loss_acknowledged)
-                                && (!ambiguous_case_collision
-                                    || (self.bulk_destination_case_acknowledged
-                                        && summary.concurrency == 1)),
+                                && self.bulk_destination_case_acknowledged
+                                && (!ambiguous_case_collision || summary.concurrency == 1),
                             egui::Button::new(
                                 RichText::new(self.language.message("ui.i-understand-start-batch")).color(Color32::WHITE),
                             )

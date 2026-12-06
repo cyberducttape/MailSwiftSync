@@ -111,7 +111,7 @@ pub(super) fn count_account_messages<S: Read + Write>(
             budget,
         )
         .map_err(|error| format!("{host}: message census failed: {error}"))?;
-        let status = match parse_status_attributes(&response, &tag) {
+        let status = match parse_status_attributes(&response, &tag, folder) {
             Ok(status) => status,
             Err(reason) => return Ok(incomplete(index, reason)),
         };
@@ -264,8 +264,10 @@ pub(super) fn parse_search_count(response: &[u8], tag: &str) -> Result<u64, Stri
 pub(super) fn parse_status_response(
     response: &[u8],
     tag: &str,
+    expected_mailbox: &str,
 ) -> Result<(u64, Option<u64>), String> {
-    parse_status_attributes(response, tag).map(|status| (status.messages, status.size))
+    parse_status_attributes(response, tag, expected_mailbox)
+        .map(|status| (status.messages, status.size))
 }
 
 /// The STATUS attributes the census reads.
@@ -281,6 +283,7 @@ pub(super) struct StatusAttributes {
 pub(super) fn parse_status_attributes(
     response: &[u8],
     tag: &str,
+    expected_mailbox: &str,
 ) -> Result<StatusAttributes, String> {
     let completion =
         tagged_completion(response, tag).ok_or("STATUS reply has no tagged completion")?;
@@ -313,6 +316,7 @@ pub(super) fn parse_status_attributes(
         if counts.is_some() {
             return Err("STATUS reply carried more than one STATUS response".into());
         }
+        validate_status_mailbox(&frame, expected_mailbox)?;
         let last = frame.protocol.last().copied().unwrap_or_default();
         let last = std::str::from_utf8(last).map_err(|_| "STATUS reply is not valid UTF-8")?;
         let list = last
@@ -350,6 +354,91 @@ pub(super) fn parse_status_attributes(
     counts.ok_or_else(|| "STATUS reply carried no STATUS response".into())
 }
 
+fn validate_status_mailbox(
+    frame: &super::literal_framing::ResponseFrame<'_>,
+    expected: &str,
+) -> Result<(), String> {
+    let first = frame
+        .protocol
+        .first()
+        .and_then(|line| line.get(9..))
+        .ok_or("STATUS reply omitted its mailbox name")?;
+    let (actual, trailing) = if first.first() == Some(&b'"') {
+        let mut value = Vec::new();
+        let mut index = 1;
+        let mut closed = false;
+        while index < first.len() {
+            match first[index] {
+                b'\\' => {
+                    index += 1;
+                    let escaped = *first
+                        .get(index)
+                        .ok_or("STATUS reply had an incomplete quoted mailbox name")?;
+                    if !matches!(escaped, b'\\' | b'"') {
+                        return Err("STATUS reply had an invalid quoted mailbox name".into());
+                    }
+                    value.push(escaped);
+                    index += 1;
+                }
+                b'"' => {
+                    closed = true;
+                    index += 1;
+                    break;
+                }
+                byte if byte.is_ascii_control() => {
+                    return Err("STATUS reply mailbox name contained a control byte".into());
+                }
+                byte => {
+                    value.push(byte);
+                    index += 1;
+                }
+            }
+        }
+        if !closed {
+            return Err("STATUS reply had an unterminated quoted mailbox name".into());
+        }
+        (value, &first[index..])
+    } else if let Some(literal) = status_mailbox_literal(first, frame.literals.first().copied()) {
+        if frame.literals.len() != 1 || frame.protocol.len() < 2 {
+            return Err("STATUS reply had malformed mailbox literal framing".into());
+        }
+        (literal.to_vec(), frame.protocol[1])
+    } else {
+        let end = first
+            .iter()
+            .position(|byte| *byte == b' ')
+            .ok_or("STATUS reply omitted its attribute list")?;
+        (first[..end].to_vec(), &first[end..])
+    };
+    let _ = trailing
+        .strip_prefix(b" ")
+        .ok_or("STATUS reply had malformed mailbox and attribute spacing")?;
+    let matches = if expected.eq_ignore_ascii_case("INBOX") {
+        actual.eq_ignore_ascii_case(b"INBOX")
+    } else {
+        actual.as_slice() == expected.as_bytes()
+    };
+    if !matches {
+        return Err("STATUS reply named a different mailbox than the one requested".into());
+    }
+    Ok(())
+}
+
+fn status_mailbox_literal<'a>(line: &[u8], literal: Option<&'a [u8]>) -> Option<&'a [u8]> {
+    let literal = literal?;
+    let close = line.len().checked_sub(1)?;
+    if line.get(close) != Some(&b'}') {
+        return None;
+    }
+    let open = line[..close].iter().rposition(|byte| *byte == b'{')?;
+    if open == 0 || line[open - 1] != b' ' {
+        return None;
+    }
+    let header = &line[open + 1..close];
+    let digits = header.strip_suffix(b"+").unwrap_or(header);
+    (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit)).then_some(literal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{count_account_messages, parse_status_attributes, parse_status_response};
@@ -359,6 +448,7 @@ mod tests {
         let status = parse_status_attributes(
             b"* STATUS INBOX (MESSAGES 12 UIDVALIDITY 1700000000 UIDNEXT 99)\r\nc00001 OK\r\n",
             "c00001",
+            "INBOX",
         )
         .unwrap();
         assert_eq!(status.messages, 12);
@@ -376,20 +466,34 @@ mod tests {
         assert_eq!(
             parse_status_response(
                 b"* STATUS \"Archive (MESSAGES 1)\" (MESSAGES 42 SIZE 9000)\r\nc00001 OK done\r\n",
-                "c00001"
+                "c00001",
+                "Archive",
             ),
             Ok((42, Some(9000)))
         );
         assert_eq!(
             parse_status_response(
-                b"* STATUS {14}\r\nx (MESSAGES 1) (MESSAGES 7)\r\nc00002 OK\r\n",
-                "c00002"
+                b"* STATUS {7}\r\nArchive (MESSAGES 7)\r\nc00002 OK\r\n",
+                "c00002",
+                "Archive"
             ),
             Ok((7, None))
         );
         assert_eq!(
-            parse_status_response(b"* status INBOX (messages 3)\r\nc00003 ok\r\n", "c00003"),
+            parse_status_response(
+                b"* status INBOX (messages 3)\r\nc00003 ok\r\n",
+                "c00003",
+                "INBOX"
+            ),
             Ok((3, None))
+        );
+        assert!(
+            parse_status_response(
+                b"* STATUS \"Archive\" (MESSAGES 100)\r\nc00004 OK completed\r\n",
+                "c00004",
+                "INBOX"
+            )
+            .is_err()
         );
     }
 
@@ -412,7 +516,7 @@ mod tests {
             (&b"c00001 OK nothing\r\n"[..], "c00001"),
         ] {
             assert!(
-                parse_status_response(response, tag).is_err(),
+                parse_status_response(response, tag, "INBOX").is_err(),
                 "{}",
                 String::from_utf8_lossy(response)
             );

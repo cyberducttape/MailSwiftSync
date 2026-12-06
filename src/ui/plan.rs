@@ -12,21 +12,17 @@ use eframe::egui::{self, Color32, RichText};
 
 impl App {
     fn mailbox_identity_needs_acknowledgement(&self) -> bool {
-        let source_user = self.form.profile.source_user.trim();
-        let destination_user = self.form.profile.destination_user.trim();
-        let same_login =
-            !source_user.is_empty() && source_user.eq_ignore_ascii_case(destination_user);
-        let matching_authenticated_inboxes = self
+        let observed = self
             .source_capabilities
             .as_ref()
-            .zip(self.destination_capabilities.as_ref())
-            .is_some_and(|(source, destination)| {
-                let source_inbox = source.message_census.inbox_identity;
-                let destination_inbox = destination.message_census.inbox_identity;
-                source_inbox
-                    .is_some_and(|inbox| inbox.messages > 0 && Some(inbox) == destination_inbox)
-            });
-        same_login || matching_authenticated_inboxes
+            .zip(self.destination_capabilities.as_ref());
+        crate::controller::mailbox_identity_acknowledgement_required(
+            &self.form.profile.source_host,
+            &self.form.profile.source_user,
+            &self.form.profile.destination_host,
+            &self.form.profile.destination_user,
+            observed,
+        )
     }
 
     pub(crate) fn live_confirmation(&mut self, ctx: &egui::Context) {
@@ -72,20 +68,16 @@ impl App {
                     self.language
                         .message("ui.source-mail-not-deleted-by-default"),
                 );
-                let mailbox_identity_ack_required =
-                    self.mailbox_identity_needs_acknowledgement();
+                let mailbox_identity_ack_required = self.mailbox_identity_needs_acknowledgement();
                 if mailbox_identity_ack_required {
                     ui.label(
-                        RichText::new(self.language.text(
-                            "The source and destination logins or authenticated INBOX counters overlap. Server aliases can lead to the same physical mailbox. Confirm that these endpoints are different mailboxes before copying.",
-                        ))
-                        .color(self.theme_colors().warning),
+                        RichText::new(self.language.message("ui.mailbox-identity-review-gate"))
+                            .color(self.theme_colors().warning),
                     );
                     ui.checkbox(
                         &mut self.mailbox_identity_acknowledged,
-                        self.language.text(
-                            "I confirmed that the source and destination are different mailboxes",
-                        ),
+                        self.language
+                            .message("ui.mailbox-identity-confirm-different"),
                     );
                 }
                 if self.form.engine() == crate::core::Engine::Dovecot {

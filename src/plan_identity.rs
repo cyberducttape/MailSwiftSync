@@ -14,6 +14,7 @@ use std::{
 };
 
 const MAX_EXECUTABLE_IDENTITY_CACHE: usize = 64;
+const MAX_CONFIGURED_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 /// Filesystem timestamps are coarse (kernel clock ticks on Linux, up to two
 /// seconds on FAT), so a same-size rewrite shortly after a file was hashed can
 /// keep its metadata key. Like git's "racily clean" rule, a digest is only
@@ -189,8 +190,95 @@ pub(crate) fn configured_file_content_identity(path: &str) -> String {
     if path.is_empty() {
         "none".into()
     } else {
-        file_content_identity_uncached(Path::new(path))
+        let path = Path::new(path);
+        let Some(key) = executable_file_key(path) else {
+            return "unavailable:metadata".into();
+        };
+        if key.size > MAX_CONFIGURED_ARTIFACT_BYTES {
+            return format!("unavailable:too-large:{}", key.size);
+        }
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return "unavailable:metadata".into();
+        };
+        if !metadata.is_file() {
+            return "unavailable:not-regular-file".into();
+        }
+        let cache = EXECUTABLE_IDENTITY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let settled = key.modified_nanos.is_some_and(|modified| {
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|now| {
+                    now.as_nanos().saturating_sub(modified) > RACY_TIMESTAMP_WINDOW.as_nanos()
+                })
+        });
+        if settled
+            && let Some(identity) = cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&key)
+                .cloned()
+        {
+            return identity;
+        }
+        let identity = configured_file_identity_uncached(path);
+        if settled && identity.starts_with("sha256:") {
+            let mut entries = cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if entries.len() >= MAX_EXECUTABLE_IDENTITY_CACHE {
+                entries.clear();
+            }
+            entries.insert(key, identity.clone());
+        }
+        identity
     }
+}
+
+fn configured_file_identity_uncached(path: &Path) -> String {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return format!("unavailable:{:?}", error.kind()),
+    };
+    let Ok(metadata) = file.metadata() else {
+        return "unavailable:metadata".into();
+    };
+    if !metadata.is_file() {
+        return "unavailable:not-regular-file".into();
+    }
+    if metadata.len() > MAX_CONFIGURED_ARTIFACT_BYTES {
+        return format!("unavailable:too-large:{}", metadata.len());
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let count = match file.read(&mut buffer) {
+            Ok(count) => count,
+            Err(error) => return format!("unavailable:{:?}", error.kind()),
+        };
+        if count == 0 {
+            break;
+        }
+        total = total.saturating_add(count as u64);
+        if total > MAX_CONFIGURED_ARTIFACT_BYTES {
+            return format!("unavailable:too-large:{total}");
+        }
+        hasher.update(&buffer[..count]);
+    }
+    if file
+        .metadata()
+        .is_ok_and(|after| after.len() != metadata.len())
+    {
+        return "unavailable:changed-during-read".into();
+    }
+    format!(
+        "sha256:{}",
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
 }
 
 pub(crate) fn executable_content_identity(executable: &str) -> String {

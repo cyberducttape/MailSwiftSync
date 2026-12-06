@@ -47,7 +47,7 @@ pub(crate) use poll_events::PollEventState;
 pub(crate) use preflight::{
     AccountProbeError, CapabilityProbeResult, PreflightCheckStatus, assess_plan,
     capability_observation_matches, capability_probe_result_matches,
-    configuration_readiness_errors,
+    configuration_readiness_errors, mailbox_identity_acknowledgement_required,
 };
 pub(crate) use probe::{
     CapabilityProbeSpec, ImapProbeEndpoint, LiveAuthProbeSpec, spawn_capability_probe,

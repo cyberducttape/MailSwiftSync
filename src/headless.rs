@@ -687,6 +687,7 @@ pub(crate) fn headless_execute_with_credentials(
     diagnostic_log: Option<&std::path::Path>,
     reopen_reason: Option<&str>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
 ) -> Result<String, HeadlessFailure> {
     // Use the same startup recovery as the GUI, but pass the ledger path as
     // data instead of mutating process-global environment state.
@@ -724,6 +725,20 @@ pub(crate) fn headless_execute_with_credentials(
     }
 
     if live {
+        let identity_ack_required = crate::controller::mailbox_identity_acknowledgement_required(
+            &app.form.profile.source_host,
+            &app.form.profile.source_user,
+            &app.form.profile.destination_host,
+            &app.form.profile.destination_user,
+            app.source_capabilities
+                .as_ref()
+                .zip(app.destination_capabilities.as_ref()),
+        );
+        if identity_ack_required && !acknowledge_ambiguous_mailbox_identity {
+            return Err(HeadlessFailure::from(
+                "live run refused: account identity evidence is ambiguous; review the source and destination mailboxes and rerun with --acknowledge-ambiguous-mailbox-identity",
+            ));
+        }
         // The command line is the confirmation for unattended runs; a plan
         // that may remove destination state needs its own explicit flag,
         // checked before any preflight work.
@@ -834,6 +849,7 @@ pub(crate) fn headless_execute_with_credentials(
     // start() still revalidates both before launching an engine.
     app.form.dry_run = false;
     app.live_confirmed = true;
+    app.mailbox_identity_acknowledged = acknowledge_ambiguous_mailbox_identity;
     app.live_confirmation_plan = Some(plan_fingerprint_digest(&app.form.plan_fingerprint()));
     app.start();
     wait_for_headless_controller(&mut app)?;
@@ -876,6 +892,7 @@ pub(crate) fn headless_batch_execute_selected(
     live: bool,
     requested_ids: Option<&HashSet<String>>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
     diagnostic_log: Option<&std::path::Path>,
 ) -> Result<String, String> {
     headless_batch_execute_selected_inner(
@@ -883,6 +900,7 @@ pub(crate) fn headless_batch_execute_selected(
         live,
         requested_ids,
         acknowledge_destination_loss,
+        acknowledge_ambiguous_mailbox_identity,
         diagnostic_log,
         None,
         None,
@@ -907,6 +925,7 @@ pub(crate) fn headless_worker_execute(
         true,
         Some(&requested),
         acknowledge_destination_loss,
+        false,
         None,
         Some(project_id),
         None,
@@ -926,6 +945,7 @@ fn headless_batch_execute_project(
         true,
         None,
         acknowledge_destination_loss,
+        false,
         None,
         Some(project_id),
         None,
@@ -969,6 +989,7 @@ pub(crate) fn headless_cutover_batch_execute(
         true,
         None,
         acknowledge_destination_loss,
+        false,
         None,
         None,
         Some((project_id, expected_stage)),
@@ -1028,6 +1049,7 @@ fn headless_batch_execute_selected_inner(
     live: bool,
     requested_ids: Option<&HashSet<String>>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
     diagnostic_log: Option<&std::path::Path>,
     queue_project_override: Option<&str>,
     cutover_guard: Option<(&str, core::CutoverStage)>,
@@ -1036,6 +1058,7 @@ fn headless_batch_execute_selected_inner(
 ) -> Result<String, String> {
     let mut app = App::try_from_state_path_for_project(Some(state_path), queue_project_override)
         .map_err(|failure| failure.to_string())?;
+    app.bulk_destination_case_acknowledged = acknowledge_ambiguous_mailbox_identity;
     if app.instance_lock_busy {
         if let Some(instance_owned) = instance_owned {
             *instance_owned = true;

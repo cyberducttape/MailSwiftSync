@@ -329,6 +329,37 @@ pub(crate) enum MailboxIdentity {
     Unknown,
 }
 
+/// Live migration needs an explicit operator acknowledgement whenever the
+/// available evidence leaves a plausible same-mailbox interpretation.
+/// Shared server addresses and matching counters are signals for review, not
+/// proof that the mailboxes are identical.
+pub(crate) fn mailbox_identity_acknowledgement_required(
+    source_host: &str,
+    source_user: &str,
+    destination_host: &str,
+    destination_user: &str,
+    observed: Option<(&core::ServerCapabilities, &core::ServerCapabilities)>,
+) -> bool {
+    let source_user = source_user.trim();
+    let destination_user = destination_user.trim();
+    if !source_user.is_empty() && source_user.eq_ignore_ascii_case(destination_user) {
+        return true;
+    }
+    let same_host = crate::endpoint::parts(source_host, 993)
+        .ok()
+        .zip(crate::endpoint::parts(destination_host, 993).ok())
+        .is_some_and(|((source, _), (destination, _))| source.eq_ignore_ascii_case(&destination));
+    if same_host {
+        return true;
+    }
+    observed.is_some_and(|(source, destination)| {
+        !matches!(
+            compare_mailbox_identity(source, destination),
+            MailboxIdentity::Unknown
+        )
+    })
+}
+
 pub(crate) fn compare_mailbox_identity(
     source: &core::ServerCapabilities,
     destination: &core::ServerCapabilities,
