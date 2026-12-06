@@ -329,7 +329,10 @@ install_binary() {
 # Set url and archive_name to a published build for $1.
 find_published() {
   release_lookup_failure=""
-  url="$(find_asset_url "mailswiftsync-$1")" || return 1
+  if ! find_asset_url "mailswiftsync-$1"; then
+    return 1
+  fi
+  url="$asset_url"
   archive_name="${url##*/}"
 }
 

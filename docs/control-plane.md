@@ -348,7 +348,8 @@ batch must already be imported and validated there, the same as for
    file.
 4. **Run.** `mailswiftsync control worker run <state.db> --server <url>
    --credential-file <file> [--ca-cert <pem>] [--lease-seconds 300]
-   [--poll-seconds 30] [--once] [--acknowledge-destination-loss]` leases one
+   [--poll-seconds 30] [--once] [--acknowledge-destination-loss]
+   [--acknowledge-ambiguous-mailbox-identity]` leases one
    assignment at a time. Run one agent per ledger: the run takes the
    ledger's exclusive controller lock, so while another agent, the desktop
    app, or a headless batch holds it, the agent leases nothing and waits a

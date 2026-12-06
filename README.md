@@ -10,18 +10,18 @@
 
 ## Quick start
 
-**1. Install** the desktop app from the [latest GitHub release](https://github.com/cyberducttape/MailSwiftSync/releases/latest): choose a Windows setup executable, macOS DMG, or Debian package. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them. Linux package installation may ask for administrator authorization.
+**1. Install** the current technical preview from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases): choose the newest published preview asset for your platform. There is not yet a published stable release, so the `/releases/latest` link is not suitable here. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them. Linux package installation may ask for administrator authorization.
 
 Administrators and headless users can use the command-line installers below; they verify the release download's SHA-256 checksum:
 
 ```bash
 # Linux and macOS
-curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh -s -- --prerelease
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1))) -Prerelease
 ```
 
 The command installer puts `mailswiftsync` on your PATH, adds it to your applications
@@ -66,7 +66,7 @@ temporary state and configuration; it requires `xwininfo`, `xprop`, and
 ImageMagick's `import` command.
 
 > [!IMPORTANT]
-> **Your source mailbox is never deleted from or modified.** MailSwiftSync only ever writes to the destination; there is no option anywhere in the interface, CLI, or Extra imapsync options field to delete or alter source messages, and destructive-deletion flags are explicitly rejected from that field. Two plan choices can remove state that exists only on the **destination**: imapsync's `--delete2` (off by default), which removes destination messages missing from the source, and the Dovecot **Initial mirror** and **Incremental mirror** strategies, which run `doveadm backup` and force the destination to match the source, removing or replacing destination-only messages and mailboxes. MailSwiftSync derives one destination mutation policy from the whole plan (additive, merge preserving destination, destination mirror, or delete destination-only messages) and uses it everywhere: the Plan page, preflight review, single and batch live confirmations, the Mailboxes review drawer, run records, operator reports, and the CLI. Any plan that can remove destination state is shown in red and requires an explicit acknowledgement before a live run: a checkbox in the GUI, or `--acknowledge-destination-loss` for `headless live`, `headless batch-live`, and `supervise`. MailSwiftSync cannot prove the destination is empty beforehand, because Dovecot warns against opening the target mailbox store before the first sync. Any future source-deletion capability would be off by default and called out in red the same way.
+> **Your source mailbox is never deleted from or modified.** MailSwiftSync only ever writes to the destination; there is no option anywhere in the interface, CLI, or Extra imapsync options field to delete or alter source messages, and destructive-deletion flags are explicitly rejected from that field. Two plan choices can remove state that exists only on the **destination**: imapsync's `--delete2` (off by default), which removes destination messages missing from the source, and the Dovecot **Initial mirror** and **Incremental mirror** strategies, which run `doveadm backup` and force the destination to match the source, removing or replacing destination-only messages and mailboxes. MailSwiftSync derives one destination mutation policy from the whole plan (additive, merge preserving destination, destination mirror, or delete destination-only messages) and uses it everywhere: the Plan page, preflight review, single and batch live confirmations, the Mailboxes review drawer, run records, operator reports, and the CLI. Any plan that can remove destination state is shown in red and requires an explicit acknowledgement before a live run: a checkbox in the GUI, or `--acknowledge-destination-loss` for headless and automation runs. Separately, when account identity evidence is ambiguous, review both mailboxes and explicitly pass `--acknowledge-ambiguous-mailbox-identity` to the headless, batch, supervisor, worker, or cutover command. Identical mailbox addresses are common in hosting migrations; this confirms that the source and destination endpoints represent different stores. MailSwiftSync cannot prove the destination is empty beforehand, because Dovecot warns against opening the target mailbox store before the first sync. Any future source-deletion capability would be off by default and called out in red the same way.
 
 MailSwiftSync is for hosting administrators, consultants, and MSPs moving multiple mailboxes between IMAP systems who need more than a command wrapper: a preflightable plan, controlled execution, restart-aware state, and evidence they can hand to a customer.
 
@@ -245,7 +245,7 @@ MailSwiftSync itself uses Rustls with bundled WebPKI certificate roots for its a
 
 ### 2. Download or build MailSwiftSync
 
-For released binaries, see [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases). The release workflow produces portable Linux x86_64/aarch64, Windows x86_64, and macOS arm64/x86_64 archives, Linux Debian and RPM packages, a Rust CycloneDX SBOM, a final-image SPDX SBOM, and GitHub build-provenance attestations. Signatures and notarization are published when the release signing environment is configured; check each release's artifacts before relying on them. Every release tag must exactly equal `v` plus Cargo's package version (currently `v0.1.0-alpha.5`), so prerelease identifiers remain part of the binary and report provenance.
+For the currently published technical preview binaries, use the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases), not `/releases/latest` (which excludes prereleases). The release workflow produces portable Linux x86_64/aarch64, Windows x86_64, and macOS arm64/x86_64 archives, Linux Debian and RPM packages, a Rust CycloneDX SBOM, a final-image SPDX SBOM, and GitHub build-provenance attestations. Signatures and notarization are published when the release signing environment is configured; check each release's artifacts before relying on them. Every release tag must exactly equal `v` plus Cargo's package version (currently `v0.1.0-alpha.5`), so prerelease identifiers remain part of the binary and report provenance.
 
 For contributors or users building from source:
 

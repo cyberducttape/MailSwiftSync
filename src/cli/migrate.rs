@@ -37,7 +37,7 @@ pub(super) fn parse_cutover_text_arguments(arguments: &[OsString]) -> Result<Vec
 
 pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()> {
     let values = arguments.collect::<Vec<_>>();
-    let usage = "Usage: mailswiftsync cutover <state.db> <create|approve|attest-source-quiescence|advance|status> <project-id> [...]";
+    let usage = "Usage: mailswiftsync cutover <state.db> <create|approve|attest-source-quiescence|advance|status|run> <project-id> [...] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity]";
     if values.len() < 3 {
         eprintln!("{usage}");
         std::process::exit(2);
@@ -103,15 +103,23 @@ pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()>
             .advance_cutover(project_id, text_arguments.get(2).map(String::as_str))
             .map(|stage| format!("Cutover advanced to {}.", stage.as_str()))
             .map_err(|error| error.to_string()),
-        "run" if (3..=4).contains(&values.len()) => {
-            let acknowledge_destination_loss = values
-                .get(3)
-                .is_some_and(|value| value == std::ffi::OsStr::new(ACKNOWLEDGE_DESTINATION_LOSS));
-            if values.len() == 4 && !acknowledge_destination_loss {
-                eprintln!(
-                    "{usage} run accepts only {ACKNOWLEDGE_DESTINATION_LOSS} as its optional fourth argument"
-                );
-                std::process::exit(2);
+        "run" if (3..=5).contains(&values.len()) => {
+            let mut acknowledge_destination_loss = false;
+            let mut acknowledge_ambiguous_mailbox_identity = false;
+            for option in &values[3..] {
+                if option == std::ffi::OsStr::new(ACKNOWLEDGE_DESTINATION_LOSS)
+                    && !acknowledge_destination_loss
+                {
+                    acknowledge_destination_loss = true;
+                } else if option
+                    == std::ffi::OsStr::new("--acknowledge-ambiguous-mailbox-identity")
+                    && !acknowledge_ambiguous_mailbox_identity
+                {
+                    acknowledge_ambiguous_mailbox_identity = true;
+                } else {
+                    eprintln!("{usage}");
+                    std::process::exit(2);
+                }
             }
             let workflow = match store.cutover_workflow(project_id) {
                 Ok(Some(workflow)) => workflow,
@@ -134,6 +142,7 @@ pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()>
             crate::headless::headless_cutover_batch_execute(
                 std::path::Path::new(state),
                 acknowledge_destination_loss,
+                acknowledge_ambiguous_mailbox_identity,
                 project_id,
                 workflow.stage,
             )

@@ -921,6 +921,7 @@ pub(crate) fn headless_worker_execute(
     expected_plan_sha256: &str,
     safe_deadline: std::time::Instant,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
     stop: &AtomicBool,
 ) -> Result<String, String> {
     let requested = HashSet::from([job_id.to_owned()]);
@@ -929,7 +930,7 @@ pub(crate) fn headless_worker_execute(
         true,
         Some(&requested),
         acknowledge_destination_loss,
-        false,
+        acknowledge_ambiguous_mailbox_identity,
         None,
         Some(project_id),
         None,
@@ -944,6 +945,7 @@ fn headless_batch_execute_project(
     state_path: &std::path::Path,
     project_id: &str,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
 ) -> Result<String, HeadlessBatchError> {
     let mut instance_owned = false;
     match headless_batch_execute_selected_inner(
@@ -951,7 +953,7 @@ fn headless_batch_execute_project(
         true,
         None,
         acknowledge_destination_loss,
-        false,
+        acknowledge_ambiguous_mailbox_identity,
         None,
         Some(project_id),
         None,
@@ -989,6 +991,7 @@ impl std::fmt::Display for HeadlessBatchError {
 pub(crate) fn headless_cutover_batch_execute(
     state_path: &std::path::Path,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
     project_id: &str,
     expected_stage: core::CutoverStage,
 ) -> Result<String, String> {
@@ -997,7 +1000,7 @@ pub(crate) fn headless_cutover_batch_execute(
         true,
         None,
         acknowledge_destination_loss,
-        false,
+        acknowledge_ambiguous_mailbox_identity,
         None,
         None,
         Some((project_id, expected_stage)),
@@ -1425,6 +1428,7 @@ pub(crate) fn headless_supervise(
     max_idle_polls: usize,
     maintenance_window: Option<MaintenanceWindow>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
 ) -> Result<String, String> {
     let mut idle_polls = 0_usize;
     let mut completed_passes = 0_usize;
@@ -1543,8 +1547,12 @@ pub(crate) fn headless_supervise(
         last_served_project = Some(project_id.clone());
         idle_polls = 0;
         drop(poll_store.take());
-        match headless_batch_execute_project(state_path, &project_id, acknowledge_destination_loss)
-        {
+        match headless_batch_execute_project(
+            state_path,
+            &project_id,
+            acknowledge_destination_loss,
+            acknowledge_ambiguous_mailbox_identity,
+        ) {
             Ok(message) => {
                 completed_passes = completed_passes.saturating_add(1);
                 backoff.remove(&project_id);

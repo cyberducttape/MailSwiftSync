@@ -142,6 +142,12 @@ for failure in network rate_limit authentication release_not_found invalid_metad
     *) fail "$failure did not produce actionable no-build guidance: $message" ;;
   esac
 done
+(
+  load
+  find_asset_url() { release_lookup_failure=network; return 1; }
+  find_published x86_64-test-target && exit 1
+  [ "$release_lookup_failure" = network ]
+) || fail "find_published lost the release lookup failure reason in a command-substitution subshell"
 message="$( load; release_lookup_failure=asset_missing; release_lookup_message )"
 case "$message" in *"--from-source"*) ;; *) fail "missing asset did not explain explicit source opt-in" ;; esac
 (

@@ -35,7 +35,7 @@ const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 pub(super) const USAGE: &str = "Usage:
   mailswiftsync control worker plan <state.db> [--project <ledger-project-id>]
   mailswiftsync control worker enroll --server <url> --enrollment-token-file <file> --credential-out <file> [--capability <name>]... [--ca-cert <pem>]
-  mailswiftsync control worker run <state.db> --server <url> --credential-file <file> [--ca-cert <pem>] [--lease-seconds 300] [--poll-seconds 30] [--once] [--acknowledge-destination-loss]";
+  mailswiftsync control worker run <state.db> --server <url> --credential-file <file> [--ca-cert <pem>] [--lease-seconds 300] [--poll-seconds 30] [--once] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -59,6 +59,7 @@ pub(super) enum Command {
         poll: Duration,
         once: bool,
         acknowledge_destination_loss: bool,
+        acknowledge_ambiguous_mailbox_identity: bool,
     },
 }
 
@@ -70,11 +71,17 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     let mut capabilities = Vec::new();
     let mut once = false;
     let mut acknowledge_destination_loss = false;
+    let mut acknowledge_ambiguous_mailbox_identity = false;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--once" if !once => once = true,
             "--acknowledge-destination-loss" if !acknowledge_destination_loss => {
                 acknowledge_destination_loss = true;
+            }
+            "--acknowledge-ambiguous-mailbox-identity"
+                if !acknowledge_ambiguous_mailbox_identity =>
+            {
+                acknowledge_ambiguous_mailbox_identity = true;
             }
             "--capability" => capabilities.push(arguments.next().ok_or(USAGE)?),
             flag @ ("--project"
@@ -99,7 +106,10 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     }
     let allowed = |names: &[&str], flags_ok: bool| {
         let options_ok = options.keys().all(|key| names.contains(&key.as_str()));
-        let flags_used = once || acknowledge_destination_loss || !capabilities.is_empty();
+        let flags_used = once
+            || acknowledge_destination_loss
+            || acknowledge_ambiguous_mailbox_identity
+            || !capabilities.is_empty();
         (options_ok && (flags_ok || !flags_used))
             .then_some(())
             .ok_or_else(|| {
@@ -115,7 +125,11 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
             })
         }
         "enroll" => {
-            if state.is_some() || once || acknowledge_destination_loss {
+            if state.is_some()
+                || once
+                || acknowledge_destination_loss
+                || acknowledge_ambiguous_mailbox_identity
+            {
                 return Err(USAGE.into());
             }
             allowed(
@@ -182,6 +196,7 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
                 poll: Duration::from_secs(poll_seconds),
                 once,
                 acknowledge_destination_loss,
+                acknowledge_ambiguous_mailbox_identity,
             })
         }
         _ => Err(USAGE.into()),
@@ -267,6 +282,7 @@ pub(super) fn run(command: Command) -> Result<(), String> {
             poll,
             once,
             acknowledge_destination_loss,
+            acknowledge_ambiguous_mailbox_identity,
         } => {
             let credential = crate::credentials::read_secret_file(&credential_file)
                 .map_err(|error| format!("worker credential file refused: {error}"))?;
@@ -278,6 +294,7 @@ pub(super) fn run(command: Command) -> Result<(), String> {
             let executor = LedgerExecutor {
                 state,
                 acknowledge_destination_loss,
+                acknowledge_ambiguous_mailbox_identity,
             };
             let config = AgentConfig::new(lease_seconds);
             run_loop(&control, &executor, &config, poll, once)
@@ -417,6 +434,7 @@ pub(super) trait Executor: Sync {
 struct LedgerExecutor {
     state: PathBuf,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
 }
 
 impl Executor for LedgerExecutor {
@@ -447,6 +465,7 @@ impl Executor for LedgerExecutor {
             expected_plan_sha256,
             safe_deadline,
             self.acknowledge_destination_loss,
+            self.acknowledge_ambiguous_mailbox_identity,
             stop,
         )
     }
@@ -981,6 +1000,7 @@ mod tests {
             lease_seconds,
             poll,
             once,
+            acknowledge_ambiguous_mailbox_identity,
             ..
         } = parse(strings(&[
             "run",
@@ -990,6 +1010,7 @@ mod tests {
             "--credential-file",
             "c",
             "--once",
+            "--acknowledge-ambiguous-mailbox-identity",
         ]))
         .unwrap()
         else {
@@ -999,6 +1020,7 @@ mod tests {
         assert_eq!(lease_seconds, super::super::workers::DEFAULT_LEASE_SECONDS);
         assert_eq!(poll, Duration::from_secs(DEFAULT_POLL_SECONDS));
         assert!(once);
+        assert!(acknowledge_ambiguous_mailbox_identity);
         assert!(
             parse(strings(&[
                 "run",
@@ -1365,6 +1387,7 @@ mod tests {
         let executor = LedgerExecutor {
             state: directory.join("state.db"),
             acknowledge_destination_loss: false,
+            acknowledge_ambiguous_mailbox_identity: false,
         };
         assert_eq!(executor.unavailable(), None);
         let held = crate::process::acquire_instance_lock(&executor.state).unwrap();
