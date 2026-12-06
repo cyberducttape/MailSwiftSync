@@ -186,12 +186,12 @@ if command -v gpg >/dev/null 2>&1; then
   signed v1.0.0-alpha.1 "$work/sum" "$work/sum.other.asc" && fail "a foreign signature was accepted on a preview"
   signed v1.0.0 "$work/sum" "" && fail "a stable release without a signature was accepted"
   signed v1.0.0-alpha.1 "$work/sum" "" || fail "an unsigned preview was rejected"
-  # No trust anchor yet (the shipped state): nothing is enforced, and a
-  # stable release says so.
-  ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) >/dev/null 2>&1 ||
-    fail "the unconfigured installer refused a release"
-  ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) 2>&1 >/dev/null | grep -q "no release signing key" ||
-    fail "the unconfigured installer did not warn on a stable release"
+  # Empty trust anchors fail closed for stable releases.
+  if ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) >/dev/null 2>&1; then
+    fail "the unconfigured installer accepted a stable release"
+  fi
+  ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) 2>&1 >/dev/null | grep -q "no pinned release signing key" ||
+    fail "the unconfigured installer did not explain the stable-release block"
 else
   echo "skipping publisher signature tests: gpg is not installed" >&2
 fi

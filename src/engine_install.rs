@@ -17,16 +17,18 @@
 //!   imapsync package is never installed, so its version cannot drift.
 //! - Windows: the verified portable zip is unpacked into a private per-user
 //!   engines directory; no elevation is needed.
-//! - macOS: Homebrew's `imapsync` formula, which builds from the same
-//!   official tarball; the version check below still decides.
+//! - macOS: Homebrew supplies the Perl dependencies, while the engine script
+//!   comes from the verified 2.314 tarball in the private engines directory.
 //! - Elsewhere the installer explains the supported manual route instead of
 //!   guessing at a Perl module installation.
 
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(crate) const QUALIFIED_IMAPSYNC_VERSION: &str = "2.314";
@@ -187,7 +189,7 @@ impl InstallMethod {
                 "install its Perl modules with pacman (sudo will ask for your password) and place the verified script in MailSwiftSync's private engines directory"
             }
             Self::Homebrew => {
-                "install Homebrew's imapsync formula, which is built from that same release (no password needed)"
+                "install Homebrew's Perl dependencies and place the verified 2.314 engine in MailSwiftSync's private engines directory (no password needed)"
             }
         }
     }
@@ -197,8 +199,7 @@ impl InstallMethod {
         match self {
             Self::DebianPackage => Some(&DEBIAN_PACKAGE),
             Self::WindowsPortable => Some(&WINDOWS_PORTABLE),
-            Self::DnfPerlScript | Self::PacmanPerlScript => Some(&SOURCE_TARBALL),
-            Self::Homebrew => None,
+            Self::DnfPerlScript | Self::PacmanPerlScript | Self::Homebrew => Some(&SOURCE_TARBALL),
         }
     }
 }
@@ -225,6 +226,7 @@ pub(crate) enum InstallProgress {
     Downloading { received: u64, total: Option<u64> },
     Verified,
     Installing,
+    PackageManager(String),
     Checking,
 }
 
@@ -244,9 +246,10 @@ const PACMAN: &str = "/usr/bin/pacman";
 const BREW_CANDIDATES: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 
 /// What the installer can see about the host's package managers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct HostFacts {
-    debian_release_file: bool,
+    distribution: String,
+    version_id: String,
     apt: bool,
     dnf: bool,
     pacman: bool,
@@ -254,10 +257,19 @@ struct HostFacts {
 }
 
 pub(crate) fn plan_for_host() -> InstallPlan {
+    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let read_os_release = |key: &str| {
+        os_release
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}=")))
+            .map(|value| value.trim_matches('"').to_ascii_lowercase())
+            .unwrap_or_default()
+    };
     plan_for(
         std::env::consts::OS,
         HostFacts {
-            debian_release_file: Path::new("/etc/debian_version").exists(),
+            distribution: read_os_release("ID"),
+            version_id: read_os_release("VERSION_ID"),
             apt: Path::new(APT_GET).exists(),
             dnf: Path::new(DNF).exists(),
             pacman: Path::new(PACMAN).exists(),
@@ -273,25 +285,56 @@ fn homebrew() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn homebrew_version_mismatch_guidance(error: &str) -> String {
-    format!(
-        "{error}. Homebrew may have installed a different imapsync release. MailSwiftSync requires version {QUALIFIED_IMAPSYNC_VERSION}; install that exact release from https://imapsync.lamiral.info/dist2/imapsync-{QUALIFIED_IMAPSYNC_VERSION}.tgz using INSTALL.d/INSTALL.Darwin.txt, then select its executable. `brew upgrade` installs the current formula and may not select the required version."
-    )
-}
-
 /// Whether the desktop can request elevation for the package manager.
 pub(crate) fn desktop_elevation_available() -> bool {
-    Path::new("/usr/bin/pkexec").exists()
+    if !Path::new("/usr/bin/pkexec").is_file()
+        || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+        || (std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none())
+    {
+        return false;
+    }
+    Command::new("sh")
+        .args([
+            "-c",
+            "ps -eo comm= | grep -Eq '^(polkit-gnome-authentication-agent-1|polkit-kde-authentication-agent-1|polkit-mate-authentication-agent-1|lxqt-policykit-agent|mate-polkit|xfce-polkit)$'",
+        ])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn at_least_version(version: &str, required: (u32, u32)) -> bool {
+    let mut parts = version
+        .split('.')
+        .filter_map(|part| part.parse::<u32>().ok());
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let minor = parts.next().unwrap_or(0);
+    (major, minor) >= required
 }
 
 fn plan_for(os: &str, host: HostFacts) -> InstallPlan {
+    let distro = host.distribution.as_str();
+    let apt_supported = match distro {
+        "ubuntu" => at_least_version(&host.version_id, (22, 4)),
+        "debian" => at_least_version(&host.version_id, (12, 0)),
+        "linuxmint" => at_least_version(&host.version_id, (21, 0)),
+        _ => false,
+    };
+    let dnf_supported = matches!(distro, "fedora" | "rhel" | "centos" | "almalinux" | "rocky")
+        && at_least_version(&host.version_id, (8, 0));
+    let arch_supported = distro == "arch";
     match os {
         "windows" => InstallPlan::Automatic(InstallMethod::WindowsPortable),
-        "linux" if host.debian_release_file && host.apt => {
+        "linux" if apt_supported && host.apt => {
             InstallPlan::Automatic(InstallMethod::DebianPackage)
         }
-        "linux" if host.dnf => InstallPlan::Automatic(InstallMethod::DnfPerlScript),
-        "linux" if host.pacman => InstallPlan::Automatic(InstallMethod::PacmanPerlScript),
+        "linux" if dnf_supported && host.dnf => {
+            InstallPlan::Automatic(InstallMethod::DnfPerlScript)
+        }
+        "linux" if arch_supported && host.pacman => {
+            InstallPlan::Automatic(InstallMethod::PacmanPerlScript)
+        }
         "macos" if host.brew => InstallPlan::Automatic(InstallMethod::Homebrew),
         "macos" => InstallPlan::Manual(MACOS_GUIDANCE),
         _ => InstallPlan::Manual(OTHER_GUIDANCE),
@@ -674,19 +717,195 @@ pub(crate) fn manual_package_command(package: &Path) -> String {
     manual_command(&package_manager_argv(InstallMethod::DebianPackage, package))
 }
 
+const PACKAGE_MANAGER_DEADLINE: Duration = Duration::from_secs(60 * 60);
+const PACKAGE_MANAGER_CANCEL_GRACE: Duration = Duration::from_secs(90);
+
+fn package_manager_progress(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let stage = if lower.contains("password")
+        || lower.contains("authorization")
+        || lower.contains("authenticate")
+    {
+        "Waiting for administrator authorization"
+    } else if lower.contains("lock") {
+        "Waiting for the package manager lock"
+    } else if lower.contains("download") || lower.contains("fetch") || lower.contains("retrieve") {
+        "Downloading package dependencies"
+    } else {
+        "Installing dependencies"
+    };
+    let detail = line.trim().chars().take(220).collect::<String>();
+    if detail.is_empty() {
+        stage.to_owned()
+    } else {
+        format!("{stage}: {detail}")
+    }
+}
+
+#[cfg(unix)]
+fn interrupt_package_process_group(child: &std::process::Child) -> std::io::Result<()> {
+    let process_group = -(child.id() as i32);
+    // Package managers handle SIGINT as a graceful cancellation request and
+    // recover their transaction state before exiting. Never force-kill them.
+    let result = unsafe { libc::kill(process_group, libc::SIGINT) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn interrupt_package_process_group(_child: &std::process::Child) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "safe package-manager interruption is unavailable on this platform",
+    ))
+}
+
+fn run_supervised_package_command(
+    mut command: Command,
+    label: &str,
+    progress: &mut impl FnMut(InstallProgress),
+    cancellation: Option<&AtomicBool>,
+) -> Result<ExitStatus, String> {
+    if cancellation.is_some_and(|token| token.load(Ordering::Acquire)) {
+        return Err(format!("{label} was cancelled before it started"));
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start {label}: {error}"))?;
+    let (output_tx, output_rx) = mpsc::channel();
+    let streams: Vec<Box<dyn Read + Send>> = [
+        child
+            .stdout
+            .take()
+            .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|stream| Box::new(stream) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for stream in streams {
+        let sender = output_tx.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stream)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(output_tx);
+    let started = Instant::now();
+    let mut last_output = Instant::now();
+    let mut last_detail = String::new();
+    let mut interrupt_requested = None;
+    let mut deadline_reported = false;
+    let mut grace_reported = false;
+    loop {
+        while let Ok(line) = output_rx.try_recv() {
+            let detail = package_manager_progress(&line);
+            last_detail = line.chars().take(500).collect();
+            last_output = Instant::now();
+            progress(InstallProgress::PackageManager(detail));
+        }
+        if interrupt_requested.is_none()
+            && (cancellation.is_some_and(|token| token.load(Ordering::Acquire))
+                || started.elapsed() >= PACKAGE_MANAGER_DEADLINE)
+        {
+            let timed_out = started.elapsed() >= PACKAGE_MANAGER_DEADLINE;
+            interrupt_requested = Some(Instant::now());
+            deadline_reported = timed_out;
+            let message = match interrupt_package_process_group(&child) {
+                Ok(()) if timed_out => {
+                    "The one-hour installation limit was reached. Asking the package manager to stop safely…".to_owned()
+                }
+                Ok(()) => {
+                    "Cancellation requested. Waiting for the package manager to finish its transaction safely…".to_owned()
+                }
+                Err(error) => format!(
+                    "Could not request a safe stop ({error}); waiting for the package manager to finish."
+                ),
+            };
+            progress(InstallProgress::PackageManager(message));
+        }
+        if !grace_reported
+            && interrupt_requested.is_some_and(|at| at.elapsed() >= PACKAGE_MANAGER_CANCEL_GRACE)
+        {
+            progress(InstallProgress::PackageManager(
+                "The package manager is still active; it will not be force-killed during a system transaction.".into(),
+            ));
+            grace_reported = true;
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("could not monitor {label}: {error}"))?
+        {
+            while let Ok(line) = output_rx.try_recv() {
+                last_detail = line.chars().take(500).collect();
+                progress(InstallProgress::PackageManager(package_manager_progress(
+                    &line,
+                )));
+            }
+            if deadline_reported {
+                return Err(format!(
+                    "{label} exceeded the one-hour installation limit; the package manager was asked to stop safely ({status}). {last_detail}"
+                ));
+            }
+            if cancellation.is_some_and(|token| token.load(Ordering::Acquire)) {
+                return Err(format!(
+                    "{label} was cancelled; the package manager has exited ({status}). {last_detail}"
+                ));
+            }
+            return Ok(status);
+        }
+        if last_output.elapsed() >= Duration::from_secs(15) {
+            progress(InstallProgress::PackageManager(format!(
+                "{}; waiting for package manager ({:02}:{:02} elapsed)",
+                if last_detail.is_empty() {
+                    "Package manager is running".to_owned()
+                } else {
+                    package_manager_progress(&last_detail)
+                },
+                started.elapsed().as_secs() / 60,
+                started.elapsed().as_secs() % 60,
+            )));
+            last_output = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 /// Run the elevated package manager, explaining how to retry by hand.
 fn run_package_manager(
     method: InstallMethod,
     elevation: Elevation,
     package: &Path,
+    progress: &mut impl FnMut(InstallProgress),
+    cancellation: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let argv = package_manager_argv(method, package);
     let manual = manual_command(&argv);
-    let status = package_install_command(elevation, &argv)
-        .status()
-        .map_err(|error| {
-            format!("could not start the package manager ({error}); run it yourself: {manual}")
-        })?;
+    let status = run_supervised_package_command(
+        package_install_command(elevation, &argv),
+        "package manager",
+        progress,
+        cancellation,
+    )
+    .map_err(|error| format!("{error}; run it yourself: {manual}"))?;
     if status.success() {
         return Ok(());
     }
@@ -735,6 +954,36 @@ pub(crate) fn extract_tarball_script(
         return Err(format!("could not write {}: {error}", executable.display()));
     }
     Ok(executable)
+}
+
+/// Point a small private launcher at the verified 2.314 script and the
+/// Homebrew formula's Perl modules. The formula's own `imapsync` executable
+/// is never selected, so formula version changes cannot change the engine.
+fn install_macos_engine_wrapper(
+    engine_directory: &Path,
+    formula_prefix: &Path,
+) -> Result<PathBuf, String> {
+    let script = engine_directory
+        .join(format!("imapsync-{QUALIFIED_IMAPSYNC_VERSION}"))
+        .join("imapsync");
+    let wrapper = engine_directory.join("imapsync-macos");
+    let perl_modules = formula_prefix.join("libexec/lib/perl5");
+    let contents = format!(
+        "#!/bin/sh\nexport PERL5LIB={}\u{24}{{PERL5LIB:+:\"\u{24}PERL5LIB\"}}\nexec /usr/bin/perl {} \"\u{24}@\"\n",
+        shell_quote(&perl_modules.to_string_lossy()),
+        shell_quote(&script.to_string_lossy()),
+    );
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o700);
+    let mut file = options
+        .open(&wrapper)
+        .map_err(|error| format!("could not write {}: {error}", wrapper.display()))?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("could not write {}: {error}", wrapper.display()))?;
+    Ok(wrapper)
 }
 
 /// Read one regular file from a ustar/GNU tar stream by exact name.
@@ -829,19 +1078,37 @@ pub(crate) fn install(
     elevation: Elevation,
     mut progress: impl FnMut(InstallProgress),
 ) -> Result<InstalledEngine, String> {
+    install_inner(method, elevation, None, &mut progress)
+}
+
+pub(crate) fn install_with_cancellation(
+    method: InstallMethod,
+    elevation: Elevation,
+    cancellation: &AtomicBool,
+    mut progress: impl FnMut(InstallProgress),
+) -> Result<InstalledEngine, String> {
+    install_inner(method, elevation, Some(cancellation), &mut progress)
+}
+
+fn install_inner(
+    method: InstallMethod,
+    elevation: Elevation,
+    cancellation: Option<&AtomicBool>,
+    progress: &mut impl FnMut(InstallProgress),
+) -> Result<InstalledEngine, String> {
     let directory = engines_directory()?;
     match method {
         InstallMethod::DebianPackage => {
-            let package = fetch_verified(&DEBIAN_PACKAGE, &directory, &mut progress)?;
+            let package = fetch_verified(&DEBIAN_PACKAGE, &directory, &mut *progress)?;
             progress(InstallProgress::Installing);
-            run_package_manager(method, elevation, &package)?;
+            run_package_manager(method, elevation, &package, progress, cancellation)?;
             progress(InstallProgress::Checking);
             confirm_qualified(Path::new(DEBIAN_EXECUTABLE))
         }
         InstallMethod::DnfPerlScript | InstallMethod::PacmanPerlScript => {
-            let archive = fetch_verified(&SOURCE_TARBALL, &directory, &mut progress)?;
+            let archive = fetch_verified(&SOURCE_TARBALL, &directory, &mut *progress)?;
             progress(InstallProgress::Installing);
-            run_package_manager(method, elevation, &archive)?;
+            run_package_manager(method, elevation, &archive, progress, cancellation)?;
             let destination = directory.join(format!("imapsync-{QUALIFIED_IMAPSYNC_VERSION}"));
             let executable = extract_tarball_script(&archive, &destination)?;
             progress(InstallProgress::Checking);
@@ -849,27 +1116,51 @@ pub(crate) fn install(
         }
         InstallMethod::Homebrew => {
             let brew = homebrew().ok_or("Homebrew is no longer installed")?;
+            let archive = fetch_verified(&SOURCE_TARBALL, &directory, &mut *progress)?;
             progress(InstallProgress::Installing);
-            let status = Command::new(&brew)
-                .args(["install", "imapsync"])
-                .status()
-                .map_err(|error| {
-                    format!(
-                        "could not start Homebrew ({error}); run it yourself: brew install imapsync"
-                    )
-                })?;
+            let status = run_supervised_package_command(
+                {
+                    let mut command = Command::new(&brew);
+                    command.args(["install", "imapsync"]);
+                    command
+                },
+                "Homebrew",
+                progress,
+                cancellation,
+            )
+            .map_err(|error| format!("{error}; run it yourself: brew install imapsync"))?;
             if !status.success() {
                 return Err(format!(
-                    "`brew install imapsync` did not complete successfully ({status}); review Homebrew's output and retry"
+                    "Homebrew could not install imapsync's Perl dependencies ({status}); review Homebrew's output and retry"
                 ));
             }
+            let prefix = Command::new(&brew)
+                .args(["--prefix", "imapsync"])
+                .output()
+                .map_err(|error| {
+                    format!("could not locate Homebrew's imapsync dependencies: {error}")
+                })?;
+            if !prefix.status.success() {
+                return Err(format!(
+                    "Homebrew installed imapsync but could not report its dependency prefix ({})",
+                    prefix.status
+                ));
+            }
+            let prefix = String::from_utf8_lossy(&prefix.stdout).trim().to_owned();
+            if prefix.is_empty() {
+                return Err("Homebrew returned an empty imapsync dependency prefix".into());
+            }
+            let engine_directory = directory.join(format!("imapsync-{QUALIFIED_IMAPSYNC_VERSION}"));
+            let script = extract_tarball_script(&archive, &engine_directory)?;
+            let wrapper = install_macos_engine_wrapper(&directory, Path::new(&prefix))?;
+            if !script.is_file() {
+                return Err("the verified macOS engine script was not installed".into());
+            }
             progress(InstallProgress::Checking);
-            let executable = brew.with_file_name("imapsync");
-            confirm_qualified(&executable)
-                .map_err(|error| homebrew_version_mismatch_guidance(&error))
+            confirm_qualified(&wrapper)
         }
         InstallMethod::WindowsPortable => {
-            let archive = fetch_verified(&WINDOWS_PORTABLE, &directory, &mut progress)?;
+            let archive = fetch_verified(&WINDOWS_PORTABLE, &directory, &mut *progress)?;
             progress(InstallProgress::Installing);
             let destination = directory.join(format!("imapsync-{QUALIFIED_IMAPSYNC_VERSION}"));
             let executable = unpack_windows_engine(&archive, &destination)?;
@@ -916,33 +1207,46 @@ mod tests {
     fn each_supported_package_manager_gets_an_automatic_route() {
         let host = |configure: fn(&mut HostFacts)| {
             let mut facts = HostFacts::default();
+            facts.distribution = "ubuntu".into();
+            facts.version_id = "24.04".into();
             configure(&mut facts);
             facts
         };
         let debian = host(|facts| {
-            facts.debian_release_file = true;
+            facts.distribution = "debian".into();
+            facts.version_id = "12".into();
             facts.apt = true;
         });
         assert_eq!(
             plan_for("linux", debian),
             InstallPlan::Automatic(InstallMethod::DebianPackage)
         );
-        // apt without Debian's release file, or the file without apt, is not
-        // Debian; with nothing else available the route is manual.
+        // Package manager presence cannot qualify an unknown distribution.
         assert!(matches!(
-            plan_for("linux", host(|facts| facts.apt = true)),
+            plan_for(
+                "linux",
+                HostFacts {
+                    apt: true,
+                    ..HostFacts::default()
+                }
+            ),
             InstallPlan::Manual(_)
         ));
-        assert!(matches!(
-            plan_for("linux", host(|facts| facts.debian_release_file = true)),
-            InstallPlan::Manual(_)
-        ));
+        let dnf = host(|facts| {
+            facts.distribution = "almalinux".into();
+            facts.version_id = "8.10".into();
+            facts.dnf = true;
+        });
         assert_eq!(
-            plan_for("linux", host(|facts| facts.dnf = true)),
+            plan_for("linux", dnf),
             InstallPlan::Automatic(InstallMethod::DnfPerlScript)
         );
+        let arch = host(|facts| {
+            facts.distribution = "arch".into();
+            facts.pacman = true;
+        });
         assert_eq!(
-            plan_for("linux", host(|facts| facts.pacman = true)),
+            plan_for("linux", arch),
             InstallPlan::Automatic(InstallMethod::PacmanPerlScript)
         );
         assert_eq!(
@@ -971,11 +1275,10 @@ mod tests {
         assert!(!InstallMethod::WindowsPortable.needs_elevation());
         assert!(!InstallMethod::DebianPackage.saves_engine_path());
         assert!(InstallMethod::DnfPerlScript.saves_engine_path());
-        assert!(InstallMethod::Homebrew.artifact().is_none());
-        let guidance = super::homebrew_version_mismatch_guidance("found imapsync 2.315");
-        assert!(guidance.contains("requires version 2.314"));
-        assert!(guidance.contains("imapsync-2.314.tgz"));
-        assert!(guidance.contains("may not select the required version"));
+        assert_eq!(
+            InstallMethod::Homebrew.artifact(),
+            Some(&super::SOURCE_TARBALL)
+        );
     }
 
     #[test]

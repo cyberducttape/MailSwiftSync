@@ -18,6 +18,7 @@ use std::thread;
 pub(crate) enum KeyringOperation {
     StorePassword { source: bool },
     LoadPassword { source: bool },
+    CheckCredential { source: bool },
     Delete(CredentialDeleteTarget),
     StoreOAuthRefresh { source: bool },
 }
@@ -27,6 +28,7 @@ pub(crate) struct KeyringOperationResult {
     /// Keyring ID the worker used. A loaded secret is applied only while the
     /// profile still names the same entry.
     pub(crate) credential_id: String,
+    pub(crate) identity: Option<String>,
     pub(crate) outcome: Result<Option<SecretString>, String>,
 }
 
@@ -36,6 +38,19 @@ fn keyring_reference(form: &crate::Form, operation: KeyringOperation) -> String 
         KeyringOperation::StorePassword { source }
         | KeyringOperation::LoadPassword { source }
         | KeyringOperation::Delete(CredentialDeleteTarget::Password { source }) => (source, false),
+        KeyringOperation::CheckCredential { source } => {
+            let oauth = if source {
+                crate::auth_method_is_oauth(&profile.source_auth)
+                    && !profile.source_oauth_refresh_credential_id.trim().is_empty()
+            } else {
+                crate::auth_method_is_oauth(&profile.destination_auth)
+                    && !profile
+                        .destination_oauth_refresh_credential_id
+                        .trim()
+                        .is_empty()
+            };
+            (source, oauth)
+        }
         KeyringOperation::StoreOAuthRefresh { source }
         | KeyringOperation::Delete(CredentialDeleteTarget::OAuthRefresh { source }) => {
             (source, true)
@@ -67,6 +82,41 @@ fn run_keyring_operation(
             } else {
                 form.destination_password.clone()
             }))
+        }
+        KeyringOperation::CheckCredential { source } => {
+            let oauth = if source {
+                crate::auth_method_is_oauth(&form.profile.source_auth)
+                    && !form
+                        .profile
+                        .source_oauth_refresh_credential_id
+                        .trim()
+                        .is_empty()
+            } else {
+                crate::auth_method_is_oauth(&form.profile.destination_auth)
+                    && !form
+                        .profile
+                        .destination_oauth_refresh_credential_id
+                        .trim()
+                        .is_empty()
+            };
+            if oauth {
+                if form.load_oauth_refresh_config(source)?.is_none() {
+                    return Err("The saved OAuth credential is missing from the OS keyring.".into());
+                }
+            } else {
+                form.load_keyring_password(source)?;
+                let password = if source {
+                    form.source_password.as_str()
+                } else {
+                    form.destination_password.as_str()
+                };
+                if password.is_empty() {
+                    return Err("The saved credential in the OS keyring is empty.".into());
+                }
+            }
+            // Record presence only; never return keyring material from this
+            // operation to application state.
+            Ok(Some(SecretString::default()))
         }
         KeyringOperation::Delete(CredentialDeleteTarget::Password { source }) => {
             form.delete_keyring_password(source).map(|()| None)
@@ -109,6 +159,15 @@ impl App {
         };
         let form = self.form.clone();
         let credential_id = keyring_reference(&form, operation);
+        let identity = match operation {
+            KeyringOperation::CheckCredential { source } => {
+                let identity = self.credential_reference_identity(source);
+                self.keyring_credential_check_pending[usize::from(!source)] =
+                    Some(identity.clone());
+                Some(identity)
+            }
+            _ => None,
+        };
         let (tx, rx) = mpsc::channel();
         self.keyring_operation_receiver = Some(rx);
         self.set_status(
@@ -120,6 +179,7 @@ impl App {
             let _ = tx.send(KeyringOperationResult {
                 operation,
                 credential_id,
+                identity,
                 outcome,
             });
         });
@@ -129,8 +189,34 @@ impl App {
         let KeyringOperationResult {
             operation,
             credential_id,
+            identity,
             outcome,
         } = result;
+        if let KeyringOperation::CheckCredential { source } = operation {
+            let index = usize::from(!source);
+            let identity = identity.unwrap_or_default();
+            if self.keyring_credential_check_pending[index].as_deref() == Some(identity.as_str()) {
+                self.keyring_credential_check_pending[index] = None;
+                if self.credential_reference_identity(source) == identity {
+                    self.keyring_credential_checks[index] =
+                        Some(crate::ui::app_state::KeyringCredentialCheck {
+                            identity,
+                            exists: outcome.is_ok(),
+                        });
+                }
+            }
+            match outcome {
+                Ok(_) => self.set_status(
+                    "Credential exists in the OS keyring; test authentication to confirm this mailbox can sign in.",
+                    StatusSeverity::Info,
+                ),
+                Err(error) => self.set_status(
+                    format!("Reauthentication required: {error}"),
+                    StatusSeverity::Warning,
+                ),
+            }
+            return;
+        }
         let loaded = match outcome {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -139,6 +225,7 @@ impl App {
             }
         };
         let message = match operation {
+            KeyringOperation::CheckCredential { .. } => unreachable!("handled above"),
             KeyringOperation::StorePassword { source: true } => self
                 .language
                 .message("ui.source-credential-stored-in-os-keyring")
@@ -240,6 +327,7 @@ mod tests {
             app.complete_keyring_operation(KeyringOperationResult {
                 operation: KeyringOperation::StoreOAuthRefresh { source: true },
                 credential_id: "source-refresh".into(),
+                identity: None,
                 outcome: Err("keyring unavailable".into()),
             });
             assert_eq!(app.status.text, "keyring unavailable");
@@ -266,6 +354,7 @@ mod tests {
             app.complete_keyring_operation(KeyringOperationResult {
                 operation: KeyringOperation::StoreOAuthRefresh { source: false },
                 credential_id: "destination-refresh".into(),
+                identity: None,
                 outcome: Ok(None),
             });
             assert!(app.oauth_refresh_editor_endpoint.is_empty());
@@ -282,6 +371,7 @@ mod tests {
             app.complete_keyring_operation(KeyringOperationResult {
                 operation: KeyringOperation::LoadPassword { source: true },
                 credential_id: "source-entry".into(),
+                identity: None,
                 outcome: Ok(Some(SecretString::from("loaded-secret"))),
             });
             assert_eq!(app.form.source_password.as_str(), "loaded-secret");
@@ -290,6 +380,7 @@ mod tests {
             app.complete_keyring_operation(KeyringOperationResult {
                 operation: KeyringOperation::LoadPassword { source: false },
                 credential_id: "original-entry".into(),
+                identity: None,
                 outcome: Ok(Some(SecretString::from("stale-secret"))),
             });
             assert!(app.form.destination_password.is_empty());

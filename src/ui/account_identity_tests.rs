@@ -41,7 +41,9 @@ fn oauth_result(app: &App, source: bool, stored: bool, verified: bool) -> OAuthA
         stored,
         refresh_tested: verified,
         imap_authenticated: verified,
+        cancelled: false,
         detail: None,
+        pending_config: None,
     }
 }
 
@@ -164,7 +166,10 @@ fn current_oauth_completion_is_applied_and_judged_by_its_test() {
     app.complete_oauth_authorization(result);
     assert_eq!(app.form.profile.source_auth, "oauth2");
     assert!(app.oauth_authorization_result.is_some());
-    assert_eq!(app.account_credential_state(true), CredentialState::Failed);
+    assert_eq!(
+        app.account_credential_state(true),
+        CredentialState::ReauthenticationRequired
+    );
 }
 
 #[test]
@@ -181,7 +186,7 @@ fn a_saved_keyring_id_is_not_a_verified_account() {
     app.form.profile.destination_oauth_refresh_credential_id = "saved-refresh".into();
     assert_eq!(
         app.account_credential_state(false),
-        CredentialState::SavedUntested
+        CredentialState::CheckingKeyring
     );
 
     let tested = app.account_identity_key(false);
@@ -204,13 +209,13 @@ fn a_saved_keyring_id_is_not_a_verified_account() {
     app.form.profile.destination_user = "other@example.test".into();
     assert_eq!(
         app.account_credential_state(false),
-        CredentialState::SavedUntested
+        CredentialState::CheckingKeyring
     );
     // A test of the old identity cannot verify the new one.
     app.record_account_check(false, &tested, true);
     assert_eq!(
         app.account_credential_state(false),
-        CredentialState::SavedUntested
+        CredentialState::CheckingKeyring
     );
 
     let current = app.account_identity_key(false);
@@ -218,12 +223,15 @@ fn a_saved_keyring_id_is_not_a_verified_account() {
         identity: current,
         verified: false,
     });
-    assert_eq!(app.account_credential_state(false), CredentialState::Failed);
+    assert_eq!(
+        app.account_credential_state(false),
+        CredentialState::ReauthenticationRequired
+    );
     // A new password is untested again.
     app.form.destination_password = "typed-again".to_owned().into();
     assert_eq!(
         app.account_credential_state(false),
-        CredentialState::SavedUntested
+        CredentialState::CheckingKeyring
     );
 }
 
@@ -307,7 +315,9 @@ fn discovery_result_for_an_edited_address_is_discarded() {
         source: true,
         user: "person@first.example".into(),
         provider: app.source_provider,
-        domain: "first.example".into(),
+        email_domain: "first.example".into(),
+        lookup_domain: "first.example".into(),
+        account_generation: app.account_generations[0],
     });
     app.form.profile.source_user = "person@second.example".into();
     app.complete_autoconfig_lookup(true, "first.example", discovered());
@@ -320,7 +330,9 @@ fn discovery_result_for_an_edited_address_is_discarded() {
         source: true,
         user: "person@first.example".into(),
         provider: ProviderPreset::Fastmail,
-        domain: "first.example".into(),
+        email_domain: "first.example".into(),
+        lookup_domain: "first.example".into(),
+        account_generation: app.account_generations[0],
     });
     app.complete_autoconfig_lookup(true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
@@ -330,7 +342,9 @@ fn discovery_result_for_an_edited_address_is_discarded() {
         source: true,
         user: "person@first.example".into(),
         provider: app.source_provider,
-        domain: "first.example".into(),
+        email_domain: "first.example".into(),
+        lookup_domain: "first.example".into(),
+        account_generation: app.account_generations[0],
     });
     app.complete_autoconfig_lookup(false, "first.example", discovered());
     assert!(app.form.profile.destination_host.is_empty());
@@ -338,7 +352,9 @@ fn discovery_result_for_an_edited_address_is_discarded() {
         source: true,
         user: "person@first.example".into(),
         provider: app.source_provider,
-        domain: "first.example".into(),
+        email_domain: "first.example".into(),
+        lookup_domain: "first.example".into(),
+        account_generation: app.account_generations[0],
     });
     app.complete_autoconfig_lookup(true, "first.example", discovered());
     assert_eq!(app.form.profile.source_host, "mail.first.example");

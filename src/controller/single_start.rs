@@ -20,6 +20,7 @@ impl App {
             SingleStartDecision::ConfirmLive => {
                 self.live_confirmed = false;
                 self.live_confirmation_plan = None;
+                self.mailbox_identity_acknowledged = false;
                 self.live_confirm_open = true;
                 self.live_confirm_focus_requested = false;
                 return;
@@ -397,6 +398,7 @@ impl App {
         self.live_auth_proof = None;
         self.live_confirmed = false;
         self.live_confirmation_plan = None;
+        self.mailbox_identity_acknowledged = false;
         self.pending_checkpoint = None;
         self.run_id = Some(run_id.clone());
         self.active_run = Some(active_run);

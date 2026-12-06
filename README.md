@@ -10,7 +10,9 @@
 
 ## Quick start
 
-**1. Install** the app for your user (no admin rights needed; the installer verifies the download's SHA-256 checksum):
+**1. Install** the desktop app from the [latest GitHub release](https://github.com/cyberducttape/MailSwiftSync/releases/latest): choose a Windows setup executable, macOS DMG, or Debian package. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them. Linux package installation may ask for administrator authorization.
+
+Administrators and headless users can use the command-line installers below; they verify the release download's SHA-256 checksum:
 
 ```bash
 # Linux and macOS
@@ -22,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/in
 irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1 | iex
 ```
 
-The installer puts `mailswiftsync` on your PATH, adds it to your applications
+The command installer puts `mailswiftsync` on your PATH, adds it to your applications
 menu or Start menu, and offers to install the qualified imapsync 2.314
 engine that copies the mail. Installing the engine may ask for an administrator
 password on Linux. Run the app installer again at any time to update MailSwiftSync.
@@ -123,7 +125,7 @@ counts, exception counts, and aggregate missing/extra/modified message totals.
 
 ## Project status
 
-MailSwiftSync is an early, usable 0.1 development release aimed at technical operators. The durable project ledger, dry-run safety gate, Dovecot/imapsync engine selection, streaming execution, aggregate evidence, bounded metadata-level reconciliation, and explicitly opt-in bounded body-content proof for encrypted imapsync runs are available today. Credential delivery, provider qualification, and unattended production operation remain experimental or unqualified until the relevant release criteria are published. Portable release archives are signed/notarized when the release signing environment is configured. Linux releases include Debian and RPM packages (x86_64 and aarch64) with signed checksums, but signed APT/RPM repository metadata and a stable-release support lifecycle remain outstanding; native Windows/macOS installers are not currently shipped.
+MailSwiftSync is an early, usable 0.1 development release aimed at technical operators. The durable project ledger, dry-run safety gate, Dovecot/imapsync engine selection, streaming execution, aggregate evidence, bounded metadata-level reconciliation, and explicitly opt-in bounded body-content proof for encrypted imapsync runs are available today. Credential delivery, provider qualification, and unattended production operation remain experimental or unqualified until the relevant release criteria are published. Portable release archives are signed/notarized when the release signing environment is configured. Linux releases include Debian and RPM packages (x86_64 and aarch64) with signed checksums; tagged releases produce Windows setup executables and macOS DMGs, signed/notarized when release credentials are configured. Signed APT/RPM repository metadata and a stable-release support lifecycle remain outstanding.
 
 Stable components (implementation status; not a production-support claim):
 
@@ -161,7 +163,7 @@ Experimental or planned:
   authorization-code flow with PKCE against the operator's own registered
   application; MailSwiftSync ships no OAuth client and these flows have not yet
   been qualified against live Google or Microsoft tenants.
-- Native installers. Portable signed archives and cross-platform binary distribution are available when release signing credentials are configured.
+- Native installers are emitted by tagged releases: Windows per-user setup and macOS DMG. Stable installers remain blocked until publisher trust anchors are configured.
 - The optional `mailswiftsync control` service and leased-worker agent can coordinate approved work independently of the desktop. They remain experimental: the service is single-node, and live multi-user, identity-provider, and multi-host recovery qualification is outstanding. See the [control-plane guide](docs/control-plane.md). The local `supervise` command remains a foreground batch controller; body hashing is an explicit per-mailbox opt-in rather than a default batch mode.
 - UIDVALIDITY-aware delta checkpoint binding is implemented for native Dovecot; encrypted-imapsync verification persists bounded metadata pages, body fingerprints, and UID cursors across controller interruption, while provider qualification and large-mailbox recovery evidence remain outstanding.
 - Published large-scale migration case studies and compatibility matrix.
@@ -243,7 +245,7 @@ MailSwiftSync itself uses Rustls with bundled WebPKI certificate roots for its a
 
 ### 2. Download or build MailSwiftSync
 
-For released binaries, see [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases). The release workflow produces portable Linux x86_64/aarch64, Windows x86_64, and macOS arm64/x86_64 archives plus signed-checksum Linux Debian and RPM packages, platform signing/notarization when the release signing environment is configured, a Rust CycloneDX SBOM and final-image SPDX SBOM, and GitHub build-provenance attestations. Every release tag must exactly equal `v` plus Cargo's package version (currently `v0.1.0-alpha.5`), so prerelease identifiers remain part of the binary and report provenance.
+For released binaries, see [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases). The release workflow produces portable Linux x86_64/aarch64, Windows x86_64, and macOS arm64/x86_64 archives, Linux Debian and RPM packages, a Rust CycloneDX SBOM, a final-image SPDX SBOM, and GitHub build-provenance attestations. Signatures and notarization are published when the release signing environment is configured; check each release's artifacts before relying on them. Every release tag must exactly equal `v` plus Cargo's package version (currently `v0.1.0-alpha.5`), so prerelease identifiers remain part of the binary and report provenance.
 
 For contributors or users building from source:
 
@@ -252,11 +254,12 @@ cargo run --release
 ```
 
 Linux packaging targets for a stable release are tracked in the repository's
-release-readiness plan: signed Debian/Ubuntu and RHEL-family repositories,
+release-readiness plan: Debian/Ubuntu and RHEL-family repositories with signed metadata,
 x86_64/ARM64 builds, shell completions, and deterministic upgrade/uninstall
-behavior. The alpha release provides Debian and RPM packages with signed checksums for
-x86_64 and aarch64, portable archives, and the pinned container image; signed
-APT and RPM repository metadata remain future release work.
+behavior. Releases provide Debian and RPM packages for x86_64 and aarch64,
+portable archives, and the pinned container image. Package checksums are
+publisher-signed only when release signing is configured; signed APT and RPM
+repository metadata remain future release work.
 
 If `imapsync` is not on your PATH, enter its absolute path in **imapsync executable** in the **imapsync options** card on the **Plan** page. Begin with a test destination mailbox: a live migration is only offered after a preflight of the same plan has passed. Tagged releases build Linux, Windows, and macOS artifacts in GitHub Actions; if no release artifact is available for your platform, Rust/Cargo remains the developer installation path. Release artifacts include SHA-256 checksums.
 

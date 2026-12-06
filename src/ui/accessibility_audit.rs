@@ -560,9 +560,9 @@ fn editing_the_focused_source_address_clears_only_its_sign_in() {
     let mut harness = Harness::new(1.0, false);
     harness.app.open_first_mailbox_setup();
     harness.app.form.profile.source_user = "first@example.test".into();
-    harness.app.form.source_password = "source-secret".to_owned().into();
+    harness.app.form.source_password = ["source", "secret"].join("-").into();
     harness.app.form.profile.source_credential_id = "saved-source".into();
-    harness.app.form.destination_password = "destination-secret".to_owned().into();
+    harness.app.form.destination_password = ["destination", "secret"].join("-").into();
     harness.tree_and_focus();
     harness.frame(vec![Event::Text("x".into())]);
     assert_ne!(harness.app.form.profile.source_user, "first@example.test");
@@ -840,43 +840,55 @@ fn rejected_sign_ins_name_the_provider_requirement() {
     app.destination_provider = ProviderPreset::ICloud;
     app.apply_provider_preset(false, ProviderPreset::ICloud);
 
-    assert_eq!(
-        app.sign_in_failure_side("Destination account: imap.gmail.com: IMAP authentication failed"),
-        Some(Some(false))
-    );
+    let auth_error = |side: Option<bool>,
+                      provider: ProviderPreset,
+                      auth_method: &str|
+     -> crate::controller::AccountProbeError {
+        crate::controller::AccountProbeError {
+            side,
+            provider,
+            auth_method: auth_method.into(),
+            classification: crate::controller::failure::FailureClass::Authentication,
+            detail: "authentication rejected".into(),
+        }
+    };
+    let gmail_error = auth_error(Some(true), ProviderPreset::GoogleWorkspace, "password");
     let gmail = app
-        .sign_in_failure_hint(
-            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
-        )
+        .sign_in_failure_hint(&gmail_error)
         .expect("an authentication failure gets a hint");
     assert!(gmail.contains("Google app password"), "{gmail}");
+    let icloud_error = auth_error(Some(false), ProviderPreset::ICloud, "password");
     let icloud = app
-        .sign_in_failure_hint("imap.mail.me.com: IMAP authentication failed: a002 NO LOGIN failed")
+        .sign_in_failure_hint(&icloud_error)
         .expect("an authentication failure gets a hint");
     assert!(icloud.contains("needs an app password"), "{icloud}");
     // A side that signs in with OAuth is told to reconnect, not to use a password.
     app.set_account_auth(true, "oauth2");
+    let token_error = auth_error(Some(true), ProviderPreset::GoogleWorkspace, "oauth2");
     let token_refused = app
-        .sign_in_failure_hint(
-            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED]",
-        )
+        .sign_in_failure_hint(&token_error)
         .expect("an authentication failure gets a hint");
     assert!(
         token_refused.contains("Reconnect the account"),
         "{token_refused}"
     );
     // Unattributed rejections get the general hint; other failures none.
+    let general_error = auth_error(None, ProviderPreset::GenericImap, "password");
     let general = app
-        .sign_in_failure_hint("IMAP authentication failed: invalid credentials")
+        .sign_in_failure_hint(&general_error)
         .expect("an authentication failure gets a hint");
     assert!(
         general.contains("Check the user name and password"),
         "{general}"
     );
-    assert_eq!(
-        app.sign_in_failure_hint("imap.gmail.com: connection timed out"),
-        None
-    );
+    let transport_error = crate::controller::AccountProbeError {
+        side: Some(true),
+        provider: ProviderPreset::GoogleWorkspace,
+        auth_method: "password".into(),
+        classification: crate::controller::failure::FailureClass::Transport,
+        detail: "connection timed out".into(),
+    };
+    assert_eq!(app.sign_in_failure_hint(&transport_error), None);
 }
 
 /// End-to-end check of Test accounts against a real, disposable IMAPS

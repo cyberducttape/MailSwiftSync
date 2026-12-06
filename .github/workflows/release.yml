@@ -22,6 +22,35 @@ jobs:
       - name: Classify release channel
         id: release-channel
         run: echo "value=$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+      - name: Require embedded installer trust anchors for stable releases
+        if: steps.release-channel.outputs.value == 'stable'
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Eq '^RELEASE_GPG_FINGERPRINT="[A-Fa-f0-9]{40,64}"$' install.sh || {
+            echo 'Stable publication requires the pinned full GPG fingerprint in install.sh.' >&2; exit 1;
+          }
+          grep -Eq '^MACOS_TEAM_ID="[A-Z0-9]{10}"$' install.sh || {
+            echo 'Stable publication requires the pinned Apple team ID in install.sh.' >&2; exit 1;
+          }
+          grep -Fq '$TrustedPublisher =' install.ps1 || {
+            echo 'Stable publication requires an Authenticode publisher declaration in install.ps1.' >&2; exit 1;
+          }
+          grep -Fq "\$TrustedPublisher = ''" install.ps1 && {
+            echo 'Stable publication requires the exact Authenticode publisher subject in install.ps1.' >&2; exit 1;
+          }
+          keyring="$(mktemp -d)"
+          trap 'rm -rf "$keyring"' EXIT
+          sed -n '/^release_public_key() {$/,/^KEY$/p' install.sh | sed '1,2d;$d' > "$keyring/release.asc"
+          if ! grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$keyring/release.asc"; then
+            echo 'Stable publication requires the matching armored public key embedded in install.sh.' >&2; exit 1;
+          fi
+          gpg --homedir "$keyring" --batch --import "$keyring/release.asc" >/dev/null 2>&1
+          actual_fingerprint="$(gpg --homedir "$keyring" --batch --with-colons --list-keys --fingerprint | awk -F: '/^fpr:/ { print toupper($10); exit }')"
+          expected_fingerprint="$(sed -n 's/^RELEASE_GPG_FINGERPRINT="\([A-Fa-f0-9]*\)"$/\1/p' install.sh | tr '[:lower:]' '[:upper:]')"
+          [[ -n "$actual_fingerprint" && "$actual_fingerprint" == "$expected_fingerprint" ]] || {
+            echo 'The embedded GPG public key does not match RELEASE_GPG_FINGERPRINT.' >&2; exit 1;
+          }
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: 1.92.0
@@ -214,9 +243,18 @@ jobs:
           codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" \
             "target/${{ matrix.target }}/release/${{ matrix.binary }}"
           codesign --verify --deep --strict --verbose=2 "target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          if [[ "$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")" == stable ]]; then
+            expected_team="$(sed -n 's/^MACOS_TEAM_ID="\([A-Z0-9]*\)"$/\1/p' install.sh)"
+            actual_team="$(codesign -dv --verbose=2 "target/${{ matrix.target }}/release/${{ matrix.binary }}" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            [[ -n "$expected_team" && "$actual_team" == "$expected_team" ]] || {
+              echo 'The macOS installer team anchor does not match the signed binary.' >&2; exit 1;
+            }
+          fi
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
           mkdir -p dist
           mkdir -p bundle
@@ -229,6 +267,33 @@ jobs:
             (cd bundle && ditto -c -k . "../dist/mailswiftsync-${{ matrix.target }}.zip")
             scripts/verify-release-bundle.sh "dist/mailswiftsync-${{ matrix.target }}.zip"
             (cd dist && shasum -a 256 mailswiftsync-${{ matrix.target }}.zip) > dist/mailswiftsync-${{ matrix.target }}.zip.sha256
+            app="bundle/MailSwiftSync.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$app/Contents/MacOS/mailswiftsync"
+            cat > "$app/Contents/Info.plist" <<PLIST
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+              <key>CFBundleName</key><string>MailSwiftSync</string>
+              <key>CFBundleDisplayName</key><string>MailSwiftSync</string>
+              <key>CFBundleIdentifier</key><string>com.cyberducttape.mailswiftsync</string>
+              <key>CFBundleExecutable</key><string>mailswiftsync</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleVersion</key><string>${GITHUB_REF_NAME#v}</string>
+              <key>LSMinimumSystemVersion</key><string>11.0</string>
+            </dict></plist>
+            PLIST
+            cp README.md LICENSE "$app/Contents/Resources/"
+            if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
+              codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$app"
+              codesign --verify --deep --strict --verbose=2 "$app"
+            fi
+            mkdir -p dmg-root
+            cp -R "$app" dmg-root/
+            ln -s /Applications dmg-root/Applications
+            hdiutil create -volname MailSwiftSync -srcfolder dmg-root -ov -format UDZO \
+              "dist/MailSwiftSync-${{ matrix.target }}.dmg"
+            (cd dist && shasum -a 256 "MailSwiftSync-${{ matrix.target }}.dmg") > "dist/MailSwiftSync-${{ matrix.target }}.dmg.sha256"
           else
             tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -C bundle -czf dist/mailswiftsync-${{ matrix.target }}.tar.gz .
             scripts/verify-release-bundle.sh dist/mailswiftsync-${{ matrix.target }}.tar.gz
@@ -265,6 +330,11 @@ jobs:
           xcrun notarytool submit "dist/mailswiftsync-${{ matrix.target }}.zip" \
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" --wait
+          xcrun notarytool submit "dist/MailSwiftSync-${{ matrix.target }}.dmg" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "dist/MailSwiftSync-${{ matrix.target }}.dmg"
+          (cd dist && shasum -a 256 "MailSwiftSync-${{ matrix.target }}.dmg") > "dist/MailSwiftSync-${{ matrix.target }}.dmg.sha256"
       - name: Package Windows binary
         if: runner.os == 'Windows'
         shell: pwsh
@@ -279,6 +349,37 @@ jobs:
           # release verifier then looked for a file name ending in CR.
           $hash = (Get-FileHash dist/mailswiftsync-${{ matrix.target }}.zip -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/mailswiftsync-${{ matrix.target }}.zip.sha256'), "$hash  mailswiftsync-${{ matrix.target }}.zip`n")
+          choco install innosetup --yes --no-progress
+          $version = $env:GITHUB_REF_NAME -replace '^v', '' -replace '[-+].*$', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Release tag has no numeric installer version: $version" }
+          @"
+          [Setup]
+          AppId={{E02FAE9B-0261-4B65-A3DF-233E75A7C53D}
+          AppName=MailSwiftSync
+          AppVersion=$version
+          AppPublisher=Cyberducttape
+          DefaultDirName={localappdata}\Programs\MailSwiftSync
+          DefaultGroupName=MailSwiftSync
+          PrivilegesRequired=lowest
+          OutputDir=dist
+          OutputBaseFilename=MailSwiftSync-${{ matrix.target }}-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          Uninstallable=yes
+          [Files]
+          Source: "bundle\mailswiftsync-${{ matrix.target }}.exe"; DestDir: "{app}"; Flags: ignoreversion
+          [Icons]
+          Name: "{group}\MailSwiftSync"; Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"
+          Name: "{autodesktop}\MailSwiftSync"; Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"; Tasks: desktopicon
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+          "@ | Set-Content -Encoding ascii installer.iss
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Windows setup executable creation failed' }
+          $installer = Get-Item 'dist/MailSwiftSync-${{ matrix.target }}-Setup.exe'
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$($installer.FullName).sha256", "$hash  $($installer.Name)`n")
       - name: Verify Windows signature remains present
         if: runner.os == 'Windows'
         shell: pwsh
@@ -292,6 +393,39 @@ jobs:
           }
           & signtool verify /pa /all "bundle/mailswiftsync-${{ matrix.target }}.exe"
           if ($LASTEXITCODE -ne 0) { throw 'packaged Windows binary is not Authenticode signed' }
+          if ((bash scripts/release-channel.sh $env:GITHUB_REF_NAME) -eq 'stable') {
+            $anchorLine = Get-Content install.ps1 | Where-Object { $_ -like '$TrustedPublisher = *' } | Select-Object -First 1
+            if ($anchorLine -notmatch '^\$TrustedPublisher = ''(.+)''$') { throw 'Stable release requires a non-empty Authenticode publisher anchor.' }
+            $expectedPublisher = $Matches[1]
+            $actualPublisher = (Get-AuthenticodeSignature "bundle/mailswiftsync-${{ matrix.target }}.exe").SignerCertificate.Subject
+            if ($actualPublisher -ne $expectedPublisher) { throw "The installer publisher anchor does not match the signed binary ($actualPublisher)." }
+          }
+      - name: Sign Windows setup executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_CERT_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_BASE64 }}
+          WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $installer = 'dist/MailSwiftSync-${{ matrix.target }}-Setup.exe'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERT_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERT_PASSWORD) -or
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) {
+            if ((bash scripts/release-channel.sh $env:GITHUB_REF_NAME) -eq 'preview') {
+              Write-Host '::notice::Windows setup signing is not configured; this preview installer is unsigned.'
+            } else { throw 'Windows release signing secrets/vars are not configured' }
+          } else {
+            $cert = Join-Path $env:RUNNER_TEMP 'mailswiftsync-setup-signing.pfx'
+            [IO.File]::WriteAllBytes($cert, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_BASE64))
+            & signtool sign /fd SHA256 /f $cert /p $env:WINDOWS_SIGNING_CERT_PASSWORD /tr $env:WINDOWS_TIMESTAMP_URL /td SHA256 $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Windows setup signing failed' }
+            & signtool verify /pa /all $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Windows setup signature verification failed' }
+            Remove-Item -Force $cert
+          }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$installer.sha256", "$hash  $(Split-Path $installer -Leaf)`n")
       - name: Sign Linux checksum with release GPG key
         if: runner.os == 'Linux'
         shell: bash

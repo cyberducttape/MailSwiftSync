@@ -84,6 +84,7 @@ impl App {
         match poll_worker(&mut self.bulk_import_receiver) {
             WorkerPoll::Ready(result) => self.apply_bulk_import_result(result),
             WorkerPoll::Stopped => {
+                self.capability_probe_cancel = None;
                 self.apply_bulk_import_result(Err(format!(
                     "Mailbox import {WORKER_STOPPED_UNEXPECTEDLY}; no rows were imported."
                 )));
@@ -160,9 +161,15 @@ impl App {
                     self.oauth_authorization_stage = Some(stage);
                 }
                 Some(Ok(crate::ui::OAuthAuthorizationMessage::Finished(result))) => {
+                    let cancelled = self
+                        .oauth_authorization_cancel
+                        .as_ref()
+                        .is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire));
                     self.oauth_authorization_receiver = None;
                     self.oauth_authorization_cancel = None;
                     self.oauth_authorization_stage = None;
+                    let mut result = result;
+                    result.cancelled |= cancelled;
                     self.complete_oauth_authorization(result);
                     break;
                 }
@@ -241,6 +248,7 @@ impl App {
             WorkerPoll::Stopped => {
                 self.capability_probe_request_id = None;
                 self.capability_probe_fingerprint = None;
+                self.capability_probe_credential_fingerprint = None;
                 self.account_check_pending = None;
                 self.set_status(
                     format!("Preflight discovery failed: capability {WORKER_STOPPED_UNEXPECTEDLY}"),
@@ -251,23 +259,35 @@ impl App {
             WorkerPoll::Pending => None,
         };
         if let Some(result) = capability_result {
+            let was_cancelled = self
+                .capability_probe_cancel
+                .take()
+                .is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire));
             let current_fingerprint = plan_fingerprint_digest(&self.form.plan_fingerprint());
+            let current_credential_fingerprint = self.account_test_credential_fingerprint();
             let matches = self
                 .capability_probe_request_id
                 .as_deref()
                 .zip(self.capability_probe_fingerprint.as_deref())
-                .is_some_and(|(request_id, fingerprint)| {
-                    capability_probe_result_matches(
-                        &result,
-                        request_id,
-                        fingerprint,
-                        &current_fingerprint,
-                    )
+                .zip(self.capability_probe_credential_fingerprint.as_deref())
+                .is_some_and(|((request_id, fingerprint), credentials)| {
+                    !was_cancelled
+                        && capability_probe_result_matches(
+                            &result,
+                            request_id,
+                            fingerprint,
+                            &current_fingerprint,
+                        )
+                        && credentials == current_credential_fingerprint
                 });
             self.capability_probe_request_id = None;
             self.capability_probe_fingerprint = None;
+            let tested_credential_fingerprint = self.capability_probe_credential_fingerprint.take();
             if !matches {
                 self.account_check_pending = None;
+            }
+            if was_cancelled {
+                self.set_status("Account test cancelled.", StatusSeverity::Info);
             }
             if matches {
                 match result.result {
@@ -281,6 +301,8 @@ impl App {
                         self.source_capabilities = Some(source);
                         self.destination_capabilities = Some(destination);
                         self.capability_observation_fingerprint = Some(result.plan_fingerprint);
+                        self.capability_observation_credential_fingerprint =
+                            tested_credential_fingerprint;
                         self.set_status(
                             "Both accounts signed in and their folders were listed.",
                             StatusSeverity::Success,
@@ -289,14 +311,22 @@ impl App {
                     }
                     Err(error) => {
                         if let Some(keys) = self.account_check_pending.take()
-                            && let Some(Some(side)) = self.sign_in_failure_side(&error)
+                            && error.classification
+                                == crate::controller::failure::FailureClass::Authentication
+                            && let Some(side) = error.side
                         {
                             let key = &keys[usize::from(!side)];
                             self.record_account_check(side, key, false);
                         }
+                        let side_label = match error.side {
+                            Some(true) => "Source account: ",
+                            Some(false) => "Destination account: ",
+                            None => "",
+                        };
+                        let detail = format!("{side_label}{}", error.detail);
                         let message = match self.sign_in_failure_hint(&error) {
-                            Some(hint) => format!("Preflight discovery failed: {error}. {hint}"),
-                            None => format!("Preflight discovery failed: {error}"),
+                            Some(hint) => format!("Preflight discovery failed: {detail}. {hint}"),
+                            None => format!("Preflight discovery failed: {detail}"),
                         };
                         self.set_status(message, StatusSeverity::Error);
                     }

@@ -62,8 +62,14 @@ pub(crate) struct CapabilityProbeSpec {
     pub(crate) plan_fingerprint: String,
     pub(crate) source: ImapProbeEndpoint,
     pub(crate) destination: ImapProbeEndpoint,
+    pub(crate) source_provider: crate::ProviderPreset,
+    pub(crate) destination_provider: crate::ProviderPreset,
     /// See `imap_probe::body_hash_bound`.
     pub(crate) body_hash_bound: Option<u64>,
+    /// Credential retrieval and OAuth refresh run in this same worker as the
+    /// endpoint probes, so the UI never waits on the OS keyring or network.
+    pub(crate) credential_form: Option<(crate::Form, bool)>,
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(crate) fn spawn_capability_probe(spec: CapabilityProbeSpec) -> Receiver<CapabilityProbeResult> {
@@ -79,19 +85,86 @@ fn spawn_capability_probe_in(
         let _ = tx.send(CapabilityProbeResult {
             request_id: spec.request_id,
             plan_fingerprint: spec.plan_fingerprint,
-            result: Err(PROBES_BUSY.into()),
+            result: Err(super::AccountProbeError {
+                side: None,
+                provider: crate::ProviderPreset::GenericImap,
+                auth_method: "unknown".into(),
+                classification: super::failure::FailureClass::Unknown,
+                detail: PROBES_BUSY.into(),
+            }),
         });
         return rx;
     };
     std::thread::spawn(move || {
         let _slot = slot;
-        let result = probe_endpoint(&spec.source, spec.body_hash_bound)
-            .map_err(|error| format!("Source account: {error}"))
-            .and_then(|source| {
-                probe_endpoint(&spec.destination, spec.body_hash_bound)
-                    .map(|destination| (source, destination))
-                    .map_err(|error| format!("Destination account: {error}"))
+        let mut source = spec.source;
+        let mut destination = spec.destination;
+        if let Some((mut form, reload)) = spec.credential_form {
+            let loaded = if reload {
+                form.reload_configured_keyring_credentials()
+            } else {
+                form.load_configured_keyring_credentials()
+            };
+            if let Err(error) = loaded {
+                let _ = tx.send(CapabilityProbeResult {
+                    request_id: spec.request_id,
+                    plan_fingerprint: spec.plan_fingerprint,
+                    result: Err(super::AccountProbeError {
+                        side: None,
+                        provider: crate::ProviderPreset::GenericImap,
+                        auth_method: "unknown".into(),
+                        classification: super::failure::FailureClass::Unknown,
+                        detail: format!("Could not load account credentials: {error}"),
+                    }),
+                });
+                return;
+            }
+            if spec.cancel.load(Ordering::Acquire) {
+                let _ = tx.send(cancelled_probe_result(
+                    spec.request_id,
+                    spec.plan_fingerprint,
+                ));
+                return;
+            }
+            source.password = form.source_password;
+            destination.password = form.destination_password;
+        }
+        if spec.cancel.load(Ordering::Acquire) {
+            let _ = tx.send(cancelled_probe_result(
+                spec.request_id,
+                spec.plan_fingerprint,
+            ));
+            return;
+        }
+        let result = probe_endpoint(&source, spec.body_hash_bound)
+            .map_err(|error| account_probe_error(true, &source, spec.source_provider, error))
+            .and_then(|source_caps| {
+                if spec.cancel.load(Ordering::Acquire) {
+                    return Err(super::AccountProbeError {
+                        side: None,
+                        provider: crate::ProviderPreset::GenericImap,
+                        auth_method: "unknown".into(),
+                        classification: super::failure::FailureClass::Unknown,
+                        detail: "Account test cancelled.".into(),
+                    });
+                }
+                probe_endpoint(&destination, spec.body_hash_bound)
+                    .map(|destination_caps| (source_caps, destination_caps))
+                    .map_err(|error| {
+                        account_probe_error(false, &destination, spec.destination_provider, error)
+                    })
             });
+        let result = if spec.cancel.load(Ordering::Acquire) {
+            Err(super::AccountProbeError {
+                side: None,
+                provider: crate::ProviderPreset::GenericImap,
+                auth_method: "unknown".into(),
+                classification: super::failure::FailureClass::Unknown,
+                detail: "Account test cancelled.".into(),
+            })
+        } else {
+            result
+        };
         let _ = tx.send(CapabilityProbeResult {
             request_id: spec.request_id,
             plan_fingerprint: spec.plan_fingerprint,
@@ -99,6 +172,37 @@ fn spawn_capability_probe_in(
         });
     });
     rx
+}
+
+fn cancelled_probe_result(request_id: String, plan_fingerprint: String) -> CapabilityProbeResult {
+    CapabilityProbeResult {
+        request_id,
+        plan_fingerprint,
+        result: Err(super::AccountProbeError {
+            side: None,
+            provider: crate::ProviderPreset::GenericImap,
+            auth_method: "unknown".into(),
+            classification: super::failure::FailureClass::Unknown,
+            detail: "Account test cancelled.".into(),
+        }),
+    }
+}
+
+fn account_probe_error(
+    source: bool,
+    endpoint: &ImapProbeEndpoint,
+    provider: crate::ProviderPreset,
+    detail: String,
+) -> super::AccountProbeError {
+    let classification =
+        super::failure::classify_error_for_provider(provider.qualification_id(), &detail).class();
+    super::AccountProbeError {
+        side: Some(source),
+        provider,
+        auth_method: endpoint.auth.clone(),
+        classification,
+        detail,
+    }
 }
 
 pub(crate) struct LiveAuthProbeSpec {
@@ -210,13 +314,17 @@ mod tests {
                 plan_fingerprint: "plan".into(),
                 source: unreachable_endpoint(),
                 destination: unreachable_endpoint(),
+                source_provider: crate::ProviderPreset::GenericImap,
+                destination_provider: crate::ProviderPreset::GenericImap,
                 body_hash_bound: None,
+                credential_form: None,
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         )
         .recv()
         .unwrap();
         assert_eq!(result.request_id, "busy");
-        assert_eq!(result.result.unwrap_err(), PROBES_BUSY);
+        assert_eq!(result.result.unwrap_err().detail, PROBES_BUSY);
         let auth = spawn_live_auth_probe_in(
             ProbeSlot::acquire_in(&ACTIVE),
             LiveAuthProbeSpec {

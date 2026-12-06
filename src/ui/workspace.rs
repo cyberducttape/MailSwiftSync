@@ -439,15 +439,22 @@ impl App {
         self.clear_bulk_selection();
         self.mark_bulk_jobs_changed();
         self.preflight.clear();
+        if let Some(cancel) = &self.capability_probe_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         self.capability_receiver = None;
+        self.capability_probe_cancel = None;
         self.capability_probe_request_id = None;
         self.capability_probe_fingerprint = None;
+        self.capability_probe_credential_fingerprint = None;
         self.capability_observation_fingerprint = None;
+        self.capability_observation_credential_fingerprint = None;
         self.source_capabilities = None;
         self.destination_capabilities = None;
         self.live_auth_proof = None;
         self.live_confirmed = false;
         self.live_confirmation_plan = None;
+        self.mailbox_identity_acknowledged = false;
         self.form = Form::default();
         self.active_view = WorkspaceView::Plan;
         self.set_status(

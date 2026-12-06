@@ -6,12 +6,13 @@
 # It downloads the newest published MailSwiftSync build for this computer,
 # checks its SHA-256 checksum, installs it for the current user (no sudo),
 # adds a desktop menu entry on Linux, and offers to install the qualified
-# imapsync migration engine. When no build is published for this computer it
-# builds from source with Cargo instead.
+# imapsync migration engine. Building from source is explicit: pass
+# --from-source when a published release is unavailable.
 #
 # Options (after `sh -s --` when piping):
 #   --dir DIR        install the binary into DIR (default: ~/.local/bin)
 #   --version TAG    install a specific release tag instead of the newest
+#   --prerelease     allow preview releases (default: stable releases only)
 #   --from-source    build with Cargo even if a published build exists
 #   --no-engine      do not offer to install imapsync
 #   --no-desktop     do not add a desktop menu entry (Linux)
@@ -32,6 +33,7 @@ from_source=0
 want_engine=1
 want_desktop=1
 assume_yes=0
+allow_prerelease=0
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
@@ -51,6 +53,7 @@ Usage: install.sh [options]
 Options:
   --dir DIR        install the binary into DIR (default: ~/.local/bin)
   --version TAG    install a specific release tag instead of the newest
+  --prerelease     allow preview releases (default: stable releases only)
   --from-source    build with Cargo even if a published build exists
   --no-engine      do not offer to install imapsync
   --no-desktop     do not add a desktop menu entry (Linux)
@@ -73,6 +76,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --version=*) version="${1#--version=}"; shift ;;
+    --prerelease) allow_prerelease=1; shift ;;
     --from-source) from_source=1; shift ;;
     --no-engine) want_engine=0; shift ;;
     --no-desktop) want_desktop=0; shift ;;
@@ -136,6 +140,18 @@ supports() {
   run_cli --help </dev/null 2>/dev/null | grep -q "^  $1"
 }
 
+# Start the staged copy before touching an existing installation. On macOS
+# the system timeout utility is absent, so use Perl's alarm as the deadline.
+smoke_staged_binary() {
+  if need timeout; then
+    timeout 15 "$1" --version >/dev/null 2>&1
+  elif need perl; then
+    perl -e 'alarm 15; exec @ARGV' "$1" --version >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+
 download() {
   # download URL FILE
   if need curl; then
@@ -172,9 +188,9 @@ detect_target() {
   esac
 }
 
-# Print the download URL of the newest published release's archive named
-# $1.tar.gz or $1.zip, or of the requested --version. Releases are listed
-# newest first.
+# Query the release API and print a matching archive URL. Failures are
+# classified so a temporary API/network problem is never treated as an
+# unsupported platform.
 find_asset_url() {
   asset="$1"
   if [ -n "$version" ]; then
@@ -182,31 +198,83 @@ find_asset_url() {
   else
     api="https://api.github.com/repos/$REPO/releases?per_page=30"
   fi
-  if github_token_usable && need curl; then
+  if ! need curl; then
+    release_lookup_failure="missing_curl"
+    return 1
+  fi
+  if github_token_usable; then
     # Optional; avoids the anonymous API rate limit on shared CI runners.
     # The header goes to curl as a config on stdin (printf is a shell
     # builtin), so the token never appears in any process's arguments.
-    printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" |
-      curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --config - \
-        -o "$work/releases.json" "$api" 2>/dev/null || return 1
+    http_status="$(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" |
+      curl --proto '=https' --tlsv1.2 -sSL --retry 3 --config - \
+        -o "$work/releases.json" -w '%{http_code}' "$api" 2>/dev/null)" || {
+      release_lookup_failure="network"
+      return 1
+    }
   else
-    download "$api" "$work/releases.json" 2>/dev/null || return 1
+    http_status="$(curl --proto '=https' --tlsv1.2 -sSL --retry 3 \
+      -o "$work/releases.json" -w '%{http_code}' "$api" 2>/dev/null)" || {
+      release_lookup_failure="network"
+      return 1
+    }
   fi
-  published_asset_urls <"$work/releases.json" | select_archive "$asset"
-}
-
-# Print the first URL (newest release first) whose file is $1.tar.gz or
-# $1.zip, matched literally.
-select_archive() {
-  while IFS= read -r candidate; do
-    case "${candidate##*/}" in
-      "$1.tar.gz" | "$1.zip")
-        printf '%s\n' "$candidate"
-        return 0
-        ;;
-    esac
-  done
-  return 1
+  case "$http_status" in
+    200) ;;
+    401) release_lookup_failure="authentication"; return 1 ;;
+    403 | 429) release_lookup_failure="rate_limit"; return 1 ;;
+    404)
+      if [ -n "$version" ]; then
+        release_lookup_failure="release_not_found"
+      else
+        release_lookup_failure="invalid_metadata"
+      fi
+      return 1
+      ;;
+    *) release_lookup_failure="http_$http_status"; return 1 ;;
+  esac
+  if [ ! -s "$work/releases.json" ]; then
+    release_lookup_failure="invalid_metadata"
+    return 1
+  fi
+  if ! need perl; then
+    release_lookup_failure="missing_json_parser"
+    return 1
+  fi
+  asset_url="$(perl -MJSON::PP -e '
+    use strict;
+    use warnings;
+    my ($path, $base, $wanted_tag, $allow_prerelease) = @ARGV;
+    open my $fh, "<", $path or die "metadata file could not be opened\n";
+    local $/;
+    my $data = decode_json(<$fh>);
+    my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
+    for my $release (@releases) {
+      die "invalid release object\n" unless ref($release) eq "HASH";
+      die "invalid release draft flag\n" unless exists $release->{draft};
+      next if $release->{draft};
+      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
+      next if !$allow_prerelease && ($release->{prerelease} || $release->{tag_name} !~ /\Av?\d+\.\d+\.\d+\z/);
+      next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
+      die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
+      for my $item (@{$release->{assets}}) {
+        die "invalid release asset\n" unless ref($item) eq "HASH";
+        next unless defined $item->{name} && !ref($item->{name});
+        next unless $item->{name} eq "$base.tar.gz" || $item->{name} eq "$base.zip";
+        next unless defined $item->{browser_download_url} && $item->{browser_download_url} =~ m{\Ahttps://[^\s]+\z};
+        print "$item->{browser_download_url}\n";
+        exit 0;
+      }
+    }
+  ' "$work/releases.json" "$asset" "$version" "$allow_prerelease" 2>/dev/null)" || {
+    release_lookup_failure="invalid_metadata"
+    return 1
+  }
+  if [ -z "$asset_url" ]; then
+    release_lookup_failure="asset_missing"
+    return 1
+  fi
+  printf '%s\n' "$asset_url"
 }
 
 # A token is used only if it is a plain token string, so it cannot break out
@@ -217,29 +285,6 @@ github_token_usable() {
     *[!A-Za-z0-9_.-]*) warn "ignoring GITHUB_TOKEN: unexpected characters"; return 1 ;;
   esac
   return 0
-}
-
-# Print the asset download URLs of published (non-draft) releases, in order,
-# from a GitHub releases API response. Each release object carries one
-# "draft" field before its "assets"; only assets after "draft": false are
-# printed, so a draft (or a response without the field) is never selected.
-# Prereleases stay eligible: preview builds are published as prereleases.
-published_asset_urls() {
-  awk '{
-      gsub(/"draft"[[:space:]]*:/, "\n&")
-      gsub(/"browser_download_url"[[:space:]]*:/, "\n&")
-      print
-    }' |
-    awk '
-      /^"draft"[[:space:]]*:/ {
-        published = ($0 ~ /^"draft"[[:space:]]*:[[:space:]]*false/)
-        next
-      }
-      /^"browser_download_url"[[:space:]]*:/ {
-        if (published && match($0, /"https:[^"]*"/)) {
-          print substr($0, RSTART + 1, RLENGTH - 2)
-        }
-      }'
 }
 
 install_binary() {
@@ -258,6 +303,10 @@ install_binary() {
     rm -f "$tmp_target"
     die "could not write $tmp_target"
   fi
+  if ! smoke_staged_binary "$tmp_target"; then
+    rm -f "$tmp_target"
+    die "the staged MailSwiftSync binary could not start and report its version within 15 seconds; the existing installation was left unchanged"
+  fi
   # A symlink at the destination is replaced by the program itself rather
   # than followed.
   if [ -L "$final" ]; then
@@ -272,14 +321,25 @@ install_binary() {
   fi
 }
 
-# Set url and archive_name to the newest published build for $1.
-# The newest release wins whichever archive format it uses: macOS builds
-# moved from .tar.gz to .zip, so searching all releases for one format first
-# would pick an older release.
+# Set url and archive_name to a published build for $1.
 find_published() {
-  url="$(find_asset_url "mailswiftsync-$1" || true)"
-  [ -n "$url" ] || return 1
+  release_lookup_failure=""
+  url="$(find_asset_url "mailswiftsync-$1")" || return 1
   archive_name="${url##*/}"
+}
+
+release_lookup_message() {
+  case "$release_lookup_failure" in
+    network) printf '%s' "GitHub could not be reached. Check your network or proxy, then retry; no source build was started." ;;
+    rate_limit) printf '%s' "GitHub limited the release lookup. Wait and retry, or set GITHUB_TOKEN; no source build was started." ;;
+    authentication) printf '%s' "GitHub rejected the release lookup credentials. Check GITHUB_TOKEN; no source build was started." ;;
+    release_not_found) printf '%s' "Release $version was not found; no source build was started." ;;
+    asset_missing) printf '%s' "No published binary archive matches this platform. Re-run with --from-source to build explicitly." ;;
+    invalid_metadata) printf '%s' "GitHub returned invalid release metadata. Retry later; use --from-source only if you intend to build explicitly." ;;
+    missing_curl) printf '%s' "curl is required to query GitHub's release API; no source build was started." ;;
+    missing_json_parser) printf '%s' "Perl with its core JSON::PP module is required to read release metadata safely; install Perl and retry." ;;
+    *) printf '%s' "GitHub's release lookup failed ($release_lookup_failure). Retry later; no source build was started." ;;
+  esac
 }
 
 # The armored public key whose fingerprint is RELEASE_GPG_FINGERPRINT.
@@ -299,7 +359,7 @@ is_stable_tag() {
 verify_checksum_signature() {
   if [ -z "$RELEASE_GPG_FINGERPRINT" ]; then
     if is_stable_tag "$1"; then
-      warn "this installer has no release signing key yet, so the publisher signature was not checked"
+      die "this installer has no pinned release signing key; stable release $1 is blocked until publisher verification is configured"
     fi
     return 0
   fi
@@ -319,7 +379,15 @@ verify_checksum_signature() {
   release_public_key | gpg --homedir "$keyring" --batch --quiet --import 2>/dev/null ||
     die "could not load the embedded release signing key"
   status="$(gpg --homedir "$keyring" --batch --status-fd 1 --verify "$3" "$2" 2>/dev/null || true)"
-  if ! printf '%s\n' "$status" | grep -q "^\[GNUPG:\] VALIDSIG .*$RELEASE_GPG_FINGERPRINT"; then
+  if ! printf '%s\n' "$status" | awk -v expected="$RELEASE_GPG_FINGERPRINT" '
+    $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+      expected = toupper(expected)
+      signer = toupper($3)
+      primary = toupper($NF)
+      if (signer == expected || primary == expected) valid = 1
+    }
+    END { exit !valid }
+  '; then
     die "the checksum signature of $1 does not verify against the MailSwiftSync release key; nothing was installed"
   fi
   say "    Publisher signature verified (key $RELEASE_GPG_FINGERPRINT)."
@@ -331,7 +399,7 @@ verify_checksum_signature() {
 verify_macos_signature() {
   if [ -z "$MACOS_TEAM_ID" ]; then
     if is_stable_tag "$1"; then
-      warn "this installer has no expected macOS signing team yet, so the code signature was not checked"
+      die "this installer has no pinned Apple team ID; stable release $1 is blocked until publisher verification is configured"
     fi
     return 0
   fi
@@ -436,13 +504,18 @@ install_desktop_entry() {
   apps_dir="$data_home/applications"
   mkdir -p "$icon_dir" "$apps_dir"
   write_icon "$icon_dir/mailswiftsync.svg"
+  desktop_exec="$install_dir/mailswiftsync"
+  # Desktop Entry Exec quoting has its own escapes, distinct from shell
+  # quoting. Keep the executable as one quoted argument and escape each
+  # reserved character inside that token.
+  desktop_exec=$(printf '%s' "$desktop_exec" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g')
   cat >"$apps_dir/mailswiftsync.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=MailSwiftSync
 GenericName=Mailbox migration
 Comment=Plan, run, and verify IMAP mailbox migrations
-Exec="$install_dir/mailswiftsync"
+Exec="$desktop_exec"
 Icon=mailswiftsync
 StartupWMClass=mailswiftsync
 Terminal=false
@@ -542,17 +615,14 @@ main() {
 
   say "MailSwiftSync installer"
   target="$(detect_target || true)"
-  if [ "$from_source" -eq 0 ] && [ -n "$target" ] && find_published "$target"; then
+  if [ "$from_source" -eq 1 ]; then
+    install_from_source
+  elif [ -z "$target" ]; then
+    die "no published MailSwiftSync binary supports $(uname -s) $(uname -m). Re-run with --from-source to build explicitly."
+  elif find_published "$target"; then
     install_published "$target"
   else
-    if [ "$from_source" -eq 0 ]; then
-      if [ -n "$target" ]; then
-        say "No published build for $target was found."
-      else
-        say "No published build exists for $(uname -s) $(uname -m)."
-      fi
-    fi
-    install_from_source
+    die "$(release_lookup_message)"
   fi
   step "Installed ${installed_label:-MailSwiftSync} to $install_dir"
 

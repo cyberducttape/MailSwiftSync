@@ -19,11 +19,61 @@ pub(crate) enum EnginePresence {
     Missing,
 }
 
+/// Snapshot tying an engine result to both the configured command and the
+/// exact executable file the worker inspected.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EngineCheckIdentity {
+    pub(crate) configuration_generation: u64,
+    pub(crate) configured_path: String,
+    pub(crate) canonical_path: Option<String>,
+    pub(crate) file_identity: Option<String>,
+    pub(crate) content_digest: String,
+}
+
 /// Messages from the engine install/check worker.
 pub(crate) enum EngineSetupMessage {
     Progress(InstallProgress),
     Installed(Result<InstalledEngine, String>),
-    Checked { version: String, qualified: bool },
+    Checked {
+        requested: EngineCheckIdentity,
+        completed: EngineCheckIdentity,
+        version: String,
+        qualified: bool,
+    },
+}
+
+fn engine_check_identity(configured_path: &str, generation: u64) -> EngineCheckIdentity {
+    let configured_path = if configured_path.trim().is_empty() {
+        "imapsync".to_owned()
+    } else {
+        configured_path.trim().to_owned()
+    };
+    let canonical_path = crate::plan_identity::resolve_executable(&configured_path);
+    let file_identity = canonical_path.as_ref().and_then(|path| {
+        let metadata = std::fs::metadata(path).ok()?;
+        let modified = metadata.modified().ok();
+        let mut identity = format!("size={};modified={modified:?}", metadata.len());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            identity.push_str(&format!(
+                ";device={};inode={};changed={}.{}",
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec()
+            ));
+        }
+        Some(identity)
+    });
+    let content_digest = crate::plan_identity::executable_content_identity(&configured_path);
+    EngineCheckIdentity {
+        configuration_generation: generation,
+        configured_path,
+        canonical_path: canonical_path.map(|path| path.to_string_lossy().into_owned()),
+        file_identity,
+        content_digest,
+    }
 }
 
 impl App {
@@ -157,7 +207,7 @@ impl App {
 
     /// Install progress and the latest check/install result. The banner
     /// already states what the check found, so it omits check warnings.
-    fn engine_setup_feedback(&self, ui: &mut egui::Ui, include_check_warnings: bool) {
+    fn engine_setup_feedback(&mut self, ui: &mut egui::Ui, include_check_warnings: bool) {
         let colors = self.theme_colors();
         if let Some(progress) = &self.engine_setup_progress {
             let text = match progress {
@@ -176,12 +226,23 @@ impl App {
                     .language
                     .text("Installing… approve the system prompt if one appears.")
                     .to_owned(),
+                InstallProgress::PackageManager(detail) => detail.clone(),
                 InstallProgress::Checking => self
                     .language
                     .text("Confirming the engine version…")
                     .to_owned(),
             };
             ui.label(RichText::new(text).color(colors.info));
+            if matches!(
+                progress,
+                InstallProgress::Installing | InstallProgress::PackageManager(_)
+            ) && let Some(cancellation) = &self.engine_setup_cancel
+                && ui
+                    .button(self.language.text("Request safe cancellation"))
+                    .clicked()
+            {
+                cancellation.store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         if let Some((text, severity)) = &self.engine_setup_status
             && (include_check_warnings || *severity != StatusSeverity::Warning)
@@ -264,17 +325,32 @@ impl App {
     }
 
     pub(crate) fn start_engine_check(&mut self) {
-        let path = match self.form.profile.imapsync_path.trim() {
-            "" => "imapsync".to_owned(),
-            path => path.to_owned(),
-        };
+        if self.engine_setup_receiver.is_some() {
+            return;
+        }
+        self.refresh_engine_check_identity();
+        let path = self
+            .engine_check_identity
+            .as_ref()
+            .map(|identity| identity.configured_path.clone())
+            .unwrap_or_else(|| "imapsync".into());
+        let requested = self.engine_check_identity.clone().unwrap();
         let (tx, rx) = mpsc::channel();
         self.engine_setup_receiver = Some(rx);
         self.engine_setup_status = None;
         self.engine_presence = EnginePresence::Checking;
         std::thread::spawn(move || {
+            let before = engine_check_identity(&path, requested.configuration_generation);
             let identity = crate::runner::resolve_imapsync_identity(&path);
+            let completed = engine_check_identity(&path, requested.configuration_generation);
+            let completed = if before == requested {
+                completed
+            } else {
+                before
+            };
             let _ = tx.send(EngineSetupMessage::Checked {
+                requested,
+                completed,
                 qualified: identity.output_profile
                     == crate::verification::ImapsyncOutputProfile::Packaged2314,
                 version: identity.version,
@@ -282,19 +358,53 @@ impl App {
         });
     }
 
+    /// Detect configuration edits and executable replacement on every UI
+    /// frame. A cached result becomes Unchecked as soon as its identity no
+    /// longer describes the current command.
+    pub(crate) fn refresh_engine_check_identity(&mut self) {
+        let configured_path = self.form.profile.imapsync_path.trim().to_owned();
+        if self.engine_configuration_path.as_deref() != Some(configured_path.as_str()) {
+            self.engine_configuration_path = Some(configured_path.clone());
+            self.engine_configuration_generation =
+                self.engine_configuration_generation.wrapping_add(1);
+        }
+        let current = engine_check_identity(&configured_path, self.engine_configuration_generation);
+        self.engine_check_identity = Some(current.clone());
+        if self
+            .engine_presence_identity
+            .as_ref()
+            .is_some_and(|cached| cached != &current)
+        {
+            self.engine_presence_identity = None;
+            if self.engine_presence != EnginePresence::Checking {
+                self.engine_presence = EnginePresence::Unchecked;
+                self.engine_setup_status = None;
+            }
+        }
+    }
+
     fn start_engine_install(&mut self) {
         let InstallPlan::Automatic(method) = crate::engine_install::plan_for_host() else {
             return;
         };
         let (tx, rx) = mpsc::channel();
+        let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.engine_setup_cancel = (method
+            != crate::engine_install::InstallMethod::WindowsPortable)
+            .then(|| cancellation.clone());
         self.engine_setup_receiver = Some(rx);
         self.engine_setup_status = None;
         self.engine_setup_progress = None;
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
-            let result = crate::engine_install::install(method, Elevation::Pkexec, |event| {
-                let _ = progress_tx.send(EngineSetupMessage::Progress(event));
-            });
+            let result = crate::engine_install::install_with_cancellation(
+                method,
+                Elevation::Pkexec,
+                &cancellation,
+                |event| {
+                    let _ = progress_tx.send(EngineSetupMessage::Progress(event));
+                },
+            );
             let _ = tx.send(EngineSetupMessage::Installed(result));
         });
     }
@@ -310,8 +420,23 @@ impl App {
                 Some(Ok(EngineSetupMessage::Progress(progress))) => {
                     self.engine_setup_progress = Some(progress);
                 }
-                Some(Ok(EngineSetupMessage::Checked { version, qualified })) => {
+                Some(Ok(EngineSetupMessage::Checked {
+                    requested,
+                    completed,
+                    version,
+                    qualified,
+                })) => {
                     self.engine_setup_receiver = None;
+                    self.engine_setup_cancel = None;
+                    if requested != completed
+                        || self.engine_check_identity.as_ref() != Some(&completed)
+                    {
+                        self.engine_presence = EnginePresence::Unchecked;
+                        self.engine_presence_identity = None;
+                        self.engine_setup_status = None;
+                        continue;
+                    }
+                    self.engine_presence_identity = Some(completed);
                     self.engine_presence = if qualified {
                         EnginePresence::Qualified
                     } else if version == "unknown" {
@@ -344,12 +469,15 @@ impl App {
                 }
                 Some(Ok(EngineSetupMessage::Installed(result))) => {
                     self.engine_setup_receiver = None;
+                    self.engine_setup_cancel = None;
                     self.engine_setup_progress = None;
                     match result {
                         Ok(engine) => {
-                            self.engine_presence = EnginePresence::Qualified;
                             self.form.profile.imapsync_path =
                                 engine.executable.to_string_lossy().into_owned();
+                            self.refresh_engine_check_identity();
+                            self.engine_presence_identity = self.engine_check_identity.clone();
+                            self.engine_presence = EnginePresence::Qualified;
                             let text = self
                                 .language
                                 .text("✓ Installed imapsync {} and selected it for this plan")
@@ -365,6 +493,7 @@ impl App {
                 }
                 Some(Err(mpsc::TryRecvError::Disconnected)) => {
                     self.engine_setup_receiver = None;
+                    self.engine_setup_cancel = None;
                     self.engine_setup_progress = None;
                     self.engine_setup_status = Some((
                         format!(

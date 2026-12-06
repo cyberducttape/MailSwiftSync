@@ -31,7 +31,7 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux binary
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -52,24 +52,20 @@ jobs:
   linux:
     name: install-engine (${{ matrix.name }})
     needs: build-linux
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Built on Ubuntu 24.04, so every image here has a newer or equal
-          # glibc. Images are pinned by digest like the repository's other
-          # containers; refresh them with `podman pull <tag>` and
-          # `podman image inspect --format '{{.Digest}}' <tag>`.
           - name: Debian/Ubuntu apt
             image: ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
             prepare: apt-get update && apt-get install -y --no-install-recommends sudo ca-certificates
           - name: Fedora dnf
-            image: fedora:latest@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88
+            image: fedora:latest
             prepare: dnf -y install sudo
           - name: Arch pacman
-            image: archlinux:latest@sha256:fcee73ea1b96e236248f53a213f71276cc9072d9025b58bce9915e32f19963ae
+            image: archlinux:latest
             # Arch supports only full upgrades; the installer never refreshes
             # the package database itself.
             prepare: pacman -Syu --noconfirm sudo
@@ -98,6 +94,34 @@ jobs:
           printf '%s\n' "$report"
           printf '%s' "$report" | tr -d '\n' |
             grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+
+  compatibility:
+    name: launch compatibility (${{ matrix.name }})
+    needs: build-linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AlmaLinux 8
+            image: almalinux:8
+          - name: AlmaLinux 9
+            image: almalinux:9
+          - name: Debian 12
+            image: debian:12
+          - name: Ubuntu 22.04
+            image: ubuntu:22.04
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: mailswiftsync-linux
+      - name: Run the staged binary compatibility smoke
+        run: |
+          chmod +x mailswiftsync
+          ./mailswiftsync --version
 
   macos:
     name: install-engine (macOS Homebrew)

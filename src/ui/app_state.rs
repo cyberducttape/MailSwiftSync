@@ -32,7 +32,16 @@ pub(crate) struct OAuthAuthorizationResult {
     pub(crate) stored: bool,
     pub(crate) refresh_tested: bool,
     pub(crate) imap_authenticated: bool,
+    pub(crate) cancelled: bool,
     pub(crate) detail: Option<String>,
+    /// Held only in process memory until the UI accepts a current, fully
+    /// validated result, then written to the OS keyring.
+    pub(crate) pending_config: Option<crate::oauth_refresh::OAuthRefreshConfig>,
+}
+
+pub(crate) struct KeyringCredentialCheck {
+    pub(crate) identity: String,
+    pub(crate) exists: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,9 +184,15 @@ pub(crate) struct App {
     pub(crate) cancel_requested: Option<Arc<AtomicBool>>,
     pub(crate) preflight: Vec<(String, String, crate::controller::PreflightCheckStatus)>,
     pub(crate) capability_receiver: Option<Receiver<CapabilityProbeResult>>,
+    pub(crate) capability_probe_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) capability_probe_request_id: Option<String>,
     pub(crate) capability_probe_fingerprint: Option<String>,
+    /// Process-local digest of the two credential-bound account identities
+    /// captured when the probe started. It is never persisted.
+    pub(crate) capability_probe_credential_fingerprint: Option<String>,
     pub(crate) capability_observation_fingerprint: Option<String>,
+    /// Credential identity used by the latest successful account test.
+    pub(crate) capability_observation_credential_fingerprint: Option<String>,
     /// Last per-frame readiness staleness check; see `poll`.
     pub(crate) capability_staleness_checked_at: Option<std::time::Instant>,
     /// Organization-policy assurance minimum shown on the Plan view, with
@@ -207,9 +222,9 @@ pub(crate) struct App {
     pub(crate) autoconfig_receiver: Option<Receiver<AutoconfigLookup>>,
     /// Which account a pending lookup is for, so its card shows progress.
     pub(crate) autoconfig_pending: Option<bool>,
-    /// The account identity a pending lookup was started for. A result is
-    /// applied only while that account still has the same address and
-    /// provider; an edited address must never receive another domain's server.
+    /// The account identity a pending lookup was started for, including its
+    /// normalized mail domains and generation. Results from an earlier edit
+    /// are stale even when the account is later changed back.
     pub(crate) autoconfig_request: Option<AutoconfigRequest>,
     /// The last account test outcome per account (0 = source), bound to the
     /// account identity it tested. Editing the account makes it inapplicable.
@@ -218,13 +233,20 @@ pub(crate) struct App {
     pub(crate) account_check_pending: Option<[String; 2]>,
     /// Engine install/check worker for the engine dialog.
     pub(crate) engine_setup_receiver: Option<Receiver<crate::ui::engine::EngineSetupMessage>>,
+    pub(crate) engine_setup_cancel: Option<Arc<AtomicBool>>,
     pub(crate) engine_setup_progress: Option<crate::engine_install::InstallProgress>,
     pub(crate) engine_setup_status: Option<(String, StatusSeverity)>,
+    pub(crate) engine_configuration_generation: u64,
+    pub(crate) engine_configuration_path: Option<String>,
+    pub(crate) engine_check_identity: Option<crate::ui::engine::EngineCheckIdentity>,
+    pub(crate) engine_presence_identity: Option<crate::ui::engine::EngineCheckIdentity>,
     /// What the automatic engine check found; drives the setup banner on
     /// Overview and Plan so a missing engine is visible before preflight.
     pub(crate) engine_presence: crate::ui::engine::EnginePresence,
     pub(crate) keyring_operation_receiver:
         Option<Receiver<crate::ui::keyring_ops::KeyringOperationResult>>,
+    pub(crate) keyring_credential_checks: [Option<KeyringCredentialCheck>; 2],
+    pub(crate) keyring_credential_check_pending: [Option<String>; 2],
     pub(crate) oauth_authorization_receiver: Option<Receiver<OAuthAuthorizationMessage>>,
     pub(crate) oauth_authorization_cancel: Option<Arc<AtomicBool>>,
     pub(crate) oauth_authorization_stage: Option<OAuthAuthorizationStage>,
@@ -235,9 +257,12 @@ pub(crate) struct App {
     pub(crate) oauth_registrations: crate::oauth_onboarding::ClientRegistrations,
     pub(crate) oauth_authorization_client_secret: SecretString,
     pub(crate) oauth_authorization_login_hint: String,
-    /// The account (side, user) the login hint was filled for. When the
-    /// panel targets another account the hint is refilled from it.
+    /// Account identity the login hint was filled for. When any part of
+    /// that identity changes, the hint is refilled from the mailbox user.
     pub(crate) oauth_authorization_hint_account: Option<(bool, String)>,
+    /// Incremented whenever an account identity is invalidated. OAuth
+    /// requests cannot become current again after an edit-and-revert cycle.
+    pub(crate) account_generations: [u64; 2],
     pub(crate) oauth_authorization_source: bool,
     pub(crate) oauth_authorization_redirect_uri: String,
     pub(crate) oauth_authorization_result: Option<OAuthAuthorizationResult>,
@@ -259,6 +284,9 @@ pub(crate) struct App {
     pub(crate) live_confirm_focus_requested: bool,
     pub(crate) live_confirmed: bool,
     pub(crate) live_confirmation_plan: Option<String>,
+    /// Extra acknowledgement when mailbox logins or authenticated INBOX
+    /// identity indicate the two endpoints may reach one physical mailbox.
+    pub(crate) mailbox_identity_acknowledged: bool,
     pub(crate) durability_error: bool,
     pub(crate) durability_recovery_pending: bool,
     pub(crate) stop_confirm_open: bool,
@@ -716,10 +744,8 @@ impl App {
         self.apply_provider_preset_with_auth(source, preset, None);
     }
 
-    /// Fill one account's server settings from a provider preset. Changing
-    /// the server or the sign-in method changes which account a credential
-    /// belongs to, so the account's credentials and test results are dropped
-    /// exactly as `set_account_auth` drops them.
+    /// Fill one account's settings from a provider preset. A provider, server
+    /// or sign-in change invalidates its credentials and test results.
     pub(crate) fn apply_provider_preset_with_auth(
         &mut self,
         source: bool,
@@ -728,6 +754,7 @@ impl App {
     ) {
         let defaults = preset.defaults();
         let new_auth = auth_override.unwrap_or(defaults.auth);
+        let provider_changed = self.effective_provider(source) != preset;
         let (host, port, tls, auth) = if source {
             (
                 &mut self.form.profile.source_host,
@@ -743,7 +770,8 @@ impl App {
                 &mut self.form.profile.destination_auth,
             )
         };
-        let identity_changed = account_endpoint_changed(host, auth, defaults.host, new_auth)
+        let identity_changed = provider_changed
+            || account_endpoint_changed(host, auth, defaults.host, new_auth)
             || (!host.trim().is_empty() && (port != defaults.port || tls != defaults.tls));
         *host = defaults.host.into();
         *port = defaults.port.into();
@@ -751,6 +779,11 @@ impl App {
         *auth = new_auth.into();
         if identity_changed {
             self.forget_account_credentials(source);
+        }
+        if source {
+            self.source_provider = preset;
+        } else {
+            self.destination_provider = preset;
         }
     }
 
@@ -780,10 +813,16 @@ impl App {
         self.verification_cursor = None;
         self.verification_cursor_stack.clear();
         self.active_view = WorkspaceView::Overview;
+        if let Some(cancel) = &self.capability_probe_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         self.capability_receiver = None;
+        self.capability_probe_cancel = None;
         self.capability_probe_request_id = None;
         self.capability_probe_fingerprint = None;
+        self.capability_probe_credential_fingerprint = None;
         self.capability_observation_fingerprint = None;
+        self.capability_observation_credential_fingerprint = None;
         // Selection changes must invalidate the throttled read-model refresh
         // immediately. Otherwise the header can render the new selection
         // while still holding the previous project's cached rows.
@@ -931,7 +970,9 @@ pub(crate) struct AutoconfigRequest {
     pub(crate) source: bool,
     pub(crate) user: String,
     pub(crate) provider: ProviderPreset,
-    pub(crate) domain: String,
+    pub(crate) email_domain: String,
+    pub(crate) lookup_domain: String,
+    pub(crate) account_generation: u64,
 }
 
 /// What testing an account established, for the exact identity it tested.

@@ -16,11 +16,12 @@ fn plan_workflow_step(
     assessment_complete: bool,
     dovecot: bool,
     account_test_current: bool,
+    plaintext_source_acknowledged: bool,
     live_preflight_current: bool,
 ) -> PlanWorkflowStep {
     if !assessment_complete {
         PlanWorkflowStep::Assess
-    } else if !dovecot && !account_test_current {
+    } else if !dovecot && !account_test_current && !plaintext_source_acknowledged {
         PlanWorkflowStep::TestAccounts
     } else if live_preflight_current {
         PlanWorkflowStep::StartLive
@@ -46,6 +47,9 @@ impl eframe::App for App {
     /// Runs before every frame and, unlike `ui`, also while the window is
     /// minimized or hidden, so a running migration keeps draining events.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !cfg!(test) {
+            self.refresh_engine_check_identity();
+        }
         self.poll();
         // Tests drive frames without a real engine on PATH; they set the
         // presence they need instead of spawning `imapsync --version`.
@@ -879,12 +883,20 @@ crate::ui::name_modal(ui, &modal_heading);
         let account_test_current = crate::controller::capability_observation_matches(
             self.capability_observation_fingerprint.as_deref(),
             &current_plan,
+            self.capability_observation_credential_fingerprint
+                .as_deref(),
+            &self.account_test_credential_fingerprint(),
         ) && self.source_capabilities.is_some()
-            && self.destination_capabilities.is_some();
+            && self.destination_capabilities.is_some()
+            && crate::controller::configuration_readiness_errors(&self.form).is_empty();
         plan_workflow_step(
-            !self.preflight.is_empty(),
+            !self.preflight.is_empty()
+                && crate::controller::configuration_readiness_errors(&self.form).is_empty(),
             self.form.engine() == core::Engine::Dovecot,
             account_test_current,
+            self.form.profile.source_tls == "plain"
+                && self.form.profile.allow_insecure_source_transport
+                && self.form.profile.destination_tls != "plain",
             self.current_dry_preflight_ready(),
         )
     }
@@ -925,7 +937,7 @@ crate::ui::name_modal(ui, &modal_heading);
                 PlanWorkflowStep::Assess => self.language.message("ui.assess-configuration"),
                 PlanWorkflowStep::TestAccounts => {
                     if self.capability_receiver.is_some() {
-                        self.language.message("ui.testing-accounts")
+                        self.language.text("Cancel account test")
                     } else {
                         self.language.message("ui.test-both-accounts")
                     }
@@ -938,27 +950,43 @@ crate::ui::name_modal(ui, &modal_heading);
             let in_flight = workflow_step == PlanWorkflowStep::TestAccounts
                 && self.capability_receiver.is_some();
             let clicked = if in_flight {
-                ui.add_enabled(false, egui::Button::new(label)).clicked()
+                ui.button(label).clicked()
             } else {
                 crate::ui::primary_button(ui, label).clicked()
             };
             if clicked {
-                match workflow_step {
-                    PlanWorkflowStep::Assess => self.assess_plan(),
-                    PlanWorkflowStep::TestAccounts => self.start_capability_probe(),
-                    PlanWorkflowStep::DryPreflight => {
-                        self.form.dry_run = true;
-                        self.start();
+                if in_flight {
+                    if let Some(cancel) = &self.capability_probe_cancel {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    PlanWorkflowStep::StartLive => {
-                        self.form.dry_run = false;
-                        self.start();
+                } else {
+                    match workflow_step {
+                        PlanWorkflowStep::Assess => self.assess_plan(),
+                        PlanWorkflowStep::TestAccounts => self.start_capability_probe(),
+                        PlanWorkflowStep::DryPreflight => {
+                            self.form.dry_run = true;
+                            self.start();
+                        }
+                        PlanWorkflowStep::StartLive => {
+                            self.form.dry_run = false;
+                            self.start();
+                        }
                     }
                 }
             }
         }
+        let workflow_hint = if workflow_step == PlanWorkflowStep::DryPreflight
+            && self.form.profile.source_tls == "plain"
+            && self.form.profile.allow_insecure_source_transport
+            && !self.form.profile.destination_tls.eq("plain")
+            && self.capability_observation_fingerprint.is_none()
+        {
+            "Account testing is unavailable over plaintext. Your explicit insecure-source acknowledgement lets you continue with a dry rehearsal; live migration still requires its separate cleartext confirmation."
+        } else {
+            Self::plan_workflow_hint(workflow_step)
+        };
         ui.label(
-            egui::RichText::new(self.language.text(Self::plan_workflow_hint(workflow_step)))
+            egui::RichText::new(self.language.text(workflow_hint))
                 .small()
                 .color(colors.text_secondary),
         );
@@ -1221,19 +1249,19 @@ mod workflow_tests {
     #[test]
     fn plan_actions_follow_assess_test_preflight_live_sequence() {
         assert_eq!(
-            plan_workflow_step(false, false, false, false),
+            plan_workflow_step(false, false, false, false, false),
             PlanWorkflowStep::Assess
         );
         assert_eq!(
-            plan_workflow_step(true, false, false, false),
+            plan_workflow_step(true, false, false, false, false),
             PlanWorkflowStep::TestAccounts
         );
         assert_eq!(
-            plan_workflow_step(true, false, true, false),
+            plan_workflow_step(true, false, true, false, false),
             PlanWorkflowStep::DryPreflight
         );
         assert_eq!(
-            plan_workflow_step(true, false, true, true),
+            plan_workflow_step(true, false, true, false, true),
             PlanWorkflowStep::StartLive
         );
     }
@@ -1241,7 +1269,7 @@ mod workflow_tests {
     #[test]
     fn local_dovecot_skips_unsupported_imap_probe_step() {
         assert_eq!(
-            plan_workflow_step(true, true, false, false),
+            plan_workflow_step(true, true, false, false, false),
             PlanWorkflowStep::DryPreflight
         );
     }

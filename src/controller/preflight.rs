@@ -5,7 +5,18 @@ use crate::{Form, core};
 pub(crate) struct CapabilityProbeResult {
     pub(crate) request_id: String,
     pub(crate) plan_fingerprint: String,
-    pub(crate) result: Result<(core::ServerCapabilities, core::ServerCapabilities), String>,
+    pub(crate) result:
+        Result<(core::ServerCapabilities, core::ServerCapabilities), AccountProbeError>,
+}
+
+/// Account-test failure metadata travels beside operator-facing detail so UI
+/// guidance never has to infer the failed side from host-name text.
+pub(crate) struct AccountProbeError {
+    pub(crate) side: Option<bool>,
+    pub(crate) provider: crate::ProviderPreset,
+    pub(crate) auth_method: String,
+    pub(crate) classification: crate::controller::failure::FailureClass,
+    pub(crate) detail: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +43,77 @@ impl PreflightCheckStatus {
 pub(crate) fn capability_observation_matches(
     observed_plan_fingerprint: Option<&str>,
     current_plan_fingerprint: &str,
+    observed_credential_fingerprint: Option<&str>,
+    current_credential_fingerprint: &str,
 ) -> bool {
     observed_plan_fingerprint == Some(current_plan_fingerprint)
+        && observed_credential_fingerprint == Some(current_credential_fingerprint)
+}
+
+/// Validate required local configuration without opening a network
+/// connection. Errors are suitable for the assessment checklist.
+pub(crate) fn configuration_readiness_errors(form: &Form) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (side, host, port, user, auth, password, credential_id, refresh_id) in [
+        (
+            "Source",
+            form.profile.source_host.trim(),
+            form.profile.source_port.trim(),
+            form.profile.source_user.trim(),
+            form.profile.source_auth.trim(),
+            form.source_password.as_str(),
+            form.profile.source_credential_id.trim(),
+            form.profile.source_oauth_refresh_credential_id.trim(),
+        ),
+        (
+            "Destination",
+            form.profile.destination_host.trim(),
+            form.profile.destination_port.trim(),
+            form.profile.destination_user.trim(),
+            form.profile.destination_auth.trim(),
+            form.destination_password.as_str(),
+            form.profile.destination_credential_id.trim(),
+            form.profile.destination_oauth_refresh_credential_id.trim(),
+        ),
+    ] {
+        if user.is_empty() {
+            errors.push(format!("{side}: mailbox username is required"));
+        } else if user.chars().any(char::is_control) {
+            errors.push(format!(
+                "{side}: mailbox username contains control characters"
+            ));
+        }
+        if host.is_empty() {
+            errors.push(format!("{side}: server hostname is required"));
+        } else if let Err(error) = crate::endpoint::parts(host, 993) {
+            errors.push(format!("{side}: invalid server endpoint ({error})"));
+        }
+        if !port.is_empty() && port.parse::<u16>().ok().is_none_or(|port| port == 0) {
+            errors.push(format!("{side}: port must be between 1 and 65535"));
+        }
+        let local_dovecot_destination =
+            side == "Destination" && form.engine() == core::Engine::Dovecot;
+        if !local_dovecot_destination {
+            if !matches!(auth, "password" | "oauth2") {
+                errors.push(format!("{side}: choose a supported authentication method"));
+            }
+            if auth == "password" && password.is_empty() && credential_id.is_empty() {
+                errors.push(format!(
+                    "{side}: enter a password or configure its saved credential"
+                ));
+            }
+            if auth == "oauth2"
+                && password.is_empty()
+                && credential_id.is_empty()
+                && refresh_id.is_empty()
+            {
+                errors.push(format!(
+                    "{side}: connect the account or configure its OAuth credential"
+                ));
+            }
+        }
+    }
+    errors
 }
 
 pub(crate) fn capability_probe_result_matches(
@@ -223,6 +303,16 @@ pub(crate) fn assess_plan(
             PreflightCheckStatus::from_condition(form.profile.source_tls != "plain"),
         ));
     }
+    let readiness_errors = configuration_readiness_errors(form);
+    checks.push((
+        "Configuration readiness".into(),
+        if readiness_errors.is_empty() {
+            "Required account fields, endpoints, credentials, and authentication settings are configured".into()
+        } else {
+            readiness_errors.join("; ")
+        },
+        PreflightCheckStatus::from_condition(readiness_errors.is_empty()),
+    ));
     checks
 }
 
@@ -597,7 +687,13 @@ mod tests {
         let result = CapabilityProbeResult {
             request_id: "request-a".into(),
             plan_fingerprint: "plan-a".into(),
-            result: Err("not used".into()),
+            result: Err(super::AccountProbeError {
+                side: None,
+                provider: crate::ProviderPreset::GenericImap,
+                auth_method: "unknown".into(),
+                classification: crate::controller::failure::FailureClass::Unknown,
+                detail: "not used".into(),
+            }),
         };
         assert!(capability_probe_result_matches(
             &result,
@@ -617,22 +713,45 @@ mod tests {
             "plan-a",
             "plan-b"
         ));
-        assert!(capability_observation_matches(Some("plan-a"), "plan-a"));
-        assert!(!capability_observation_matches(Some("plan-a"), "plan-b"));
-        assert!(!capability_observation_matches(None, "plan-a"));
+        assert!(capability_observation_matches(
+            Some("plan-a"),
+            "plan-a",
+            Some("credentials-a"),
+            "credentials-a"
+        ));
+        assert!(!capability_observation_matches(
+            Some("plan-a"),
+            "plan-a",
+            Some("credentials-a"),
+            "credentials-b"
+        ));
+        assert!(!capability_observation_matches(
+            Some("plan-a"),
+            "plan-b",
+            Some("credentials-a"),
+            "credentials-a"
+        ));
+        assert!(!capability_observation_matches(
+            None,
+            "plan-a",
+            Some("credentials-a"),
+            "credentials-a"
+        ));
     }
 
     #[test]
     fn assessment_keeps_local_checks_separate_from_network_readiness() {
         let form = Form::default();
         let checks = assess_plan(&form, false, None, None);
-        assert_eq!(checks.len(), 10);
+        assert_eq!(checks.len(), 11);
         assert_eq!(checks[0].0, "Source endpoint");
         assert_eq!(checks[1].0, "Destination endpoint");
         assert_eq!(checks[2].0, "Execution mode");
         assert_eq!(checks[0].2, PreflightCheckStatus::Blocked);
         assert_eq!(checks[1].2, PreflightCheckStatus::Blocked);
         assert_eq!(checks[4].2, PreflightCheckStatus::Passed);
+        assert_eq!(checks[10].0, "Configuration readiness");
+        assert_eq!(checks[10].2, PreflightCheckStatus::Blocked);
     }
 
     #[test]
@@ -643,14 +762,11 @@ mod tests {
         form.profile.source_host = "source.example".into();
         form.profile.destination_host = "destination.example".into();
         let checks = assess_plan(&form, false, None, None);
-        assert_eq!(
-            checks.last().map(|check| check.0.as_str()),
-            Some("Transport security")
-        );
-        assert_eq!(
-            checks.last().expect("transport check").2,
-            PreflightCheckStatus::Blocked
-        );
+        let transport = checks
+            .iter()
+            .find(|check| check.0 == "Transport security")
+            .expect("transport check");
+        assert_eq!(transport.2, PreflightCheckStatus::Blocked);
         assert_eq!(checks[2].2, PreflightCheckStatus::Passed);
     }
 

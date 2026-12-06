@@ -7,7 +7,10 @@ MailSwiftSync should earn a stable 1.0 label through evidence, not feature count
 Tagged releases are blocked unless the release environment supplies platform
 signing material. The workflow signs Linux checksums with the configured GPG
 key, signs Windows binaries with timestamped Authenticode, signs macOS
-binaries with Developer ID, and submits macOS archives to Apple notarization.
+binaries with Developer ID, and submits macOS archives and DMGs to Apple
+notarization. Stable releases also require embedded installer publisher
+trust anchors and the matching GPG public key; the quality gate blocks stable
+publication until they are configured.
 Required CI inputs are `RELEASE_GPG_PRIVATE_KEY_BASE64`,
 `RELEASE_GPG_KEY_ID`, `WINDOWS_SIGNING_CERT_BASE64`,
 `WINDOWS_SIGNING_CERT_PASSWORD`, `WINDOWS_TIMESTAMP_URL`,
@@ -16,9 +19,10 @@ Required CI inputs are `RELEASE_GPG_PRIVATE_KEY_BASE64`,
 `APPLE_TEAM_ID`. They are deployment secrets, not repository defaults; missing
 inputs intentionally fail the tag workflow instead of publishing unsigned
 artifacts. Preview tags may publish unsigned. The one-line installers verify
-publisher signatures against trust anchors embedded in the scripts; see
-[Release signing setup](distribution/RELEASE_SIGNING.md) for the secrets and
-the one-time anchor change.
+publisher signatures against trust anchors embedded in the scripts; stable
+installer runs fail closed when an anchor is absent. See
+[Release signing setup](distribution/RELEASE_SIGNING.md) for the required
+configuration.
 
 ## Linux distribution gate
 
@@ -871,7 +875,7 @@ An empty matrix is an explicit release blocker, not evidence of compatibility.
 3. Extend restartable verification staging to provider-specific recovery drills and qualify the UIDVALIDITY-bound Dovecot resume path and opt-in body-hash path against representative providers and large mailboxes.
 4. Add controller crash/restart, storage-fault, and cross-platform supervision
    tests against disposable servers.
-5. Publish signed native installers, upgrade/rollback guidance, and results
+5. Complete native-installer upgrade/rollback guidance and publish its results
    from representative large-scale migrations.
 6. Qualify a UIDVALIDITY-bound per-message transfer manifest for imapsync
    reconnect optimization, including folder rename, deletion, duplicate, and

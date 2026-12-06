@@ -3,7 +3,11 @@
 MailSwiftSync is the migration control plane. It does not bundle an IMAP
 engine or configure a mail server.
 
-## One-line install (recommended)
+## Desktop installation (recommended)
+
+Download the current release from [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases/latest): use the Windows setup executable, macOS DMG, or Debian package on Debian/Ubuntu. The macOS disk image contains a drag-and-drop `MailSwiftSync.app`; the Windows setup installs for the current user and creates a Start menu shortcut.
+
+## Command-line install (administrators and headless hosts)
 
 ```bash
 # Linux and macOS: installs to ~/.local/bin, no sudo
@@ -19,16 +23,23 @@ The installer picks the newest published build for the host, refuses it
 unless its SHA-256 matches the release's `.sha256` file, installs it for the
 current user, adds a menu or Start menu entry and a PATH entry (asking first),
 and offers to run `mailswiftsync install-engine` for the qualified imapsync.
-Where no build is published for the host it builds from source with Cargo.
-Options: `--dir`, `--version TAG`, `--no-engine`, `--no-desktop`,
-`--from-source`, and `--yes` to answer installer questions automatically
+It reports network, release metadata, authentication and unsupported-platform
+errors distinctly. It only compiles from source when explicitly passed
+`--from-source`.
+The Unix installer requires Perl with its core `JSON::PP` module to select
+release assets from GitHub's JSON metadata.
+Options: `--dir`, `--version TAG`, `--prerelease` (preview releases are
+excluded by default), `--no-engine`, `--no-desktop`, `--from-source`, and
+`--yes` to answer installer questions automatically
 (`sh -s -- --yes` when piping). Engine package installation can still require
 administrator authorization. The Windows script takes `-InstallDir`, `-Version`, `-NoEngine`,
 `-NoShortcut`, and `-Yes`. Rerun it to update.
 
-The checksum protects against a corrupted or truncated download, not against
-a compromised release. When you need signer verification, use the manual
-steps below.
+The release checksum detects download corruption. Stable CLI installations
+require a pinned publisher signature and are blocked until the installer
+trust anchor is configured. Preview builds require explicit `--prerelease`
+or `-Prerelease` opt-in and may be unsigned. For manual signer verification,
+use the steps below.
 
 ## Install a release archive
 
@@ -140,8 +151,9 @@ then, install the verified package files directly.
        directory. The distribution's own imapsync package is never installed.
        RHEL, CentOS Stream, Rocky and AlmaLinux need EPEL and CRB enabled;
        Arch should be up to date (`sudo pacman -Syu`).
-     - macOS: runs `brew install imapsync` (Homebrew builds it from the same
-       official tarball; no password needed).
+     - macOS: Homebrew provides the Perl dependencies; the installer runs the
+       SHA-256-pinned imapsync 2.314 script from MailSwiftSync's private engine
+       directory.
      - Windows: unpacks the verified portable engine into the private
        `engines` directory.
 
@@ -176,10 +188,12 @@ message-level reconciliation (metadata by default, optional bounded body
 hashing); it has not yet been qualified against live providers. Browser OAuth
 consent with PKCE for Google Workspace and Microsoft 365 is included (desktop
 and `mailswiftsync oauth-authorize`) but not yet qualified against live
-tenants; secret-safe remote Dovecot execution is not included. Portable release archives are signed when the release signing
-environment is configured; Linux releases include signed-checksum Debian and RPM
-packages for x86_64 and aarch64, while native Windows/macOS installer packages
-are not currently published.
+tenants; secret-safe remote Dovecot execution is not included. Tagged releases
+may include portable archives, Debian and RPM packages, Windows setup
+executables, and macOS DMGs. Publisher signatures are included only when the
+release signing environment is configured; stable CLI installer use remains
+blocked until its publisher trust anchors are pinned. Do not treat a checksum
+alone as independent publisher authentication.
 
 On macOS, process identity checks are deliberately conservative. If the
 native process query cannot prove that a recorded child is the expected
@@ -187,14 +201,15 @@ process, MailSwiftSync refuses to signal it and leaves the work for operator
 review. Use a Linux/Unix administration host for high-stakes migration
 windows when stronger process supervision is required.
 
-Release artifacts also carry GitHub build provenance and are published with a
-release manifest. Windows archives contain Authenticode-signed binaries and
-macOS archives contain Developer ID-signed binaries submitted to Apple
-notarization; Linux archives have detached GPG signatures for their checksums.
-The release signing key fingerprint must be obtained from the organization's
-separate trusted channel before `gpg --verify` is meaningful. If `gh
-attestation` is unavailable, retain the manifest, signatures, and checksum
-files with the installed archive for later independent review.
+Release artifacts are intended to carry GitHub build provenance and a release
+manifest. When signing is configured, Windows binaries use Authenticode,
+macOS apps use Developer ID signing and Apple notarization, and Linux checksums
+use detached GPG signatures. Verify that the specific release actually
+contains those artifacts before relying on them. Obtain the release signing
+key fingerprint from the organization's separate trusted channel before
+`gpg --verify` is meaningful. If `gh attestation` is unavailable, retain the
+manifest, signatures, and checksum files with the installed archive for later
+independent review.
 
 For Linux headless deployments, see the [container deployment guide](../container.md)
 and the [service-manager deployment guide](SERVICE.md).
