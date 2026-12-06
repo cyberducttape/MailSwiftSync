@@ -9,6 +9,32 @@ use crate::{Profile, bulk_import::BulkJob, core, effective_destination_tls, endp
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+/// Digest the durable effective plan for one mailbox. The control-plane
+/// worker approval and the lock-held execution recheck must use the same
+/// length-prefixed encoding of the shared plan plus row overrides.
+pub(crate) fn row_plan_sha256(config: Option<&str>, overrides: Option<&str>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"mailswiftsync-worker-plan-v1\0");
+    for field in [config, overrides] {
+        match field {
+            None => hasher.update([0]),
+            Some(text) => {
+                hasher.update([1]);
+                hasher.update((text.len() as u64).to_be_bytes());
+                hasher.update(text.as_bytes());
+            }
+        }
+    }
+    use std::fmt::Write as _;
+    hasher
+        .finalize()
+        .iter()
+        .fold(String::new(), |mut output, byte| {
+            let _ = write!(output, "{byte:02x}");
+            output
+        })
+}
+
 pub(crate) struct BatchProjectIdentity {
     pub(crate) name: String,
     pub(crate) source_endpoint: String,

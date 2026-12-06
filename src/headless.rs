@@ -906,6 +906,8 @@ pub(crate) fn headless_batch_execute_selected(
         None,
         None,
         None,
+        None,
+        None,
     )
 }
 
@@ -916,6 +918,8 @@ pub(crate) fn headless_worker_execute(
     state_path: &std::path::Path,
     project_id: &str,
     job_id: &str,
+    expected_plan_sha256: &str,
+    safe_deadline: std::time::Instant,
     acknowledge_destination_loss: bool,
     stop: &AtomicBool,
 ) -> Result<String, String> {
@@ -931,6 +935,8 @@ pub(crate) fn headless_worker_execute(
         None,
         None,
         Some(stop),
+        Some(expected_plan_sha256),
+        Some(safe_deadline),
     )
 }
 
@@ -950,6 +956,8 @@ fn headless_batch_execute_project(
         Some(project_id),
         None,
         Some(&mut instance_owned),
+        None,
+        None,
         None,
     ) {
         Err(_message) if instance_owned => Err(HeadlessBatchError::InstanceOwned),
@@ -993,6 +1001,8 @@ pub(crate) fn headless_cutover_batch_execute(
         None,
         None,
         Some((project_id, expected_stage)),
+        None,
+        None,
         None,
         None,
     )
@@ -1043,6 +1053,48 @@ pub(crate) fn validate_cutover_run_admission(
     Ok(())
 }
 
+fn ensure_worker_execution_window(
+    stop: Option<&AtomicBool>,
+    deadline: Option<std::time::Instant>,
+) -> Result<(), String> {
+    if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        return Err(STOPPED_BEFORE_COMPLETION.into());
+    }
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err("the worker lease safe execution window expired before engine startup".into());
+    }
+    Ok(())
+}
+
+/// Verify the approved digest against the durable row while the caller owns
+/// the ledger's exclusive instance lock.
+pub(crate) fn verify_worker_plan_digest(
+    store: &core::StateStore,
+    project_id: &str,
+    job_id: &str,
+    expected_digest: &str,
+) -> Result<(), String> {
+    let rows = store
+        .queue_plans(project_id, &[job_id.to_owned()])
+        .map_err(|error| {
+            format!("could not re-read the worker plan under the ledger lock: {error}")
+        })?;
+    let row = rows.first().ok_or_else(|| {
+        format!("the worker ledger has no mailbox {job_id} in project {project_id}")
+    })?;
+    let actual_digest = crate::controller::batch_admission::row_plan_sha256(
+        row.config.as_deref(),
+        row.row_overrides.as_deref(),
+    );
+    if actual_digest != expected_digest {
+        return Err(
+            "the local plan for this mailbox differs from the approved plan; no migration was started"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // Keeps the supervisor's typed ownership signal local.
 fn headless_batch_execute_selected_inner(
     state_path: &std::path::Path,
@@ -1055,6 +1107,8 @@ fn headless_batch_execute_selected_inner(
     cutover_guard: Option<(&str, core::CutoverStage)>,
     instance_owned: Option<&mut bool>,
     stop: Option<&AtomicBool>,
+    expected_plan_sha256: Option<&str>,
+    execution_deadline: Option<std::time::Instant>,
 ) -> Result<String, String> {
     let mut app = App::try_from_state_path_for_project(Some(state_path), queue_project_override)
         .map_err(|failure| failure.to_string())?;
@@ -1118,6 +1172,16 @@ fn headless_batch_execute_selected_inner(
     app.store
         .queue_durable_scan(&project_id, |row| queue_rows.push(row))
         .map_err(|error| error.to_string())?;
+    if let Some(expected_digest) = expected_plan_sha256 {
+        ensure_worker_execution_window(stop, execution_deadline)?;
+        let requested_ids =
+            requested_ids.ok_or("worker execution requires exactly one leased mailbox")?;
+        if requested_ids.len() != 1 {
+            return Err("worker execution requires exactly one leased mailbox".into());
+        }
+        let job_id = requested_ids.iter().next().expect("one requested mailbox");
+        verify_worker_plan_digest(&app.store, &project_id, job_id, expected_digest)?;
+    }
     if let Some(requested_ids) = requested_ids {
         let known = queue_rows
             .iter()
@@ -1188,6 +1252,7 @@ fn headless_batch_execute_selected_inner(
                 .into(),
         );
     }
+    ensure_worker_execution_window(stop, execution_deadline)?;
     app.form.dry_run = true;
     app.bulk_mode = BatchExecutionMode::Preflight;
     app.start_bulk();
@@ -1238,6 +1303,7 @@ fn headless_batch_execute_selected_inner(
     if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
         return Err(STOPPED_BEFORE_COMPLETION.into());
     }
+    ensure_worker_execution_window(stop, execution_deadline)?;
     app.form.dry_run = false;
     app.bulk_mode = BatchExecutionMode::Live;
     app.bulk_live_confirmed = true;
@@ -1617,7 +1683,7 @@ mod tests {
     use super::{
         HEADLESS_RUN_DETAIL_LOOKUP_FAILURE_PREFIX, MAX_HEADLESS_RUN_DETAIL_BYTES,
         last_durability_detail, last_verification_detail, latest_run_detail_suffix,
-        validate_cutover_run_admission,
+        validate_cutover_run_admission, verify_worker_plan_digest,
     };
     use crate::BoundedLineBuffer;
 
@@ -1702,6 +1768,70 @@ mod tests {
                 .unwrap_err()
                 .contains("in the future")
         );
+    }
+
+    #[test]
+    fn worker_plan_changed_after_approval_read_is_rejected_by_locked_recheck() {
+        let directory =
+            std::env::temp_dir().join(format!("mss-worker-plan-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let user = "person@example.test";
+        let config = format!(
+            r#"source_host = "source.example"
+destination_host = "destination.example"
+destination_user = "{user}"
+"#
+        );
+        let row = crate::core::QueueInsert {
+            source_mailbox: user.into(),
+            destination_mailbox: user.into(),
+            destination_identity: crate::core::destination_identity_from_parts(
+                user,
+                user,
+                "destination.example",
+                "",
+                "",
+            ),
+            config: config.clone(),
+            batch_plan_config: None,
+            row_overrides: None,
+            facts: crate::core::QueueRowFacts::default(),
+        };
+        let (project, ids) = store
+            .create_batch_queue(
+                "worker race",
+                "source.example",
+                "destination.example",
+                &[row],
+            )
+            .unwrap();
+        let approved = crate::controller::batch_admission::row_plan_sha256(Some(&config), None);
+
+        // Model a second controller changing the row after the approved
+        // digest was read but before this worker acquires its exclusive lock.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                r#"UPDATE mailbox_jobs SET row_overrides='destination_user = "changed@example.test"
+' WHERE id=?1"#,
+                [&ids[0]],
+            )
+            .unwrap();
+        let _exclusive = crate::process::acquire_instance_lock(&path).unwrap();
+        let error = verify_worker_plan_digest(&store, &project.id, &ids[0], &approved)
+            .expect_err("the lock-held recheck must refuse the changed plan");
+        assert!(error.contains("differs from the approved plan"), "{error}");
+        assert!(crate::process::acquire_instance_lock_classified(&path).is_err());
+        drop(store);
+        drop(_exclusive);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
