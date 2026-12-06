@@ -1157,14 +1157,10 @@ impl App {
                     return;
                 }
                 let new_auth: String = found.auth.into();
-                let authentication_changed = auth.trim() != new_auth.trim();
-                let identity_changed = authentication_changed
-                    || crate::ui::app_state::account_endpoint_changed(
-                        host,
-                        auth,
-                        &found.host,
-                        &new_auth,
-                    );
+                let identity_changed = host.trim() != found.host.trim()
+                    || port.trim() != found.port.trim()
+                    || tls.trim() != found.tls
+                    || auth.trim() != new_auth.trim();
                 *host = found.host.clone();
                 *port = found.port.clone();
                 *tls = found.tls.into();

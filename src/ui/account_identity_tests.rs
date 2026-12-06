@@ -332,12 +332,16 @@ fn discovery_result_for_an_edited_address_is_discarded() {
     assert!(app.form.profile.source_host.is_empty());
 
     // A result for the account as it still is applies, to that side only.
+    app.form.source_password = "typed-before-discovery".to_owned().into();
+    app.form.profile.source_credential_id = "saved-before-discovery".into();
     app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-3"));
     app.complete_autoconfig_lookup("lookup-3", false, "first.example", discovered());
     assert!(app.form.profile.destination_host.is_empty());
     app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-4"));
     app.complete_autoconfig_lookup("lookup-4", true, "first.example", discovered());
     assert_eq!(app.form.profile.source_host, "mail.first.example");
+    assert!(app.form.source_password.is_empty());
+    assert!(app.form.profile.source_credential_id.is_empty());
 }
 
 #[test]
