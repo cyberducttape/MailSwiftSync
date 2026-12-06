@@ -797,7 +797,8 @@ pub(crate) fn probe_tls_capabilities_with_transport(
         certificate_pin_sha256,
         &budget,
     )?;
-    complete_authenticated_imap_probe(
+    let peer_address = stream.sock.peer_ip();
+    let mut capabilities = complete_authenticated_imap_probe(
         stream,
         host,
         user,
@@ -806,7 +807,9 @@ pub(crate) fn probe_tls_capabilities_with_transport(
         greeting,
         &budget,
         body_hash_bound,
-    )
+    )?;
+    capabilities.peer_address = peer_address;
+    Ok(capabilities)
 }
 
 /// Authenticate an already TLS-protected connection and perform only the

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Each account card now says what is known about its sign-in: entered or
+  saved but not tested, testing, verified, or failed. Green is used only
+  after the account signed in to the configured mailbox (Test both
+  accounts, or a browser sign-in whose token refresh and IMAP sign-in
+  succeeded). A saved keyring ID alone no longer looks like a working
+  connection.
+- Credentials belong to one account. Choosing another provider or server,
+  or switching between password and OAuth sign-in, clears that account's
+  session password, saved keyring references, browser sign-in result and
+  earlier test outcome. The keyring entries themselves are kept.
+- The browser sign-in hint is filled from the account being connected, so
+  connecting the destination no longer suggests the source account. A
+  sign-in that finishes after the account, provider, tenant or client was
+  changed is discarded with a warning instead of reporting success.
+- A mail settings lookup is applied only to the account it was started for.
+  If the address or provider changed meanwhile, the result is discarded.
+- Test both accounts now compares the mailboxes the servers report, not
+  only their configured names. When both INBOXes report the same
+  UIDVALIDITY, UIDNEXT and message count, which happens when two host names
+  or ports (993 and 143) reach one mailbox, the new **Mailbox identity**
+  check is blocked and live migration refuses to start. Accounts on the same
+  server address are flagged for review only, since unrelated mailboxes
+  often share one.
+
 ## [0.1.0-alpha.5] - 2026-12-05
 
 Fourth technical preview, aimed at people moving their own mailbox: plain

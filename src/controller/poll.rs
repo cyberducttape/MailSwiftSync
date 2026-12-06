@@ -134,6 +134,7 @@ impl App {
             }
             WorkerPoll::Stopped => {
                 self.autoconfig_pending = None;
+                self.autoconfig_request = None;
                 self.set_status(
                     format!("Mail settings lookup {WORKER_STOPPED_UNEXPECTEDLY}."),
                     StatusSeverity::Error,
@@ -240,6 +241,7 @@ impl App {
             WorkerPoll::Stopped => {
                 self.capability_probe_request_id = None;
                 self.capability_probe_fingerprint = None;
+                self.account_check_pending = None;
                 self.set_status(
                     format!("Preflight discovery failed: capability {WORKER_STOPPED_UNEXPECTEDLY}"),
                     StatusSeverity::Error,
@@ -264,9 +266,18 @@ impl App {
                 });
             self.capability_probe_request_id = None;
             self.capability_probe_fingerprint = None;
+            if !matches {
+                self.account_check_pending = None;
+            }
             if matches {
                 match result.result {
                     Ok((source, destination)) => {
+                        if let Some([source_key, destination_key]) =
+                            self.account_check_pending.take()
+                        {
+                            self.record_account_check(true, &source_key, true);
+                            self.record_account_check(false, &destination_key, true);
+                        }
                         self.source_capabilities = Some(source);
                         self.destination_capabilities = Some(destination);
                         self.capability_observation_fingerprint = Some(result.plan_fingerprint);
@@ -277,6 +288,12 @@ impl App {
                         self.assess_plan();
                     }
                     Err(error) => {
+                        if let Some(keys) = self.account_check_pending.take()
+                            && let Some(Some(side)) = self.sign_in_failure_side(&error)
+                        {
+                            let key = &keys[usize::from(!side)];
+                            self.record_account_check(side, key, false);
+                        }
                         let message = match self.sign_in_failure_hint(&error) {
                             Some(hint) => format!("Preflight discovery failed: {error}. {hint}"),
                             None => format!("Preflight discovery failed: {error}"),

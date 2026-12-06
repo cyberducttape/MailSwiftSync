@@ -822,6 +822,8 @@ pub(crate) fn endpoint_cell(ui: &mut egui::Ui, host: &str, user: &str) {
 
 #[cfg(test)]
 mod accessibility_audit;
+#[cfg(test)]
+mod account_identity_tests;
 
 #[cfg(test)]
 mod dialog_reachability_tests {

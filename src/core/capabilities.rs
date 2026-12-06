@@ -37,6 +37,9 @@ pub struct ServerCapabilities {
     pub namespace: Option<NamespaceInfo>,
     /// Message count observed by the readiness probe, before any transfer.
     pub message_census: MessageCensus,
+    /// The address the probe actually connected to. Advisory only: unrelated
+    /// mailboxes routinely share a server address.
+    pub peer_address: Option<std::net::IpAddr>,
 }
 
 /// Messages (and, when the server reports RFC 8438 `STATUS SIZE`, bytes)
@@ -54,6 +57,19 @@ pub struct MessageCensus {
     /// verification was requested: they cannot be content-hashed, so the
     /// operator learns it before the transfer rather than after.
     pub oversized: OversizedCount,
+    /// INBOX `UIDVALIDITY`, `UIDNEXT` and `MESSAGES`, when the server
+    /// reported them. Two connections reporting the same non-empty INBOX
+    /// identity are almost certainly the same mailbox.
+    pub inbox_identity: Option<InboxIdentity>,
+}
+
+/// What a server reports about one account's INBOX that a copy elsewhere
+/// would not share: a server assigns UIDVALIDITY per mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboxIdentity {
+    pub uid_validity: u64,
+    pub uid_next: u64,
+    pub messages: u64,
 }
 
 /// Messages above the per-message body-hash bound, as the census found them.
@@ -136,6 +152,7 @@ impl ServerCapabilities {
             append_limit_bytes,
             namespace: None,
             message_census: MessageCensus::default(),
+            peer_address: None,
         }
     }
 

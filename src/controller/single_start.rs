@@ -171,6 +171,20 @@ impl App {
                 return;
             }
         }
+        if !self.form.dry_run
+            && let (Some(source), Some(destination)) = (
+                self.source_capabilities.as_ref(),
+                self.destination_capabilities.as_ref(),
+            )
+            && super::preflight::compare_mailbox_identity(source, destination)
+                == super::preflight::MailboxIdentity::Same
+        {
+            self.set_status(
+                "Live migration blocked: the account test found that source and destination are the same mailbox, reached through different server names or ports. Choose a different destination account.",
+                StatusSeverity::Error,
+            );
+            return;
+        }
         self.durability_error = false;
         self.durability_recovery_pending = false;
         if !self.form.dry_run {

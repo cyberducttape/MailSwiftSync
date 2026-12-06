@@ -177,6 +177,7 @@ impl App {
         self.capability_receiver = None;
         self.capability_probe_request_id = None;
         self.capability_probe_fingerprint = None;
+        self.account_check_pending = None;
         self.capability_observation_fingerprint = None;
         self.source_capabilities = None;
         self.destination_capabilities = None;
@@ -297,6 +298,10 @@ impl App {
         let plan_fingerprint = plan_fingerprint_digest(&self.form.plan_fingerprint());
         self.capability_probe_request_id = Some(request_id.clone());
         self.capability_probe_fingerprint = Some(plan_fingerprint.clone());
+        self.account_check_pending = Some([
+            self.account_identity_key(true),
+            self.account_identity_key(false),
+        ]);
         self.set_status(
             "Authenticating and inspecting IMAPS readiness…",
             StatusSeverity::Info,

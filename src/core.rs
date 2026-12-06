@@ -57,7 +57,7 @@ mod verification_limit;
 mod waves;
 mod webhook_outbox;
 pub use capabilities::{
-    MessageCensus, NamespaceEntry, NamespaceInfo, OversizedCount, ServerCapabilities,
+    InboxIdentity, MessageCensus, NamespaceEntry, NamespaceInfo, OversizedCount, ServerCapabilities,
 };
 pub(crate) use cutover::{CutoverStage, CutoverWorkflow, validate_cutover_run_stage};
 pub use engine::Engine;

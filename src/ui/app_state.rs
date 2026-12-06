@@ -207,6 +207,15 @@ pub(crate) struct App {
     pub(crate) autoconfig_receiver: Option<Receiver<AutoconfigLookup>>,
     /// Which account a pending lookup is for, so its card shows progress.
     pub(crate) autoconfig_pending: Option<bool>,
+    /// The account identity a pending lookup was started for. A result is
+    /// applied only while that account still has the same address and
+    /// provider; an edited address must never receive another domain's server.
+    pub(crate) autoconfig_request: Option<AutoconfigRequest>,
+    /// The last account test outcome per account (0 = source), bound to the
+    /// account identity it tested. Editing the account makes it inapplicable.
+    pub(crate) account_checks: [Option<AccountCheck>; 2],
+    /// Account identities captured when "Test both accounts" started.
+    pub(crate) account_check_pending: Option<[String; 2]>,
     /// Engine install/check worker for the engine dialog.
     pub(crate) engine_setup_receiver: Option<Receiver<crate::ui::engine::EngineSetupMessage>>,
     pub(crate) engine_setup_progress: Option<crate::engine_install::InstallProgress>,
@@ -226,6 +235,9 @@ pub(crate) struct App {
     pub(crate) oauth_registrations: crate::oauth_onboarding::ClientRegistrations,
     pub(crate) oauth_authorization_client_secret: SecretString,
     pub(crate) oauth_authorization_login_hint: String,
+    /// The account (side, user) the login hint was filled for. When the
+    /// panel targets another account the hint is refilled from it.
+    pub(crate) oauth_authorization_hint_account: Option<(bool, String)>,
     pub(crate) oauth_authorization_source: bool,
     pub(crate) oauth_authorization_redirect_uri: String,
     pub(crate) oauth_authorization_result: Option<OAuthAuthorizationResult>,
@@ -701,7 +713,21 @@ impl App {
     }
 
     pub(crate) fn apply_provider_preset(&mut self, source: bool, preset: ProviderPreset) {
+        self.apply_provider_preset_with_auth(source, preset, None);
+    }
+
+    /// Fill one account's server settings from a provider preset. Changing
+    /// the server or the sign-in method changes which account a credential
+    /// belongs to, so the account's credentials and test results are dropped
+    /// exactly as `set_account_auth` drops them.
+    pub(crate) fn apply_provider_preset_with_auth(
+        &mut self,
+        source: bool,
+        preset: ProviderPreset,
+        auth_override: Option<&str>,
+    ) {
         let defaults = preset.defaults();
+        let new_auth = auth_override.unwrap_or(defaults.auth);
         let (host, port, tls, auth) = if source {
             (
                 &mut self.form.profile.source_host,
@@ -717,10 +743,14 @@ impl App {
                 &mut self.form.profile.destination_auth,
             )
         };
+        let identity_changed = account_endpoint_changed(host, auth, defaults.host, new_auth);
         *host = defaults.host.into();
         *port = defaults.port.into();
         *tls = defaults.tls.into();
-        *auth = defaults.auth.into();
+        *auth = new_auth.into();
+        if identity_changed {
+            self.forget_account_credentials(source);
+        }
     }
 
     pub(crate) fn current_editable_project_id(&self) -> Option<&str> {
@@ -878,6 +908,36 @@ impl App {
             toml::to_string(&self.form.profile).unwrap_or_default()
         )
     }
+}
+
+/// Whether moving an account from one server and sign-in method to another
+/// changes which account its credentials belong to. Credentials entered
+/// before any server was chosen are not yet bound to a server.
+pub(crate) fn account_endpoint_changed(
+    old_host: &str,
+    old_auth: &str,
+    new_host: &str,
+    new_auth: &str,
+) -> bool {
+    let normalize = |host: &str| host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host_changed = !old_host.trim().is_empty() && normalize(old_host) != normalize(new_host);
+    host_changed || old_auth.trim() != new_auth.trim()
+}
+
+/// Who an autoconfig lookup was started for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AutoconfigRequest {
+    pub(crate) source: bool,
+    pub(crate) user: String,
+    pub(crate) provider: ProviderPreset,
+    pub(crate) domain: String,
+}
+
+/// What testing an account established, for the exact identity it tested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountCheck {
+    pub(crate) identity: String,
+    pub(crate) verified: bool,
 }
 
 /// A finished autoconfig lookup: which account it fills and what was found.

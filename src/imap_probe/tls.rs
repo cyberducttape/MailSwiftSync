@@ -23,6 +23,11 @@ impl DeadlineSocket {
         Self { tcp, deadline }
     }
 
+    /// The server address this connection reached.
+    pub(super) fn peer_ip(&self) -> Option<std::net::IpAddr> {
+        self.tcp.peer_addr().ok().map(|address| address.ip())
+    }
+
     fn check(&self) -> std::io::Result<()> {
         if Instant::now() >= self.deadline {
             return Err(std::io::Error::new(

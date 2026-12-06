@@ -6,6 +6,17 @@ use std::sync::{Arc, atomic::AtomicBool, mpsc};
 use super::app_state::{CredentialDeleteTarget, ManualOAuthRefreshResult};
 use super::keyring_ops::KeyringOperation;
 
+/// What is known about one account's sign-in, in the order a first-time
+/// user meets it. Derived from evidence, never from a keyring ID alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CredentialState {
+    NotConfigured,
+    SavedUntested,
+    Testing,
+    Verified,
+    Failed,
+}
+
 pub(crate) fn password_reveal_allowed(editable: bool, requested: bool) -> bool {
     editable && requested
 }
@@ -246,20 +257,16 @@ impl App {
         } else {
             !self.form.destination_password.is_empty()
         };
-        let stored_now = self
-            .oauth_authorization_result
+        let state = self.account_credential_state(source);
+        // A saved browser sign-in, tested or not, offers "Reconnect". A
+        // keyring ID only proposed when the panel opened is not one.
+        let proposed_only = self
+            .plan_oauth_prefilled_id
             .as_ref()
-            .is_some_and(|result| result.source == source && result.stored);
-        let verified_now = stored_now
-            && self
-                .oauth_authorization_result
-                .as_ref()
-                .is_some_and(|result| result.imap_authenticated);
-        let proposed_only = !stored_now
-            && self
-                .plan_oauth_prefilled_id
-                .as_ref()
-                .is_some_and(|(side, id)| *side == source && *id == refresh_id);
+            .is_some_and(|(side, id)| *side == source && *id == refresh_id)
+            && !self
+                .current_oauth_result(source)
+                .is_some_and(|result| result.stored);
         let connected = oauth && !refresh_id.is_empty() && !proposed_only;
         let saved_credential = !credential_id.is_empty() || connected;
         let missing = authorization_missing(false, saved_credential, session_secret);
@@ -268,21 +275,8 @@ impl App {
         } else {
             "destination-account"
         };
+        self.credential_state_label(ui, state, oauth, &refresh_id, &credential_id);
         if oauth {
-            if connected {
-                ui.label(
-                    RichText::new(
-                        language
-                            .text(if verified_now {
-                                "✓ Account connected · token refresh stored as {}"
-                            } else {
-                                "✓ Saved sign-in configured · keyring ID {}"
-                            })
-                            .replace("{}", &refresh_id),
-                    )
-                    .color(colors.success),
-                );
-            }
             if let Some((provider, provider_label)) = browser_oauth_provider(preset) {
                 let label = language
                     .text(if connected {
@@ -387,16 +381,6 @@ impl App {
             {
                 self.set_account_auth(source, "oauth2");
             }
-            if !credential_id.is_empty() && !session_secret {
-                ui.label(
-                    RichText::new(
-                        language
-                            .text("Saved credential configured; session password not required."),
-                    )
-                    .color(colors.success)
-                    .size(12.0),
-                );
-            }
         }
         if missing {
             // Guidance for the next step, not an error: it reads as one only
@@ -422,11 +406,59 @@ impl App {
         }
     }
 
-    /// What to try next when a server rejected an account's sign-in during
-    /// account testing. Most first-run rejections are an account password
-    /// used where the provider wants an app password, so name the provider's
-    /// requirement. Returns `None` for failures other than authentication.
-    pub(crate) fn sign_in_failure_hint(&self, error: &str) -> Option<&'static str> {
+    /// One line saying what is known about the account's sign-in. Green is
+    /// reserved for an account that passed a sign-in test as configured.
+    fn credential_state_label(
+        &self,
+        ui: &mut egui::Ui,
+        state: CredentialState,
+        oauth: bool,
+        refresh_id: &str,
+        credential_id: &str,
+    ) {
+        let language = self.language;
+        let colors = self.theme_colors();
+        let saved_id = if oauth && !refresh_id.is_empty() {
+            refresh_id
+        } else {
+            credential_id
+        };
+        let (text, color) = match state {
+            CredentialState::NotConfigured => return,
+            CredentialState::SavedUntested => (
+                if saved_id.is_empty() {
+                    language.text("Sign-in entered — not tested yet").to_owned()
+                } else {
+                    language
+                        .text("Sign-in saved (keyring ID {}) — not tested yet")
+                        .replace("{}", saved_id)
+                },
+                colors.text_secondary,
+            ),
+            CredentialState::Testing => (
+                language.text("Testing the connection…").to_owned(),
+                colors.text_secondary,
+            ),
+            CredentialState::Verified => (
+                language
+                    .text("✓ Account verified: signed in to this mailbox")
+                    .to_owned(),
+                colors.success,
+            ),
+            CredentialState::Failed => (
+                language
+                    .text("⚠ Sign-in failed or expired. Check the sign-in, then test again.")
+                    .to_owned(),
+                colors.danger,
+            ),
+        };
+        ui.label(RichText::new(text).color(color).size(12.0));
+    }
+
+    /// For an authentication failure, which account was refused: `Some(None)`
+    /// when the error does not name either account's server. `None` for
+    /// failures other than authentication.
+    pub(crate) fn sign_in_failure_side(&self, error: &str) -> Option<Option<bool>> {
         use crate::controller::failure::FailureClass;
         if crate::controller::failure::classify_error_for_provider("generic", error).class()
             != FailureClass::Authentication
@@ -440,11 +472,20 @@ impl App {
             !profile.source_host.trim().is_empty() && error.contains(profile.source_host.trim());
         // The probe prefixes its errors with the endpoint; without a match
         // the side is unknown and only the general hint applies.
-        let side = match (source_named, destination_named) {
+        Some(match (source_named, destination_named) {
             (true, false) => Some(true),
             (false, true) => Some(false),
             _ => None,
-        };
+        })
+    }
+
+    /// What to try next when a server rejected an account's sign-in during
+    /// account testing. Most first-run rejections are an account password
+    /// used where the provider wants an app password, so name the provider's
+    /// requirement. Returns `None` for failures other than authentication.
+    pub(crate) fn sign_in_failure_hint(&self, error: &str) -> Option<&'static str> {
+        let side = self.sign_in_failure_side(error)?;
+        let profile = &self.form.profile;
         let (preset, oauth) = match side {
             Some(source) => (
                 self.effective_provider(source),
@@ -480,25 +521,217 @@ impl App {
     }
 
     /// Switch one account between password and OAuth sign-in. A secret typed
-    /// for the other method never carries over.
+    /// for the other method, saved credential references and earlier test
+    /// results never carry over.
     pub(crate) fn set_account_auth(&mut self, source: bool, method: &str) {
-        let (auth, secret) = if source {
-            (
-                &mut self.form.profile.source_auth,
-                &mut self.form.source_password,
-            )
+        let auth = if source {
+            &mut self.form.profile.source_auth
         } else {
-            (
-                &mut self.form.profile.destination_auth,
-                &mut self.form.destination_password,
-            )
+            &mut self.form.profile.destination_auth
         };
         if auth.as_str() != method {
             *auth = method.to_owned();
-            *secret = SecretString::default();
+            self.forget_account_credentials(source);
         }
         if self.plan_oauth_connect_side == Some(source) {
             self.plan_oauth_connect_side = None;
+        }
+    }
+
+    /// Drop everything that authenticated one account: the session secret,
+    /// saved keyring references (the keyring entries themselves stay), the
+    /// OAuth sign-in result and any earlier account test. Called whenever
+    /// the account's server or sign-in method changes.
+    pub(crate) fn forget_account_credentials(&mut self, source: bool) {
+        let profile = &mut self.form.profile;
+        if source {
+            self.form.source_password = SecretString::default();
+            profile.source_credential_id.clear();
+            profile.source_oauth_refresh_credential_id.clear();
+        } else {
+            self.form.destination_password = SecretString::default();
+            profile.destination_credential_id.clear();
+            profile.destination_oauth_refresh_credential_id.clear();
+        }
+        if self
+            .plan_oauth_prefilled_id
+            .as_ref()
+            .is_some_and(|(side, _)| *side == source)
+        {
+            self.plan_oauth_prefilled_id = None;
+        }
+        if self
+            .oauth_authorization_result
+            .as_ref()
+            .is_some_and(|result| result.source == source)
+        {
+            self.oauth_authorization_result = None;
+        }
+        if self.plan_oauth_connect_side == Some(source) {
+            self.plan_oauth_connect_side = None;
+        }
+        if self
+            .oauth_authorization_hint_account
+            .as_ref()
+            .is_some_and(|(side, _)| *side == source)
+        {
+            self.oauth_authorization_hint_account = None;
+        }
+        self.account_checks[usize::from(!source)] = None;
+    }
+
+    /// Everything an account test of one account depends on, including a
+    /// digest of the session secret. Process-local; never persisted or shown.
+    pub(crate) fn account_identity_key(&self, source: bool) -> String {
+        let profile = &self.form.profile;
+        let (fields, secret) = if source {
+            (
+                [
+                    "source",
+                    profile.source_host.trim(),
+                    profile.source_port.trim(),
+                    profile.source_user.trim(),
+                    profile.source_tls.trim(),
+                    profile.source_auth.trim(),
+                    profile.source_credential_id.trim(),
+                    profile.source_oauth_refresh_credential_id.trim(),
+                    profile.source_ca_bundle.trim(),
+                    profile.source_certificate_pin_sha256.trim(),
+                ],
+                &self.form.source_password,
+            )
+        } else {
+            (
+                [
+                    "destination",
+                    profile.destination_host.trim(),
+                    profile.destination_port.trim(),
+                    profile.destination_user.trim(),
+                    profile.destination_tls.trim(),
+                    profile.destination_auth.trim(),
+                    profile.destination_credential_id.trim(),
+                    profile.destination_oauth_refresh_credential_id.trim(),
+                    profile.destination_ca_bundle.trim(),
+                    profile.destination_certificate_pin_sha256.trim(),
+                ],
+                &self.form.destination_password,
+            )
+        };
+        let mut digest = Sha256::new();
+        for value in fields {
+            digest.update(value.len().to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+        digest.update(secret.as_bytes());
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Record the outcome of an account test for the identities captured
+    /// when it started. A result for an account edited meanwhile is dropped.
+    pub(crate) fn record_account_check(&mut self, source: bool, tested: &str, verified: bool) {
+        if self.account_identity_key(source) != tested {
+            return;
+        }
+        self.account_checks[usize::from(!source)] = Some(crate::ui::app_state::AccountCheck {
+            identity: tested.to_owned(),
+            verified,
+        });
+    }
+
+    /// What is known about one account's sign-in. Only a successful test
+    /// against the configured mailbox makes an account verified; a saved
+    /// keyring reference alone does not.
+    pub(crate) fn account_credential_state(&self, source: bool) -> CredentialState {
+        let profile = &self.form.profile;
+        let (auth, credential_id, refresh_id, secret) = if source {
+            (
+                &profile.source_auth,
+                profile.source_credential_id.trim(),
+                profile.source_oauth_refresh_credential_id.trim(),
+                &self.form.source_password,
+            )
+        } else {
+            (
+                &profile.destination_auth,
+                profile.destination_credential_id.trim(),
+                profile.destination_oauth_refresh_credential_id.trim(),
+                &self.form.destination_password,
+            )
+        };
+        let oauth = auth_method_is_oauth(auth);
+        let proposed_only = self
+            .plan_oauth_prefilled_id
+            .as_ref()
+            .is_some_and(|(side, id)| *side == source && id.trim() == refresh_id)
+            && !self
+                .current_oauth_result(source)
+                .is_some_and(|result| result.stored);
+        let saved =
+            !credential_id.is_empty() || (oauth && !refresh_id.is_empty() && !proposed_only);
+        if !saved && secret.is_empty() {
+            return CredentialState::NotConfigured;
+        }
+        let authorizing = self.oauth_authorization_receiver.is_some()
+            && self.oauth_authorization_source == source;
+        if self.capability_receiver.is_some() || authorizing {
+            return CredentialState::Testing;
+        }
+        if let Some(check) = &self.account_checks[usize::from(!source)]
+            && check.identity == self.account_identity_key(source)
+        {
+            return if check.verified {
+                CredentialState::Verified
+            } else {
+                CredentialState::Failed
+            };
+        }
+        CredentialState::SavedUntested
+    }
+
+    /// The last OAuth result, only while it still describes this account as
+    /// currently configured (side, provider, tenant, client and mailbox).
+    pub(crate) fn current_oauth_result(
+        &self,
+        source: bool,
+    ) -> Option<&crate::ui::app_state::OAuthAuthorizationResult> {
+        let result = self.oauth_authorization_result.as_ref()?;
+        (result.source == source && result.marker == self.current_oauth_marker(source))
+            .then_some(result)
+    }
+
+    pub(crate) fn current_oauth_marker(&self, source: bool) -> String {
+        let tenant = if self.oauth_authorization_provider == "microsoft" {
+            self.oauth_authorization_tenant.as_str()
+        } else {
+            ""
+        };
+        oauth_authorization_marker(
+            &self.form,
+            source,
+            &self.oauth_authorization_provider,
+            tenant,
+            &self.oauth_authorization_client_id,
+        )
+    }
+
+    /// Fill the OAuth login hint from the account the panel now targets. A
+    /// hint edited for the same account is kept; another account's never is.
+    pub(crate) fn sync_oauth_login_hint(&mut self) {
+        let source = self.oauth_authorization_source;
+        let user = if source {
+            self.form.profile.source_user.trim()
+        } else {
+            self.form.profile.destination_user.trim()
+        }
+        .to_owned();
+        let target = (source, user.clone());
+        if self.oauth_authorization_hint_account.as_ref() != Some(&target) {
+            self.oauth_authorization_login_hint = user;
+            self.oauth_authorization_hint_account = Some(target);
         }
     }
 
@@ -507,11 +740,6 @@ impl App {
         if self.oauth_authorization_receiver.is_some() {
             return;
         }
-        if self.oauth_authorization_provider != provider
-            || self.oauth_authorization_source != source
-        {
-            self.oauth_authorization_result = None;
-        }
         self.oauth_authorization_source = source;
         if self.oauth_authorization_provider != provider {
             // A different provider's client ID never applies here.
@@ -519,9 +747,12 @@ impl App {
         }
         self.oauth_authorization_provider = provider.to_owned();
         self.prefill_oauth_registration();
-        if self.oauth_authorization_login_hint.trim().is_empty() {
-            self.oauth_authorization_login_hint = user.trim().to_owned();
+        // A result for another account, provider, tenant or client must not
+        // be shown on this card.
+        if self.current_oauth_result(source).is_none() {
+            self.oauth_authorization_result = None;
         }
+        self.sync_oauth_login_hint();
         let refresh_id = if source {
             &mut self.form.profile.source_oauth_refresh_credential_id
         } else {
@@ -651,12 +882,11 @@ impl App {
                         } else {
                             self.destination_provider = preset;
                         }
-                        self.apply_provider_preset(source, preset);
                         // Personal Gmail accounts cannot register an OAuth
                         // client; an app password is their practical route.
-                        if crate::provider::is_personal_google_address(user_text.as_str()) {
-                            self.set_account_auth(source, "password");
-                        }
+                        let auth = crate::provider::is_personal_google_address(user_text.as_str())
+                            .then_some("password");
+                        self.apply_provider_preset_with_auth(source, preset, auth);
                     }
                     EndpointSuggestion::Host(host) => {
                         let field = if source {
@@ -702,10 +932,32 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.autoconfig_receiver = Some(rx);
         self.autoconfig_pending = Some(source);
+        self.autoconfig_request = Some(self.autoconfig_identity(source, &domain));
         std::thread::spawn(move || {
             let result = crate::mail_autoconfig::discover(&domain);
             let _ = tx.send((source, domain, result));
         });
+    }
+
+    fn autoconfig_identity(
+        &self,
+        source: bool,
+        domain: &str,
+    ) -> crate::ui::app_state::AutoconfigRequest {
+        let (user, provider) = if source {
+            (&self.form.profile.source_user, self.source_provider)
+        } else {
+            (
+                &self.form.profile.destination_user,
+                self.destination_provider,
+            )
+        };
+        crate::ui::app_state::AutoconfigRequest {
+            source,
+            user: user.trim().to_owned(),
+            provider,
+            domain: domain.to_owned(),
+        }
     }
 
     pub(crate) fn complete_autoconfig_lookup(
@@ -714,6 +966,19 @@ impl App {
         domain: &str,
         result: Result<crate::mail_autoconfig::DiscoveredImap, String>,
     ) {
+        // Apply a lookup only to the account it was made for: an address or
+        // provider edited meanwhile must never receive another domain's
+        // server, and with it the credentials typed later.
+        let requested = self.autoconfig_request.take();
+        if requested.as_ref() != Some(&self.autoconfig_identity(source, domain)) {
+            self.set_status(
+                self.language.text(
+                    "The account changed while its mail settings were looked up. Look them up again.",
+                ),
+                StatusSeverity::Info,
+            );
+            return;
+        }
         match result {
             Ok(found) => {
                 let profile = &mut self.form.profile;
@@ -736,10 +1001,20 @@ impl App {
                 if !host.trim().is_empty() {
                     return;
                 }
+                let new_auth: String = found.auth.into();
+                let identity_changed = crate::ui::app_state::account_endpoint_changed(
+                    host,
+                    auth,
+                    &found.host,
+                    &new_auth,
+                );
                 *host = found.host.clone();
                 *port = found.port.clone();
                 *tls = found.tls.into();
-                *auth = found.auth.into();
+                *auth = new_auth;
+                if identity_changed {
+                    self.forget_account_credentials(source);
+                }
                 let text = self
                     .language
                     .message("ui.autoconfig-found")
@@ -896,6 +1171,9 @@ impl App {
         ctx: &egui::Context,
         fixed_side: Option<bool>,
     ) {
+        if self.oauth_authorization_receiver.is_none() {
+            self.sync_oauth_login_hint();
+        }
         if fixed_side.is_none() {
             ui.heading(self.language.message("ui.connect-provider-account"));
         }
@@ -1386,18 +1664,23 @@ impl App {
         result: crate::ui::app_state::OAuthAuthorizationResult,
     ) {
         let tenant = if self.oauth_authorization_provider == "microsoft" {
-            self.oauth_authorization_tenant.as_str()
+            self.oauth_authorization_tenant.trim().to_owned()
         } else {
-            ""
+            String::new()
         };
-        let current_marker = oauth_authorization_marker(
-            &self.form,
-            result.source,
-            &self.oauth_authorization_provider,
-            tenant,
-            &self.oauth_authorization_client_id,
-        );
-        if result.marker == current_marker && result.stored {
+        let current_marker = self.current_oauth_marker(result.source);
+        if result.marker != current_marker {
+            // The account, provider, tenant or client changed while the
+            // browser sign-in ran. Nothing of that sign-in describes the
+            // account as it is now configured.
+            self.set_status(
+                self.language
+                    .text("Account settings changed during sign-in. Connect the account again."),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
+        if result.stored {
             if result.source {
                 self.form.profile.source_auth = "oauth2".into();
                 self.form.source_password = SecretString::default();
@@ -1407,13 +1690,19 @@ impl App {
             }
         }
         let successful = result.refresh_tested && result.imap_authenticated;
-        if successful && result.marker == current_marker {
+        if result.stored {
+            // Only a refreshed token that also signed in to the configured
+            // mailbox verifies the account.
+            let identity = self.account_identity_key(result.source);
+            self.record_account_check(result.source, &identity, successful);
+        }
+        if successful {
             // Later accounts of this organization reuse the registration.
             self.oauth_registrations.remember(
                 &self.oauth_authorization_provider.clone(),
                 crate::oauth_onboarding::ClientRegistration {
                     client_id: self.oauth_authorization_client_id.trim().to_owned(),
-                    tenant: tenant.trim().to_owned(),
+                    tenant,
                 },
             );
             if let Err(error) = self.oauth_registrations.save() {
