@@ -1282,6 +1282,23 @@ mod tests {
     }
 
     #[test]
+    fn macos_wrapper_runs_the_pinned_private_script_not_the_brew_formula_binary() {
+        let directory = private_directory("macos-pinned-wrapper-test");
+        let formula_prefix = std::path::Path::new("/opt/homebrew/opt/imapsync");
+        let wrapper = super::install_macos_engine_wrapper(&directory, formula_prefix).unwrap();
+        let contents = std::fs::read_to_string(&wrapper).unwrap();
+        assert!(contents.contains("imapsync-2.314/imapsync"));
+        assert!(contents.contains("/opt/homebrew/opt/imapsync/libexec/lib/perl5"));
+        assert!(!contents.contains("exec imapsync "));
+        assert_eq!(super::SOURCE_TARBALL.file_name, "imapsync-2.314.tgz");
+        assert_eq!(
+            super::SOURCE_TARBALL.sha256,
+            "34e1715c6584889ff3bd9c0acc2fab254446282beda90c8e5a71a83b3a59dbca"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn script_routes_install_perl_modules_but_never_the_distro_imapsync() {
         use super::{manual_command, package_manager_argv};
         let tarball = std::path::Path::new("/unused/imapsync-2.314.tgz");

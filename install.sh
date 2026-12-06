@@ -191,6 +191,36 @@ detect_target() {
 # Query the release API and print a matching archive URL. Failures are
 # classified so a temporary API/network problem is never treated as an
 # unsupported platform.
+select_release_asset() {
+  # select_release_asset JSON_FILE ASSET_BASE WANTED_TAG ALLOW_PRERELEASE
+  perl -MJSON::PP -e '
+    use strict;
+    use warnings;
+    my ($path, $base, $wanted_tag, $allow_prerelease) = @ARGV;
+    open my $fh, "<", $path or die "metadata file could not be opened\n";
+    local $/;
+    my $data = decode_json(<$fh>);
+    my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
+    for my $release (@releases) {
+      die "invalid release object\n" unless ref($release) eq "HASH";
+      die "invalid release draft flag\n" unless exists $release->{draft};
+      next if $release->{draft};
+      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
+      next if !$allow_prerelease && ($release->{prerelease} || $release->{tag_name} !~ /\Av?\d+\.\d+\.\d+\z/);
+      next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
+      die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
+      for my $item (@{$release->{assets}}) {
+        die "invalid release asset\n" unless ref($item) eq "HASH";
+        next unless defined $item->{name} && !ref($item->{name});
+        next unless $item->{name} eq "$base.tar.gz" || $item->{name} eq "$base.zip";
+        next unless defined $item->{browser_download_url} && $item->{browser_download_url} =~ m{\Ahttps://[^\s]+\z};
+        print "$item->{browser_download_url}\n";
+        exit 0;
+      }
+    }
+  ' "$1" "$2" "$3" "$4" 2>/dev/null
+}
+
 find_asset_url() {
   asset="$1"
   if [ -n "$version" ]; then
@@ -241,32 +271,7 @@ find_asset_url() {
     release_lookup_failure="missing_json_parser"
     return 1
   fi
-  asset_url="$(perl -MJSON::PP -e '
-    use strict;
-    use warnings;
-    my ($path, $base, $wanted_tag, $allow_prerelease) = @ARGV;
-    open my $fh, "<", $path or die "metadata file could not be opened\n";
-    local $/;
-    my $data = decode_json(<$fh>);
-    my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
-    for my $release (@releases) {
-      die "invalid release object\n" unless ref($release) eq "HASH";
-      die "invalid release draft flag\n" unless exists $release->{draft};
-      next if $release->{draft};
-      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
-      next if !$allow_prerelease && ($release->{prerelease} || $release->{tag_name} !~ /\Av?\d+\.\d+\.\d+\z/);
-      next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
-      die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
-      for my $item (@{$release->{assets}}) {
-        die "invalid release asset\n" unless ref($item) eq "HASH";
-        next unless defined $item->{name} && !ref($item->{name});
-        next unless $item->{name} eq "$base.tar.gz" || $item->{name} eq "$base.zip";
-        next unless defined $item->{browser_download_url} && $item->{browser_download_url} =~ m{\Ahttps://[^\s]+\z};
-        print "$item->{browser_download_url}\n";
-        exit 0;
-      }
-    }
-  ' "$work/releases.json" "$asset" "$version" "$allow_prerelease" 2>/dev/null)" || {
+  asset_url="$(select_release_asset "$work/releases.json" "$asset" "$version" "$allow_prerelease")" || {
     release_lookup_failure="invalid_metadata"
     return 1
   }
