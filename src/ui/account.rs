@@ -1047,6 +1047,29 @@ impl App {
                     .color(self.theme_colors().text_secondary),
             );
         });
+        if let Some((suggested_source, username)) = self.autoconfig_username_suggestion.clone() {
+            if suggested_source == source {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        self.language
+                            .message("ui.autoconfig-username-suggestion")
+                            .replace("{username}", &username),
+                    );
+                    if ui
+                        .button(self.language.message("ui.use-suggested-username"))
+                        .clicked()
+                    {
+                        if source {
+                            self.form.profile.source_user = username;
+                        } else {
+                            self.form.profile.destination_user = username;
+                        }
+                        self.autoconfig_username_suggestion = None;
+                        self.forget_account_credentials(source);
+                    }
+                });
+            }
+        }
     }
 
     /// Ask the domain's own autoconfig endpoints for its IMAP settings on a
@@ -1055,11 +1078,12 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let request_id = uuid::Uuid::new_v4().to_string();
         let request = self.autoconfig_identity(source, &domain, &request_id);
+        let email = request.user.clone();
         self.autoconfig_receiver = Some(rx);
         self.autoconfig_pending = Some(source);
         self.autoconfig_request = Some(request);
         std::thread::spawn(move || {
-            let result = crate::mail_autoconfig::discover(&domain);
+            let result = crate::mail_autoconfig::discover(&domain, &email);
             let _ = tx.send((request_id, source, domain, result));
         });
     }
@@ -1136,6 +1160,28 @@ impl App {
         }
         match result {
             Ok(found) => {
+                if found.auth == "unsupported" {
+                    let methods = if found.unsupported_auth.is_empty() {
+                        "no authentication method was published".to_owned()
+                    } else {
+                        found.unsupported_auth.join(", ")
+                    };
+                    let message = self
+                        .language
+                        .message("ui.autoconfig-unsupported-auth")
+                        .replace("{methods}", &methods);
+                    self.set_status(message, StatusSeverity::Warning);
+                    return;
+                }
+                let username_suggestion = found.username.clone().filter(|suggestion| {
+                    let current = if source {
+                        &self.form.profile.source_user
+                    } else {
+                        &self.form.profile.destination_user
+                    };
+                    !suggestion.trim().is_empty()
+                        && !suggestion.eq_ignore_ascii_case(current.trim())
+                });
                 let profile = &mut self.form.profile;
                 let (host, port, tls, auth) = if source {
                     (
@@ -1168,6 +1214,8 @@ impl App {
                 if identity_changed {
                     self.forget_account_credentials(source);
                 }
+                self.autoconfig_username_suggestion =
+                    username_suggestion.map(|name| (source, name));
                 let text = self
                     .language
                     .message("ui.autoconfig-found")
@@ -1555,18 +1603,26 @@ impl App {
                 }
             ));
             ui.label(format!(
-                "{} {}",
-                if result.stored { "✓" } else { "○" },
-                self.language.message("ui.oauth-authorization-stored")
+                "{}: {}",
+                self.language.message("ui.oauth-authorization-stored"),
+                if result.stored {
+                    self.language.message("ui.saved")
+                } else {
+                    self.language.message("ui.not-saved")
+                },
             ));
             ui.label(format!(
-                "{} {}",
-                if result.refresh_tested { "✓" } else { "○" },
-                self.language.message("ui.oauth-token-refresh-tested")
+                "{}: {}",
+                self.language.message("ui.oauth-token-refresh-tested"),
+                if result.refresh_tested {
+                    self.language.message("ui.tested")
+                } else {
+                    self.language.message("ui.not-tested")
+                },
             ));
             ui.label(format!(
                 "{} {} · {}",
-                if result.imap_authenticated {
+                if result.imap_authenticated && !stale {
                     "✓"
                 } else {
                     "○"

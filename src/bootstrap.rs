@@ -495,6 +495,7 @@ impl App {
             autoconfig_receiver: None,
             autoconfig_pending: None,
             autoconfig_request: None,
+            autoconfig_username_suggestion: None,
             account_checks: [None, None],
             account_check_pending: None,
             engine_setup_receiver: None,

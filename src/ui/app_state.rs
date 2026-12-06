@@ -226,6 +226,8 @@ pub(crate) struct App {
     /// normalized mail domains and generation. Results from an earlier edit
     /// are stale even when the account is later changed back.
     pub(crate) autoconfig_request: Option<AutoconfigRequest>,
+    /// Published login name awaiting explicit operator confirmation.
+    pub(crate) autoconfig_username_suggestion: Option<(bool, String)>,
     /// The last account test outcome per account (0 = source), bound to the
     /// account identity it tested. Editing the account makes it inapplicable.
     pub(crate) account_checks: [Option<AccountCheck>; 2],

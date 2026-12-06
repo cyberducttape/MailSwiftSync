@@ -310,6 +310,8 @@ fn discovered() -> Result<crate::mail_autoconfig::DiscoveredImap, String> {
         port: "993".into(),
         tls: "imaps",
         auth: "password",
+        username: None,
+        unsupported_auth: Vec::new(),
     })
 }
 
@@ -369,4 +371,28 @@ fn discovery_result_requires_the_same_request_and_project() {
     assert!(app.form.profile.source_host.is_empty());
     assert!(app.autoconfig_request.is_none());
     assert_eq!(app.autoconfig_pending, None);
+}
+
+#[test]
+fn discovered_username_is_presented_for_confirmation_and_unknown_auth_is_rejected() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "alice@example.org".into();
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "example.org", "username-1"));
+    let mut suggestion = discovered().unwrap();
+    suggestion.username = Some("alice".into());
+    app.complete_autoconfig_lookup("username-1", true, "example.org", Ok(suggestion));
+    assert_eq!(app.form.profile.source_user, "alice@example.org");
+    assert_eq!(
+        app.autoconfig_username_suggestion,
+        Some((true, "alice".into()))
+    );
+
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "example.org", "unsupported-1"));
+    let original_host = app.form.profile.source_host.clone();
+    let mut unsupported = discovered().unwrap();
+    unsupported.auth = "unsupported";
+    unsupported.unsupported_auth = vec!["SCRAM-SHA-256".into()];
+    app.complete_autoconfig_lookup("unsupported-1", true, "example.org", Ok(unsupported));
+    assert_eq!(app.form.profile.source_host, original_host);
 }
