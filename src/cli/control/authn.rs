@@ -7,10 +7,11 @@
 
 use argon2::{Argon2, PasswordHasher as _, PasswordVerifier as _};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use crossbeam_channel::{Sender, TrySendError, bounded};
 use ring::rand::SecureRandom as _;
 use sha2::Digest as _;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -149,11 +150,11 @@ const MAX_PASSWORD_RATE_KEYS: usize = 4096;
 struct PasswordJob {
     password: Zeroizing<String>,
     stored: String,
-    result: mpsc::SyncSender<bool>,
+    result: Sender<bool>,
 }
 
 struct PasswordPool {
-    sender: mpsc::SyncSender<PasswordJob>,
+    sender: Sender<PasswordJob>,
 }
 
 #[derive(Clone, Copy)]
@@ -178,7 +179,7 @@ pub(super) fn verify_password_admitted(
         .get_or_init(create_password_pool)
         .as_ref()
         .map_err(|error| PasswordAdmissionError::Internal(error.clone()))?;
-    let (result, receiver) = mpsc::sync_channel(1);
+    let (result, receiver) = bounded(1);
     pool.sender
         .try_send(PasswordJob {
             password: Zeroizing::new(password.to_owned()),
@@ -186,8 +187,8 @@ pub(super) fn verify_password_admitted(
             result,
         })
         .map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => PasswordAdmissionError::Busy,
-            mpsc::TrySendError::Disconnected(_) => PasswordAdmissionError::Internal(
+            TrySendError::Full(_) => PasswordAdmissionError::Busy,
+            TrySendError::Disconnected(_) => PasswordAdmissionError::Internal(
                 "the password verification workers stopped".to_owned(),
             ),
         })?;
@@ -215,18 +216,14 @@ pub(super) fn equalize_password_timing_admitted(
 }
 
 fn create_password_pool() -> Result<PasswordPool, String> {
-    let (sender, receiver) = mpsc::sync_channel::<PasswordJob>(PASSWORD_QUEUE);
-    let receiver = std::sync::Arc::new(Mutex::new(receiver));
+    let (sender, receiver) = bounded::<PasswordJob>(PASSWORD_QUEUE);
     for index in 0..PASSWORD_WORKERS {
-        let receiver = std::sync::Arc::clone(&receiver);
+        let receiver = receiver.clone();
         std::thread::Builder::new()
             .name(format!("password-verifier-{index}"))
             .spawn(move || {
                 loop {
-                    let job = {
-                        let receiver = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
-                        receiver.recv()
-                    };
+                    let job = receiver.recv();
                     let Ok(job) = job else { break };
                     let verified = verify_password(job.password.as_str(), &job.stored);
                     let _ = job.result.send(verified);
