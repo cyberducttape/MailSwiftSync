@@ -1564,7 +1564,12 @@ struct WorkerResult {
     detail: String,
 }
 
-pub(super) fn validate_result(result: &serde_json::Value, max_bytes: usize) -> StoreResult<String> {
+pub(super) fn validate_result(
+    result: &serde_json::Value,
+    max_bytes: usize,
+    expected_job_id: &str,
+    expected_revision: i64,
+) -> StoreResult<String> {
     let document = WorkerResult::deserialize(result).map_err(|error| {
         StoreError::Invalid(format!(
             "the result must hold only job_id, plan_revision, and detail ({error})"
@@ -1576,8 +1581,19 @@ pub(super) fn validate_result(result: &serde_json::Value, max_bytes: usize) -> S
             "the result plan revision must be positive".into(),
         ));
     }
-    let text =
-        serde_json::to_string(result).map_err(|error| StoreError::Invalid(error.to_string()))?;
+    if document.job_id != expected_job_id || document.plan_revision != expected_revision {
+        return Err(StoreError::Invalid(
+            "the result identity does not match the leased assignment".into(),
+        ));
+    }
+    // Serialize a canonical identity using values read from the assignment row.
+    let canonical = serde_json::json!({
+        "job_id": expected_job_id,
+        "plan_revision": expected_revision,
+        "detail": document.detail,
+    });
+    let text = serde_json::to_string(&canonical)
+        .map_err(|error| StoreError::Invalid(error.to_string()))?;
     if text.len() > max_bytes {
         return Err(StoreError::Invalid(format!(
             "the result exceeds {max_bytes} bytes"
