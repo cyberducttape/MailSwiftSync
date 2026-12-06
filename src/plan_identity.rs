@@ -119,6 +119,13 @@ fn file_content_identity_uncached(path: &Path) -> String {
 
 fn executable_file_key(path: &Path) -> Option<ExecutableFileKey> {
     let metadata = std::fs::metadata(path).ok()?;
+    executable_file_key_from_metadata(path, &metadata)
+}
+
+fn executable_file_key_from_metadata(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> Option<ExecutableFileKey> {
     let modified_nanos = metadata
         .modified()
         .ok()
@@ -220,7 +227,7 @@ pub(crate) fn configured_file_content_identity(path: &str) -> String {
         {
             return identity;
         }
-        let identity = configured_file_identity_uncached(path);
+        let identity = configured_file_identity_uncached(path, &key);
         if settled && identity.starts_with("sha256:") {
             let mut entries = cache
                 .lock()
@@ -234,8 +241,15 @@ pub(crate) fn configured_file_content_identity(path: &str) -> String {
     }
 }
 
-fn configured_file_identity_uncached(path: &Path) -> String {
-    let mut file = match std::fs::File::open(path) {
+fn configured_file_identity_uncached(path: &Path, expected_key: &ExecutableFileKey) -> String {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = match options.open(path) {
         Ok(file) => file,
         Err(error) => return format!("unavailable:{:?}", error.kind()),
     };
@@ -247,6 +261,9 @@ fn configured_file_identity_uncached(path: &Path) -> String {
     }
     if metadata.len() > MAX_CONFIGURED_ARTIFACT_BYTES {
         return format!("unavailable:too-large:{}", metadata.len());
+    }
+    if executable_file_key_from_metadata(path, &metadata).as_ref() != Some(expected_key) {
+        return "unavailable:changed-before-read".into();
     }
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -265,10 +282,10 @@ fn configured_file_identity_uncached(path: &Path) -> String {
         }
         hasher.update(&buffer[..count]);
     }
-    if file
-        .metadata()
-        .is_ok_and(|after| after.len() != metadata.len())
-    {
+    let Ok(after) = file.metadata() else {
+        return "unavailable:metadata".into();
+    };
+    if executable_file_key_from_metadata(path, &after).as_ref() != Some(expected_key) {
         return "unavailable:changed-during-read".into();
     }
     format!(
