@@ -129,9 +129,8 @@ impl App {
         }
         self.poll_engine_setup();
         match poll_worker(&mut self.autoconfig_receiver) {
-            WorkerPoll::Ready((source, domain, result)) => {
-                self.autoconfig_pending = None;
-                self.complete_autoconfig_lookup(source, &domain, result);
+            WorkerPoll::Ready((request_id, source, domain, result)) => {
+                self.complete_autoconfig_lookup(&request_id, source, &domain, result);
             }
             WorkerPoll::Stopped => {
                 self.autoconfig_pending = None;

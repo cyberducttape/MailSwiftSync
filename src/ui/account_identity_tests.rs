@@ -2,7 +2,7 @@
 //! test outcomes belong to one account and never carry over to another.
 
 use super::account::CredentialState;
-use super::app_state::{AccountCheck, AutoconfigRequest, OAuthAuthorizationResult};
+use super::app_state::{AccountCheck, OAuthAuthorizationResult};
 use crate::App;
 use crate::provider::ProviderPreset;
 use crate::ui::StatusSeverity;
@@ -84,6 +84,7 @@ fn login_hint_follows_the_account_being_connected() {
 
     app.open_card_oauth_connect(true, "google", "old.person@gmail.com");
     assert_eq!(app.oauth_authorization_login_hint, "old.person@gmail.com");
+    app.oauth_authorization_login_hint = "source-alias@gmail.com".into();
 
     // The destination card never suggests the source account.
     app.open_card_oauth_connect(false, "google", "new.person@gmail.com");
@@ -102,7 +103,7 @@ fn login_hint_follows_the_account_being_connected() {
     // The shared panel's side switch does the same.
     app.oauth_authorization_source = true;
     app.sync_oauth_login_hint();
-    assert_eq!(app.oauth_authorization_login_hint, "old.person@gmail.com");
+    assert_eq!(app.oauth_authorization_login_hint, "source-alias@gmail.com");
 }
 
 #[test]
@@ -257,6 +258,10 @@ fn changing_provider_drops_the_old_accounts_credentials() {
     );
 
     // Another provider is another server: nothing carries over.
+    app.form.profile.source_auth = "oauth2".into();
+    app.form.profile.source_oauth_refresh_credential_id = "saved-refresh".into();
+    app.oauth_keyring_draft[0] = Some("draft-refresh".into());
+    app.oauth_authorization_result = Some(oauth_result(app, true, true, true));
     app.apply_provider_preset(true, ProviderPreset::Microsoft365);
     assert!(app.form.source_password.is_empty());
     assert!(app.form.profile.source_credential_id.is_empty());
@@ -266,6 +271,8 @@ fn changing_provider_drops_the_old_accounts_credentials() {
             .source_oauth_refresh_credential_id
             .is_empty()
     );
+    assert!(app.oauth_keyring_draft[0].is_none());
+    assert!(app.oauth_authorization_result.is_none());
     assert!(app.account_checks[0].is_none());
     assert_eq!(
         app.account_credential_state(true),
@@ -284,15 +291,15 @@ fn changing_provider_drops_the_old_accounts_credentials() {
 }
 
 #[test]
-fn a_password_typed_before_choosing_a_server_with_the_same_method_is_kept() {
+fn choosing_a_provider_after_entering_a_password_requires_reentry() {
     let mut test = TestApp::new();
     let app = &mut test.app;
     assert!(app.form.profile.destination_host.trim().is_empty());
     app.form.profile.destination_auth = "password".into();
     app.form.destination_password = "typed-first".to_owned().into();
     app.apply_provider_preset(false, ProviderPreset::ICloud);
-    assert!(!app.form.destination_password.is_empty());
-    // A preset that signs in with OAuth drops it.
+    assert!(app.form.destination_password.is_empty());
+    // A preset that signs in with OAuth also leaves no password credential.
     app.apply_provider_preset(false, ProviderPreset::Microsoft365);
     assert!(app.form.destination_password.is_empty());
 }
@@ -311,51 +318,51 @@ fn discovery_result_for_an_edited_address_is_discarded() {
     let mut test = TestApp::new();
     let app = &mut test.app;
     app.form.profile.source_user = "person@first.example".into();
-    app.autoconfig_request = Some(AutoconfigRequest {
-        source: true,
-        user: "person@first.example".into(),
-        provider: app.source_provider,
-        email_domain: "first.example".into(),
-        lookup_domain: "first.example".into(),
-        account_generation: app.account_generations[0],
-    });
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-1"));
     app.form.profile.source_user = "person@second.example".into();
-    app.complete_autoconfig_lookup(true, "first.example", discovered());
+    app.complete_autoconfig_lookup("lookup-1", true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
     assert!(app.autoconfig_request.is_none());
 
     // A changed provider choice also discards it.
     app.form.profile.source_user = "person@first.example".into();
-    app.autoconfig_request = Some(AutoconfigRequest {
-        source: true,
-        user: "person@first.example".into(),
-        provider: ProviderPreset::Fastmail,
-        email_domain: "first.example".into(),
-        lookup_domain: "first.example".into(),
-        account_generation: app.account_generations[0],
-    });
-    app.complete_autoconfig_lookup(true, "first.example", discovered());
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-2"));
+    app.source_provider = ProviderPreset::Fastmail;
+    app.complete_autoconfig_lookup("lookup-2", true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
 
     // A result for the account as it still is applies, to that side only.
-    app.autoconfig_request = Some(AutoconfigRequest {
-        source: true,
-        user: "person@first.example".into(),
-        provider: app.source_provider,
-        email_domain: "first.example".into(),
-        lookup_domain: "first.example".into(),
-        account_generation: app.account_generations[0],
-    });
-    app.complete_autoconfig_lookup(false, "first.example", discovered());
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-3"));
+    app.complete_autoconfig_lookup("lookup-3", false, "first.example", discovered());
     assert!(app.form.profile.destination_host.is_empty());
-    app.autoconfig_request = Some(AutoconfigRequest {
-        source: true,
-        user: "person@first.example".into(),
-        provider: app.source_provider,
-        email_domain: "first.example".into(),
-        lookup_domain: "first.example".into(),
-        account_generation: app.account_generations[0],
-    });
-    app.complete_autoconfig_lookup(true, "first.example", discovered());
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-4"));
+    app.complete_autoconfig_lookup("lookup-4", true, "first.example", discovered());
     assert_eq!(app.form.profile.source_host, "mail.first.example");
+}
+
+#[test]
+fn discovery_result_requires_the_same_request_and_project() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.selected_project_id = Some("project-a".into());
+    app.form.profile.source_user = "person@first.example".into();
+    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-current"));
+    app.autoconfig_pending = Some(true);
+
+    // A late response from a replaced request cannot clear the newer request.
+    app.complete_autoconfig_lookup("lookup-old", true, "first.example", discovered());
+    assert!(app.form.profile.source_host.is_empty());
+    assert_eq!(
+        app.autoconfig_request.as_ref().unwrap().request_id,
+        "lookup-current"
+    );
+    assert_eq!(app.autoconfig_pending, Some(true));
+
+    // A project switch invalidates the request even when its mailbox fields
+    // happen to be identical in both projects.
+    app.selected_project_id = Some("project-b".into());
+    app.complete_autoconfig_lookup("lookup-current", true, "first.example", discovered());
+    assert!(app.form.profile.source_host.is_empty());
+    assert!(app.autoconfig_request.is_none());
+    assert_eq!(app.autoconfig_pending, None);
 }

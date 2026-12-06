@@ -849,7 +849,20 @@ impl App {
         .to_owned();
         let target = (source, self.oauth_hint_identity(source));
         if self.oauth_authorization_hint_account.as_ref() != Some(&target) {
-            self.oauth_authorization_login_hint = user;
+            if let Some((previous_source, previous_identity)) =
+                self.oauth_authorization_hint_account.take()
+            {
+                self.oauth_authorization_login_hints[usize::from(!previous_source)] = Some((
+                    previous_identity,
+                    self.oauth_authorization_login_hint.clone(),
+                ));
+            }
+            let index = usize::from(!source);
+            self.oauth_authorization_login_hint = self.oauth_authorization_login_hints[index]
+                .as_ref()
+                .filter(|(identity, _)| identity == &target.1)
+                .map(|(_, hint)| hint.clone())
+                .unwrap_or(user);
             self.oauth_authorization_hint_account = Some(target);
         }
     }
@@ -1040,26 +1053,36 @@ impl App {
     /// worker thread. Runs only on the operator's click.
     fn start_autoconfig_lookup(&mut self, source: bool, domain: String) {
         let (tx, rx) = std::sync::mpsc::channel();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let request = self.autoconfig_identity(source, &domain, &request_id);
         self.autoconfig_receiver = Some(rx);
         self.autoconfig_pending = Some(source);
-        self.autoconfig_request = Some(self.autoconfig_identity(source, &domain));
+        self.autoconfig_request = Some(request);
         std::thread::spawn(move || {
             let result = crate::mail_autoconfig::discover(&domain);
-            let _ = tx.send((source, domain, result));
+            let _ = tx.send((request_id, source, domain, result));
         });
     }
 
-    fn autoconfig_identity(
+    pub(crate) fn autoconfig_identity(
         &self,
         source: bool,
         domain: &str,
+        request_id: &str,
     ) -> crate::ui::app_state::AutoconfigRequest {
         let user = if source {
             &self.form.profile.source_user
         } else {
             &self.form.profile.destination_user
         };
+        let project_id = self
+            .current_editable_project_id()
+            .map(str::to_owned)
+            .or_else(|| self.selected_project_id.clone());
         crate::ui::app_state::AutoconfigRequest {
+            request_id: request_id.to_owned(),
+            project_id,
+            account_configuration_fingerprint: self.autoconfig_account_fingerprint(source),
             source,
             user: user.trim().to_owned(),
             provider: self.effective_provider(source),
@@ -1069,8 +1092,28 @@ impl App {
         }
     }
 
+    /// A nonpersistent digest of every account setting that can affect
+    /// discovery result applicability. The account generation also prevents
+    /// an edit-and-revert cycle from making an old result current again.
+    fn autoconfig_account_fingerprint(&self, source: bool) -> String {
+        let mut digest = Sha256::new();
+        digest.update(self.account_identity_key(source));
+        digest.update(
+            self.effective_provider(source)
+                .qualification_id()
+                .as_bytes(),
+        );
+        digest.update(self.account_generations[usize::from(!source)].to_le_bytes());
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     pub(crate) fn complete_autoconfig_lookup(
         &mut self,
+        request_id: &str,
         source: bool,
         domain: &str,
         result: Result<crate::mail_autoconfig::DiscoveredImap, String>,
@@ -1078,14 +1121,17 @@ impl App {
         // Apply a lookup only to the account it was made for: an address or
         // provider edited meanwhile must never receive another domain's
         // server, and with it the credentials typed later.
-        let requested = self.autoconfig_request.take();
-        if requested.as_ref() != Some(&self.autoconfig_identity(source, domain)) {
-            self.set_status(
-                self.language.text(
-                    "The account changed while its mail settings were looked up. Look them up again.",
-                ),
-                StatusSeverity::Info,
-            );
+        let Some(requested) = self.autoconfig_request.clone() else {
+            return;
+        };
+        // A stale worker must not clear or overwrite the state of a newer
+        // lookup, even when both requests are for the same domain and side.
+        if requested.request_id != request_id {
+            return;
+        }
+        self.autoconfig_request = None;
+        self.autoconfig_pending = None;
+        if requested != self.autoconfig_identity(source, domain, request_id) {
             return;
         }
         match result {

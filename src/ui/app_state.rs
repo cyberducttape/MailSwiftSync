@@ -257,6 +257,9 @@ pub(crate) struct App {
     pub(crate) oauth_registrations: crate::oauth_onboarding::ClientRegistrations,
     pub(crate) oauth_authorization_client_secret: SecretString,
     pub(crate) oauth_authorization_login_hint: String,
+    /// Last manually selected OAuth login hint per account, bound to the
+    /// account identity so an address edit cannot revive an old hint.
+    pub(crate) oauth_authorization_login_hints: [Option<(String, String)>; 2],
     /// Account identity the login hint was filled for. When any part of
     /// that identity changes, the hint is refilled from the mailbox user.
     pub(crate) oauth_authorization_hint_account: Option<(bool, String)>,
@@ -967,6 +970,9 @@ pub(crate) fn account_endpoint_changed(
 /// Who an autoconfig lookup was started for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AutoconfigRequest {
+    pub(crate) request_id: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) account_configuration_fingerprint: String,
     pub(crate) source: bool,
     pub(crate) user: String,
     pub(crate) provider: ProviderPreset,
@@ -984,6 +990,7 @@ pub(crate) struct AccountCheck {
 
 /// A finished autoconfig lookup: which account it fills and what was found.
 pub(crate) type AutoconfigLookup = (
+    String,
     bool,
     String,
     Result<crate::mail_autoconfig::DiscoveredImap, String>,
