@@ -292,47 +292,60 @@ impl App {
                 self.set_status("Account test cancelled.", StatusSeverity::Info);
             }
             if matches {
-                match result.result {
-                    Ok((source, destination)) => {
-                        if let Some([source_key, destination_key]) =
-                            self.account_check_pending.take()
-                        {
-                            self.record_account_check(true, &source_key, true);
-                            self.record_account_check(false, &destination_key, true);
+                if let Some([source_key, destination_key]) = self.account_check_pending.take() {
+                    for (source, outcome, identity) in [
+                        (true, &result.source, source_key),
+                        (false, &result.destination, destination_key),
+                    ] {
+                        match outcome {
+                            Ok(_) => self.record_account_check(source, &identity, true),
+                            Err(error)
+                                if error.classification
+                                    == crate::controller::failure::FailureClass::Authentication =>
+                            {
+                                self.record_account_check(source, &identity, false)
+                            }
+                            Err(_) => {}
                         }
-                        self.source_capabilities = Some(source);
-                        self.destination_capabilities = Some(destination);
-                        self.capability_observation_fingerprint = Some(result.plan_fingerprint);
-                        self.capability_observation_credential_fingerprint =
-                            tested_credential_fingerprint;
-                        self.set_status(
-                            "Both accounts signed in and their folders were listed.",
-                            StatusSeverity::Success,
-                        );
-                        self.assess_plan();
-                    }
-                    Err(error) => {
-                        if let Some(keys) = self.account_check_pending.take()
-                            && error.classification
-                                == crate::controller::failure::FailureClass::Authentication
-                            && let Some(side) = error.side
-                        {
-                            let key = &keys[usize::from(!side)];
-                            self.record_account_check(side, key, false);
-                        }
-                        let side_label = match error.side {
-                            Some(true) => "Source account: ",
-                            Some(false) => "Destination account: ",
-                            None => "",
-                        };
-                        let detail = format!("{side_label}{}", error.detail);
-                        let message = match self.sign_in_failure_hint(&error) {
-                            Some(hint) => format!("Testing the accounts failed: {detail}. {hint}"),
-                            None => format!("Testing the accounts failed: {detail}"),
-                        };
-                        self.set_status(message, StatusSeverity::Error);
                     }
                 }
+                let both_succeeded = result.source.is_ok() && result.destination.is_ok();
+                if both_succeeded {
+                    self.source_capabilities = result.source.ok();
+                    self.destination_capabilities = result.destination.ok();
+                    self.capability_observation_fingerprint = Some(result.plan_fingerprint);
+                    self.capability_observation_credential_fingerprint =
+                        tested_credential_fingerprint;
+                    self.set_status(
+                        "Both accounts signed in and their folders were listed.",
+                        StatusSeverity::Success,
+                    );
+                } else {
+                    let mut details = Vec::new();
+                    for (source, outcome) in [(true, &result.source), (false, &result.destination)]
+                    {
+                        let Err(error) = outcome else { continue };
+                        let side = if source {
+                            "Source account"
+                        } else {
+                            "Destination account"
+                        };
+                        let detail = format!("{side}: {}", error.detail);
+                        let detail = self
+                            .sign_in_failure_hint(error)
+                            .map_or(detail.clone(), |hint| format!("{detail}. {hint}"));
+                        details.push(detail);
+                    }
+                    self.source_capabilities = result.source.ok();
+                    self.destination_capabilities = result.destination.ok();
+                    self.capability_observation_fingerprint = None;
+                    self.capability_observation_credential_fingerprint = None;
+                    self.set_status(
+                        format!("Testing the accounts failed: {}", details.join("; ")),
+                        StatusSeverity::Error,
+                    );
+                }
+                self.assess_plan();
             }
         }
         let mut event_cycle = controller::PollEventState {

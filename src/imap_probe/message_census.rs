@@ -43,13 +43,14 @@ pub(super) fn count_account_messages<S: Read + Write>(
     budget: &MessageFetchBudget<'_>,
     deadline: Instant,
 ) -> Result<MessageCensus, String> {
-    let incomplete = |folders_counted, reason: String| MessageCensus {
+    let mut inbox_identity = None;
+    let incomplete = |folders_counted, reason: String, inbox_identity| MessageCensus {
         messages: None,
         bytes: None,
         folders_counted,
         incomplete_reason: Some(reason),
         oversized: OversizedCount::NotChecked,
-        inbox_identity: None,
+        inbox_identity,
     };
     if folders.len() > MAX_CENSUS_FOLDERS {
         return Ok(incomplete(
@@ -58,6 +59,7 @@ pub(super) fn count_account_messages<S: Read + Write>(
                 "{} selectable folders exceed the {MAX_CENSUS_FOLDERS}-folder census limit",
                 folders.len()
             ),
+            inbox_identity,
         ));
     }
     let attributes = if with_size {
@@ -69,7 +71,6 @@ pub(super) fn count_account_messages<S: Read + Write>(
     let mut messages = 0_u64;
     let mut bytes = with_size.then_some(0_u64);
     let mut nonempty = Vec::new();
-    let mut inbox_identity = None;
     for (index, folder) in folders.iter().enumerate() {
         budget.check()?;
         if Instant::now() >= deadline {
@@ -80,12 +81,14 @@ pub(super) fn count_account_messages<S: Read + Write>(
                     folders.len(),
                     CENSUS_TIME_BUDGET.as_secs()
                 ),
+                inbox_identity,
             ));
         }
         let Ok(quoted) = imap_quote(folder) else {
             return Ok(incomplete(
                 index,
                 "a folder name cannot be sent as a quoted STATUS argument".into(),
+                inbox_identity,
             ));
         };
         let tag = format!("c{:05}", index + 1);
@@ -113,7 +116,7 @@ pub(super) fn count_account_messages<S: Read + Write>(
         .map_err(|error| format!("{host}: message census failed: {error}"))?;
         let status = match parse_status_attributes(&response, &tag, folder) {
             Ok(status) => status,
-            Err(reason) => return Ok(incomplete(index, reason)),
+            Err(reason) => return Ok(incomplete(index, reason, inbox_identity)),
         };
         let (folder_messages, folder_bytes) = (status.messages, status.size);
         if inbox
@@ -638,7 +641,7 @@ mod tests {
         use crate::core::OversizedCount;
         let (result, sent) = census_with_bound(
             vec![
-                b"* STATUS INBOX (MESSAGES 10)\r\nc00001 OK\r\n",
+                b"* STATUS INBOX (MESSAGES 10 UIDVALIDITY 44 UIDNEXT 55)\r\nc00001 OK\r\n",
                 b"* STATUS Empty (MESSAGES 0)\r\nc00002 OK\r\n",
                 b"* STATUS Archive (MESSAGES 4)\r\nc00003 OK\r\n",
                 b"* 10 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\no00001 OK [READ-ONLY] done\r\n",
@@ -698,7 +701,7 @@ mod tests {
     fn a_refused_folder_leaves_the_census_incomplete_not_undercounted() {
         let (result, _) = census(
             vec![
-                b"* STATUS INBOX (MESSAGES 10)\r\nc00001 OK\r\n",
+                b"* STATUS INBOX (MESSAGES 10 UIDVALIDITY 44 UIDNEXT 55)\r\nc00001 OK\r\n",
                 b"c00002 NO [NONEXISTENT] gone\r\n",
             ],
             &["INBOX", "Gone"],
@@ -708,6 +711,14 @@ mod tests {
         let census = result.unwrap();
         assert_eq!(census.messages, None);
         assert_eq!(census.folders_counted, 1);
+        assert_eq!(
+            census.inbox_identity,
+            Some(crate::core::InboxIdentity {
+                uid_validity: 44,
+                uid_next: 55,
+                messages: 10,
+            })
+        );
         assert!(census.incomplete_reason.unwrap().contains("refused STATUS"));
     }
 

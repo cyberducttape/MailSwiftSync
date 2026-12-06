@@ -5,8 +5,8 @@ use crate::{Form, core};
 pub(crate) struct CapabilityProbeResult {
     pub(crate) request_id: String,
     pub(crate) plan_fingerprint: String,
-    pub(crate) result:
-        Result<(core::ServerCapabilities, core::ServerCapabilities), AccountProbeError>,
+    pub(crate) source: Result<core::ServerCapabilities, AccountProbeError>,
+    pub(crate) destination: Result<core::ServerCapabilities, AccountProbeError>,
 }
 
 /// Account-test failure metadata travels beside operator-facing detail so UI
@@ -718,7 +718,14 @@ mod tests {
         let result = CapabilityProbeResult {
             request_id: "request-a".into(),
             plan_fingerprint: "plan-a".into(),
-            result: Err(super::AccountProbeError {
+            source: Err(super::AccountProbeError {
+                side: None,
+                provider: crate::ProviderPreset::GenericImap,
+                auth_method: "unknown".into(),
+                classification: crate::controller::failure::FailureClass::Unknown,
+                detail: "not used".into(),
+            }),
+            destination: Err(super::AccountProbeError {
                 side: None,
                 provider: crate::ProviderPreset::GenericImap,
                 auth_method: "unknown".into(),

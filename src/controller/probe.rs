@@ -85,13 +85,18 @@ fn spawn_capability_probe_in(
         let _ = tx.send(CapabilityProbeResult {
             request_id: spec.request_id,
             plan_fingerprint: spec.plan_fingerprint,
-            result: Err(super::AccountProbeError {
-                side: None,
-                provider: crate::ProviderPreset::GenericImap,
-                auth_method: "unknown".into(),
-                classification: super::failure::FailureClass::Unknown,
-                detail: PROBES_BUSY.into(),
-            }),
+            source: Err(account_probe_failure(
+                true,
+                &spec.source,
+                spec.source_provider,
+                PROBES_BUSY,
+            )),
+            destination: Err(account_probe_failure(
+                false,
+                &spec.destination,
+                spec.destination_provider,
+                PROBES_BUSY,
+            )),
         });
         return rx;
     };
@@ -109,20 +114,29 @@ fn spawn_capability_probe_in(
                 let _ = tx.send(CapabilityProbeResult {
                     request_id: spec.request_id,
                     plan_fingerprint: spec.plan_fingerprint,
-                    result: Err(super::AccountProbeError {
-                        side: None,
-                        provider: crate::ProviderPreset::GenericImap,
-                        auth_method: "unknown".into(),
-                        classification: super::failure::FailureClass::Unknown,
-                        detail: format!("Could not load account credentials: {error}"),
-                    }),
+                    source: Err(account_probe_failure(
+                        true,
+                        &source,
+                        spec.source_provider,
+                        &format!("Could not load account credentials: {error}"),
+                    )),
+                    destination: Err(account_probe_failure(
+                        false,
+                        &destination,
+                        spec.destination_provider,
+                        &format!("Could not load account credentials: {error}"),
+                    )),
                 });
                 return;
             }
             if spec.cancel.load(Ordering::Acquire) {
                 let _ = tx.send(cancelled_probe_result(
-                    spec.request_id,
-                    spec.plan_fingerprint,
+                    &spec.request_id,
+                    &spec.plan_fingerprint,
+                    &source,
+                    &destination,
+                    spec.source_provider,
+                    spec.destination_provider,
                 ));
                 return;
             }
@@ -131,60 +145,100 @@ fn spawn_capability_probe_in(
         }
         if spec.cancel.load(Ordering::Acquire) {
             let _ = tx.send(cancelled_probe_result(
-                spec.request_id,
-                spec.plan_fingerprint,
+                &spec.request_id,
+                &spec.plan_fingerprint,
+                &source,
+                &destination,
+                spec.source_provider,
+                spec.destination_provider,
             ));
             return;
         }
-        let result = probe_endpoint(&source, spec.body_hash_bound)
-            .map_err(|error| account_probe_error(true, &source, spec.source_provider, error))
-            .and_then(|source_caps| {
+        let (source_result, destination_result) =
+            probe_both_accounts(&source, &destination, |is_source, endpoint| {
                 if spec.cancel.load(Ordering::Acquire) {
-                    return Err(super::AccountProbeError {
-                        side: None,
-                        provider: crate::ProviderPreset::GenericImap,
-                        auth_method: "unknown".into(),
-                        classification: super::failure::FailureClass::Unknown,
-                        detail: "Account test cancelled.".into(),
-                    });
+                    let provider = if is_source {
+                        spec.source_provider
+                    } else {
+                        spec.destination_provider
+                    };
+                    return Err(account_probe_failure(
+                        is_source,
+                        endpoint,
+                        provider,
+                        "Account test cancelled.",
+                    ));
                 }
-                probe_endpoint(&destination, spec.body_hash_bound)
-                    .map(|destination_caps| (source_caps, destination_caps))
-                    .map_err(|error| {
-                        account_probe_error(false, &destination, spec.destination_provider, error)
-                    })
+                let provider = if is_source {
+                    spec.source_provider
+                } else {
+                    spec.destination_provider
+                };
+                probe_endpoint(endpoint, spec.body_hash_bound)
+                    .map_err(|error| account_probe_error(is_source, endpoint, provider, error))
             });
-        let result = if spec.cancel.load(Ordering::Acquire) {
-            Err(super::AccountProbeError {
-                side: None,
-                provider: crate::ProviderPreset::GenericImap,
-                auth_method: "unknown".into(),
-                classification: super::failure::FailureClass::Unknown,
-                detail: "Account test cancelled.".into(),
-            })
-        } else {
-            result
-        };
         let _ = tx.send(CapabilityProbeResult {
             request_id: spec.request_id,
             plan_fingerprint: spec.plan_fingerprint,
-            result,
+            source: source_result,
+            destination: destination_result,
         });
     });
     rx
 }
 
-fn cancelled_probe_result(request_id: String, plan_fingerprint: String) -> CapabilityProbeResult {
+fn probe_both_accounts<T, E>(
+    source: &ImapProbeEndpoint,
+    destination: &ImapProbeEndpoint,
+    mut probe: impl FnMut(bool, &ImapProbeEndpoint) -> Result<T, E>,
+) -> (Result<T, E>, Result<T, E>) {
+    let source_result = probe(true, source);
+    let destination_result = probe(false, destination);
+    (source_result, destination_result)
+}
+
+fn cancelled_probe_result(
+    request_id: &str,
+    plan_fingerprint: &str,
+    source: &ImapProbeEndpoint,
+    destination: &ImapProbeEndpoint,
+    source_provider: crate::ProviderPreset,
+    destination_provider: crate::ProviderPreset,
+) -> CapabilityProbeResult {
     CapabilityProbeResult {
-        request_id,
-        plan_fingerprint,
-        result: Err(super::AccountProbeError {
-            side: None,
-            provider: crate::ProviderPreset::GenericImap,
-            auth_method: "unknown".into(),
-            classification: super::failure::FailureClass::Unknown,
-            detail: "Account test cancelled.".into(),
-        }),
+        request_id: request_id.to_owned(),
+        plan_fingerprint: plan_fingerprint.to_owned(),
+        source: Err(account_probe_failure(
+            true,
+            source,
+            source_provider,
+            "Account test cancelled.",
+        )),
+        destination: Err(account_probe_failure(
+            false,
+            destination,
+            destination_provider,
+            "Account test cancelled.",
+        )),
+    }
+}
+
+fn account_probe_failure(
+    source: bool,
+    endpoint: &ImapProbeEndpoint,
+    provider: crate::ProviderPreset,
+    detail: &str,
+) -> super::AccountProbeError {
+    super::AccountProbeError {
+        side: Some(source),
+        provider,
+        auth_method: endpoint.auth.clone(),
+        classification: crate::controller::failure::classify_error_for_provider(
+            provider.qualification_id(),
+            detail,
+        )
+        .class(),
+        detail: detail.to_owned(),
     }
 }
 
@@ -324,7 +378,8 @@ mod tests {
         .recv()
         .unwrap();
         assert_eq!(result.request_id, "busy");
-        assert_eq!(result.result.unwrap_err().detail, PROBES_BUSY);
+        assert_eq!(result.source.unwrap_err().detail, PROBES_BUSY);
+        assert_eq!(result.destination.unwrap_err().detail, PROBES_BUSY);
         let auth = spawn_live_auth_probe_in(
             ProbeSlot::acquire_in(&ACTIVE),
             LiveAuthProbeSpec {
@@ -342,5 +397,34 @@ mod tests {
         assert_eq!(ACTIVE.load(Ordering::Acquire), 0, "slots are released");
         let slot = ProbeSlot::acquire_in(&ACTIVE).expect("a slot frees up");
         drop(slot);
+    }
+
+    #[test]
+    fn both_account_probes_run_and_success_is_retained_independently() {
+        let source = unreachable_endpoint();
+        let destination = ImapProbeEndpoint {
+            endpoint: "destination.invalid".into(),
+            ..unreachable_endpoint()
+        };
+        let mut tested = Vec::new();
+        let (source_result, destination_result) =
+            probe_both_accounts(&source, &destination, |is_source, endpoint| {
+                tested.push((is_source, endpoint.endpoint.clone()));
+                if is_source {
+                    Err("source authentication failed")
+                } else {
+                    Ok("destination authenticated")
+                }
+            });
+
+        assert_eq!(
+            tested,
+            [
+                (true, "probe-cap.invalid".into()),
+                (false, "destination.invalid".into())
+            ]
+        );
+        assert_eq!(source_result, Err("source authentication failed"));
+        assert_eq!(destination_result, Ok("destination authenticated"));
     }
 }

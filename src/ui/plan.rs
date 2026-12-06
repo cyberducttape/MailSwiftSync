@@ -397,6 +397,10 @@ impl App {
         };
         let request_id = uuid::Uuid::new_v4().to_string();
         let plan_fingerprint = plan_fingerprint_digest(&self.form.plan_fingerprint());
+        self.source_capabilities = None;
+        self.destination_capabilities = None;
+        self.capability_observation_fingerprint = None;
+        self.capability_observation_credential_fingerprint = None;
         self.capability_probe_request_id = Some(request_id.clone());
         self.capability_probe_fingerprint = Some(plan_fingerprint.clone());
         let credential_fingerprint = self.account_test_credential_fingerprint();
