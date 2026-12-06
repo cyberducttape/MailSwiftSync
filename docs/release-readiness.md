@@ -2,9 +2,6 @@
 
 MailSwiftSync should earn a stable 1.0 label through evidence, not feature count.
 
-First-run evidence is tracked through three independent acceptance gates:
-[clean installation, first account setup, and migration/recovery](first-run-acceptance.md).
-Do not use success in one gate as a substitute for the others.
 
 ## Enterprise artifact-signing gate
 
