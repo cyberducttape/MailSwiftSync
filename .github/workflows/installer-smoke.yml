@@ -51,6 +51,9 @@ jobs:
         run: |
           sed -n "/<<'SVG'$/,/^SVG$/p" install.sh | sed '1d;$d' > "$RUNNER_TEMP/installer-icon.svg"
           diff -u assets/icons/mailswiftsync.svg "$RUNNER_TEMP/installer-icon.svg"
+      - name: Installation documentation matches the published preview manifest
+        if: runner.os == 'Linux'
+        run: python3 scripts/test-install-docs.py
       - name: Install into a fresh home through stdin, as curl | sh does
         env:
           GITHUB_TOKEN: ${{ github.token }}

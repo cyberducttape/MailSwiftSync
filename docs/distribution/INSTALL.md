@@ -5,7 +5,18 @@ engine or configure a mail server.
 
 ## Desktop installation (recommended)
 
-Download the current preview from [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases): use the Windows setup executable, macOS DMG, or Debian package on Debian/Ubuntu. The macOS disk image contains a drag-and-drop `MailSwiftSync.app`; the Windows setup installs for the current user and creates a Start menu shortcut. There is not yet a stable release.
+The currently published preview includes portable ZIP archives for Windows and macOS, Linux `.tar.gz` archives, Debian packages, and RPM packages. It does **not** include a Windows graphical setup executable or a macOS DMG. Download from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases) and select an artifact listed for your platform below. The inventory was checked against `v0.1.0-alpha.4`; the accompanying [release manifest snapshot](release-manifest-v0.1.0-alpha.4.txt) records that release's artifact names and SHA-256 digests. There is not yet a stable release.
+
+| Platform | Published artifact |
+|---|---|
+| Windows x86_64 | `mailswiftsync-x86_64-pc-windows-msvc.zip` |
+| macOS Apple Silicon | `mailswiftsync-aarch64-apple-darwin.zip` |
+| macOS Intel | `mailswiftsync-x86_64-apple-darwin.zip` |
+| Linux x86_64 | `mailswiftsync-x86_64-unknown-linux-gnu.tar.gz`, `mailswiftsync_0.1.0.alpha.4_amd64.deb`, or `mailswiftsync-0.1.0.alpha.4-1.x86_64.rpm` |
+| Linux aarch64 | `mailswiftsync-aarch64-unknown-linux-gnu.tar.gz`, `mailswiftsync_0.1.0.alpha.4_arm64.deb`, or `mailswiftsync-0.1.0.alpha.4-1.aarch64.rpm` |
+
+Windows setup executables and macOS DMG bundles are planned formats; they are
+not available in the published preview inventory yet.
 
 **Windows provider limitation:** Microsoft 365 requires OAuth, but automatic
 saved-token refresh is not yet supported by the Windows migration engine
@@ -18,12 +29,12 @@ sign-in.
 
 ```bash
 # Linux and macOS: installs to ~/.local/bin, no sudo
-curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.sh | sh -s -- --prerelease
 ```
 
 ```powershell
 # Windows: installs to %LOCALAPPDATA%\Programs\MailSwiftSync, no administrator rights
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1))) -Prerelease
 ```
 
 The installer picks the newest published build for the host, refuses it
@@ -61,10 +72,12 @@ On Linux:
 ```bash
 sha256sum -c mailswiftsync-x86_64-unknown-linux-gnu.tar.gz.sha256
 
-# After obtaining the organization's GPG public key and checking its
-# fingerprint through a separate trusted channel:
-gpg --verify mailswiftsync-x86_64-unknown-linux-gnu.tar.gz.sha256.asc \
-  mailswiftsync-x86_64-unknown-linux-gnu.tar.gz.sha256
+# Preview releases may not publish detached signatures. If this file is
+# present, verify it only after checking the key fingerprint separately.
+if [ -f mailswiftsync-x86_64-unknown-linux-gnu.tar.gz.sha256.asc ]; then
+  gpg --verify mailswiftsync-x86_64-unknown-linux-gnu.tar.gz.sha256.asc \
+    mailswiftsync-x86_64-unknown-linux-gnu.tar.gz.sha256
+fi
 ```
 
 On macOS:
@@ -117,7 +130,11 @@ the package and adjacent checksum together, then verify and install it:
 
 ```bash
 sha256sum -c mailswiftsync_*.deb.sha256
-gpg --verify mailswiftsync_*.deb.sha256.asc mailswiftsync_*.deb.sha256
+# Verify a detached signature only if this release published one and its key
+# fingerprint has been checked through a separate trusted channel.
+if compgen -G 'mailswiftsync_*.deb.sha256.asc' >/dev/null; then
+  gpg --verify mailswiftsync_*.deb.sha256.asc mailswiftsync_*.deb.sha256
+fi
 sudo dpkg -i mailswiftsync_*.deb
 ```
 
@@ -132,7 +149,11 @@ install it with:
 
 ```bash
 sha256sum -c mailswiftsync-*.rpm.sha256
-gpg --verify mailswiftsync-*.rpm.sha256.asc mailswiftsync-*.rpm.sha256
+# Verify a detached signature only if this release published one and its key
+# fingerprint has been checked through a separate trusted channel.
+if compgen -G 'mailswiftsync-*.rpm.sha256.asc' >/dev/null; then
+  gpg --verify mailswiftsync-*.rpm.sha256.asc mailswiftsync-*.rpm.sha256
+fi
 sudo dnf install ./mailswiftsync-*.rpm
 ```
 
@@ -195,9 +216,10 @@ message-level reconciliation (metadata by default, optional bounded body
 hashing); it has not yet been qualified against live providers. Browser OAuth
 consent with PKCE for Google Workspace and Microsoft 365 is included (desktop
 and `mailswiftsync oauth-authorize`) but not yet qualified against live
-tenants; secret-safe remote Dovecot execution is not included. Tagged releases
-may include portable archives, Debian and RPM packages, Windows setup
-executables, and macOS DMGs. Publisher signatures are included only when the
+tenants; secret-safe remote Dovecot execution is not included. Future release
+work may add Windows setup executables and macOS DMGs; do not assume those
+formats are published until they appear in that release's asset list.
+Publisher signatures are included only when the
 release signing environment is configured; stable CLI installer use remains
 blocked until its publisher trust anchors are pinned. Do not treat a checksum
 alone as independent publisher authentication.

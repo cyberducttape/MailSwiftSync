@@ -396,8 +396,10 @@ fn discovered_username_is_presented_for_confirmation_and_unknown_auth_is_rejecte
     app.complete_autoconfig_lookup("username-1", true, "example.org", Ok(suggestion));
     assert_eq!(app.form.profile.source_user, "alice@example.org");
     assert_eq!(
-        app.autoconfig_username_suggestion,
-        Some((true, "alice".into()))
+        app.autoconfig_username_suggestions[0]
+            .as_ref()
+            .map(|suggestion| suggestion.suggested_username.as_str()),
+        Some("alice")
     );
 
     app.autoconfig_request = Some(app.autoconfig_identity(true, "example.org", "unsupported-1"));
@@ -407,4 +409,33 @@ fn discovered_username_is_presented_for_confirmation_and_unknown_auth_is_rejecte
     unsupported.unsupported_auth = vec!["SCRAM-SHA-256".into()];
     app.complete_autoconfig_lookup("unsupported-1", true, "example.org", Ok(unsupported));
     assert_eq!(app.form.profile.source_host, original_host);
+}
+
+#[test]
+fn username_suggestions_are_independent_and_cleared_with_their_account() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.autoconfig_username_suggestions[0] = Some(crate::ui::app_state::UsernameSuggestion {
+        account_generation: app.account_generations[0],
+        account_fingerprint: app.autoconfig_account_fingerprint(true),
+        project_id: None,
+        original_address: "source@example.org".into(),
+        suggested_username: "source-login".into(),
+    });
+    app.autoconfig_username_suggestions[1] = Some(crate::ui::app_state::UsernameSuggestion {
+        account_generation: app.account_generations[1],
+        account_fingerprint: app.autoconfig_account_fingerprint(false),
+        project_id: None,
+        original_address: "destination@example.net".into(),
+        suggested_username: "destination-login".into(),
+    });
+
+    app.forget_account_credentials(true);
+    assert!(app.autoconfig_username_suggestions[0].is_none());
+    assert_eq!(
+        app.autoconfig_username_suggestions[1]
+            .as_ref()
+            .map(|suggestion| suggestion.suggested_username.as_str()),
+        Some("destination-login")
+    );
 }

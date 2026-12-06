@@ -242,6 +242,9 @@ impl App {
                 self.endpoint_suggestion(ui, source, selected);
             }
             if !local_dovecot {
+                self.render_username_suggestion(ui, source);
+            }
+            if !local_dovecot {
                 ui.add_space(6.0);
                 self.account_sign_in(ui, source, preset);
             }
@@ -553,6 +556,7 @@ impl App {
         let profile = &mut self.form.profile;
         let generation = &mut self.account_generations[usize::from(!source)];
         *generation = generation.wrapping_add(1);
+        self.autoconfig_username_suggestions[usize::from(!source)] = None;
         if source {
             self.form.source_password = SecretString::default();
             profile.source_credential_id.clear();
@@ -1054,34 +1058,56 @@ impl App {
                     .color(self.theme_colors().text_secondary),
             );
         });
-        if let Some((suggested_source, username)) = self.autoconfig_username_suggestion.clone() {
-            if suggested_source == source {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        self.language
-                            .message("ui.autoconfig-username-suggestion")
-                            .replace("{username}", &username),
-                    );
-                    if ui
-                        .button(self.language.message("ui.use-suggested-username"))
-                        .clicked()
-                    {
-                        if source {
-                            self.form.profile.source_user = username;
-                        } else {
-                            self.form.profile.destination_user = username;
-                        }
-                        self.autoconfig_username_suggestion = None;
-                        self.forget_account_credentials(source);
-                    }
-                });
-            }
+    }
+
+    fn render_username_suggestion(&mut self, ui: &mut egui::Ui, source: bool) {
+        let index = usize::from(!source);
+        let Some(suggestion) = self.autoconfig_username_suggestions[index].clone() else {
+            return;
+        };
+        let current_user = if source {
+            self.form.profile.source_user.trim()
+        } else {
+            self.form.profile.destination_user.trim()
+        };
+        let current_project_id = self
+            .current_editable_project_id()
+            .map(str::to_owned)
+            .or_else(|| self.selected_project_id.clone());
+        let current = suggestion.account_generation == self.account_generations[index]
+            && suggestion.account_fingerprint == self.autoconfig_account_fingerprint(source)
+            && suggestion.project_id == current_project_id
+            && suggestion
+                .original_address
+                .eq_ignore_ascii_case(current_user);
+        if !current {
+            self.autoconfig_username_suggestions[index] = None;
+            return;
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                self.language
+                    .message("ui.autoconfig-username-suggestion")
+                    .replace("{username}", &suggestion.suggested_username),
+            );
+            if ui
+                .button(self.language.message("ui.use-suggested-username"))
+                .clicked()
+            {
+                if source {
+                    self.form.profile.source_user = suggestion.suggested_username;
+                } else {
+                    self.form.profile.destination_user = suggestion.suggested_username;
+                }
+                self.forget_account_credentials(source);
+            }
+        });
     }
 
     /// Ask the domain's own autoconfig endpoints for its IMAP settings on a
     /// worker thread. Runs only on the operator's click.
     fn start_autoconfig_lookup(&mut self, source: bool, domain: String) {
+        self.autoconfig_username_suggestions[usize::from(!source)] = None;
         let (tx, rx) = std::sync::mpsc::channel();
         let request_id = uuid::Uuid::new_v4().to_string();
         let request = self.autoconfig_identity(source, &domain, &request_id);
@@ -1126,7 +1152,7 @@ impl App {
     /// A nonpersistent digest of every account setting that can affect
     /// discovery result applicability. The account generation also prevents
     /// an edit-and-revert cycle from making an old result current again.
-    fn autoconfig_account_fingerprint(&self, source: bool) -> String {
+    pub(crate) fn autoconfig_account_fingerprint(&self, source: bool) -> String {
         let mut digest = Sha256::new();
         digest.update(self.account_identity_key(source));
         digest.update(
@@ -1221,8 +1247,16 @@ impl App {
                 if identity_changed {
                     self.forget_account_credentials(source);
                 }
-                self.autoconfig_username_suggestion =
-                    username_suggestion.map(|name| (source, name));
+                let index = usize::from(!source);
+                let username_suggestion =
+                    username_suggestion.map(|name| crate::ui::app_state::UsernameSuggestion {
+                        account_generation: self.account_generations[index],
+                        account_fingerprint: self.autoconfig_account_fingerprint(source),
+                        project_id: requested.project_id.clone(),
+                        original_address: requested.user.clone(),
+                        suggested_username: name,
+                    });
+                self.autoconfig_username_suggestions[index] = username_suggestion;
                 let text = self
                     .language
                     .message("ui.autoconfig-found")

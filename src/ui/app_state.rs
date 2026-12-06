@@ -238,8 +238,9 @@ pub(crate) struct App {
     /// normalized mail domains and generation. Results from an earlier edit
     /// are stale even when the account is later changed back.
     pub(crate) autoconfig_request: Option<AutoconfigRequest>,
-    /// Published login name awaiting explicit operator confirmation.
-    pub(crate) autoconfig_username_suggestion: Option<(bool, String)>,
+    /// Published login names awaiting explicit confirmation, scoped to the
+    /// account identity and project for which discovery completed.
+    pub(crate) autoconfig_username_suggestions: [Option<UsernameSuggestion>; 2],
     /// The last account test outcome per account (0 = source), bound to the
     /// account identity it tested. Editing the account makes it inapplicable.
     pub(crate) account_checks: [Option<AccountCheck>; 2],
@@ -997,6 +998,17 @@ pub(crate) struct AutoconfigRequest {
     pub(crate) email_domain: String,
     pub(crate) lookup_domain: String,
     pub(crate) account_generation: u64,
+}
+
+/// A discovered login name that can only be applied to the account identity
+/// and project that requested it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsernameSuggestion {
+    pub(crate) account_generation: u64,
+    pub(crate) account_fingerprint: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) original_address: String,
+    pub(crate) suggested_username: String,
 }
 
 /// What testing an account established, for the exact identity it tested.

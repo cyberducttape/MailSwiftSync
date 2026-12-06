@@ -741,6 +741,50 @@ fn first_account_provider_discovery_uses_the_real_setup_controls() {
 }
 
 #[test]
+fn autoconfig_username_suggestion_is_accessible_after_server_discovery() {
+    let mut harness = Harness::new(1.0, false);
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    harness.type_into_input("Email address or user name", "alice@example.org", true);
+    // Complete the same request/result path as asynchronous discovery. It
+    // fills the server before the username suggestion is rendered.
+    let request = harness
+        .app
+        .autoconfig_identity(true, "example.org", "username-ui-test");
+    harness.app.autoconfig_request = Some(request);
+    harness.app.complete_autoconfig_lookup(
+        "username-ui-test",
+        true,
+        "example.org",
+        Ok(crate::mail_autoconfig::DiscoveredImap {
+            host: "mail.example.org".into(),
+            port: "993".into(),
+            tls: "imaps",
+            auth: "password",
+            username: Some("alice".into()),
+            unsupported_auth: Vec::new(),
+        }),
+    );
+    assert_eq!(harness.app.form.profile.source_host, "mail.example.org");
+    harness.frame(Vec::new());
+
+    let use_username = harness
+        .app
+        .language
+        .message("ui.use-suggested-username")
+        .to_owned();
+    assert!(harness.tree().values().any(|node| {
+        node.role() == accesskit::Role::Button && node.label() == Some(use_username.as_str())
+    }));
+    harness.click(&use_username);
+    assert_eq!(harness.app.form.profile.source_user, "alice");
+}
+
+#[test]
 fn editing_the_focused_source_address_clears_only_its_sign_in() {
     let mut harness = Harness::new(1.0, false);
     harness.app.open_first_mailbox_setup();
