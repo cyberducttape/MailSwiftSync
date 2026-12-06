@@ -33,7 +33,7 @@ jobs:
           grep -Eq '^MACOS_TEAM_ID="[A-Z0-9]{10}"$' install.sh || {
             echo 'Stable publication requires the pinned Apple team ID in install.sh.' >&2; exit 1;
           }
-          grep -Fq '$TrustedPublisher =' install.ps1 || {
+          grep -Fq "\$TrustedPublisher =" install.ps1 || {
             echo 'Stable publication requires an Authenticode publisher declaration in install.ps1.' >&2; exit 1;
           }
           grep -Fq "\$TrustedPublisher = ''" install.ps1 && {
@@ -282,7 +282,7 @@ jobs:
               <key>CFBundleVersion</key><string>${GITHUB_REF_NAME#v}</string>
               <key>LSMinimumSystemVersion</key><string>11.0</string>
             </dict></plist>
-            PLIST
+          PLIST
             cp README.md LICENSE "$app/Contents/Resources/"
             if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
               codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$app"

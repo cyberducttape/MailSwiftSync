@@ -299,6 +299,13 @@ impl App {
             "destination-account"
         };
         self.credential_state_label(ui, state, oauth, &refresh_id, &credential_id);
+        if cfg!(windows) && preset == crate::ProviderPreset::Microsoft365 {
+            ui.label(
+                RichText::new(language.message("ui.windows-microsoft-oauth-limitation"))
+                    .size(12.0)
+                    .color(colors.warning),
+            );
+        }
         if oauth {
             if let Some((provider, provider_label)) = browser_oauth_provider(preset) {
                 let label = language

@@ -7,6 +7,13 @@ engine or configure a mail server.
 
 Download the current release from [GitHub Releases](https://github.com/cyberducttape/MailSwiftSync/releases/latest): use the Windows setup executable, macOS DMG, or Debian package on Debian/Ubuntu. The macOS disk image contains a drag-and-drop `MailSwiftSync.app`; the Windows setup installs for the current user and creates a Start menu shortcut.
 
+**Windows provider limitation:** Microsoft 365 requires OAuth, but automatic
+saved-token refresh is not yet supported by the Windows migration engine
+command path. Windows users can supply a current access token for a short
+migration; long-running Microsoft 365 migrations should be run from Linux or
+macOS. The app shows this limitation on the Microsoft 365 account card before
+sign-in.
+
 ## Command-line install (administrators and headless hosts)
 
 ```bash
