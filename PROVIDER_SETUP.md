@@ -356,8 +356,9 @@ If your provider is not listed above:
    - Under **Advanced connection settings**: **Port** and **TLS** (implicit
      TLS or STARTTLS) as determined above
 
-4. **Run preflight:**
-   - MailSwiftSync will attempt connection and folder discovery
+4. **Test both accounts**, then **Rehearse migration:**
+   - MailSwiftSync signs in, lists the folders, and rehearses the copy
+     without writing to the destination
    - If it fails, check:
      - Firewall/network blocking port
      - Credentials are correct

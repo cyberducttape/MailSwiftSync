@@ -355,7 +355,7 @@ mod tests {
             "Migration result requires durable storage; retrying terminal commit",
             "Migration result requires durability review",
             "Migration failed: {error}",
-            "Preflight completed successfully",
+            "Rehearsal passed. Nothing was written to the destination.",
             "Batch transfer completed; review per-mailbox verification results",
             "Migration completed and verified",
             "Migration completed with accepted verification exceptions",

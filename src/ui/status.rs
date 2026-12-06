@@ -315,7 +315,7 @@ pub(crate) fn successful_run_status(
     verification_method: Option<core::VerificationMethod>,
 ) -> &'static str {
     if dry_run {
-        "Preflight completed successfully"
+        "Rehearsal passed. Nothing was written to the destination."
     } else if was_bulk_run {
         "Batch transfer completed; review per-mailbox verification results"
     } else {

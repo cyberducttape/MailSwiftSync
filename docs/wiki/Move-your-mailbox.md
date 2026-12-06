@@ -72,7 +72,9 @@ alone. If you chose the local Dovecot route, keep **Local Dovecot migration
 
 The **Plan** page has one primary button. Click it each time it changes:
 
-1. **Assess configuration** checks that the plan is complete.
+1. **Assess configuration** checks that the plan is complete. The status line
+   says what is still missing, or "The plan is complete. Next: Test both
+   accounts".
 2. **Test both accounts** signs in to both accounts and
    lists their folders. Nothing is copied.
 3. **Rehearse migration** is a rehearsal: the copy engine signs in and works out
