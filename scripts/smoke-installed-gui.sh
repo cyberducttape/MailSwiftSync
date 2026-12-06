@@ -1,6 +1,7 @@
 #!/bin/sh
-# Launch the installed release artifact in an isolated desktop environment,
-# wait for its native window to appear, then close it and require clean exit.
+# Launch the PR-built executable in an isolated desktop environment, wait for
+# its native window to appear, then close it through a window manager and
+# require clean exit. Set WGPU_BACKEND to qualify a backend independently.
 set -eu
 
 [ "$#" -eq 1 ] || { echo "usage: $0 /path/to/mailswiftsync" >&2; exit 2; }
@@ -21,9 +22,19 @@ XDG_CACHE_HOME="$root/cache" \
 XDG_RUNTIME_DIR="$root/runtime" \
 MAILSWIFTSYNC_STATE_PATH="$root/state/smoke.db" \
 LIBGL_ALWAYS_SOFTWARE=1 \
-xvfb-run -a sh -c '
+xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render -noreset" sh -c '
   app=$1
   root=$2
+  openbox --sm-disable >"$root/window-manager.log" 2>&1 &
+  wm_pid=$!
+  sleep 1
+  if ! kill -0 "$wm_pid" 2>/dev/null; then
+    cat "$root/window-manager.log" >&2
+    echo "Openbox exited before the GUI smoke started" >&2
+    exit 1
+  fi
+  glxinfo -B
+  vulkaninfo --summary
   "$app" >"$root/gui.log" 2>&1 &
   pid=$!
   window=

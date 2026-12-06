@@ -151,7 +151,82 @@ jobs:
       - name: Enforce dependency policy
         run: cargo deny check advisories bans licenses sources
 
+  # Compile Linux release binaries against glibc 2.28, the oldest supported
+  # server baseline. Packaging and signing below run on native Ubuntu hosts
+  # and consume these exact prebuilt binaries.
+  build-linux:
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:30c76996869faa6f490fd7f77ba3f67a87618addce04f32e7c5ce0e012777b46
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        env:
+          HOME: /root
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain 1.92.0
+          echo /root/.cargo/bin >> "$GITHUB_PATH"
+      - name: Build against the glibc 2.28 baseline
+        env:
+          HOME: /root
+          MAILSWIFTSYNC_GIT_SHA: ${{ github.sha }}
+        run: cargo build --locked --release --all-features --target ${{ matrix.target }}
+      - name: Verify runtime dependencies resolve in the baseline image
+        run: |
+          binary="target/${{ matrix.target }}/release/mailswiftsync"
+          ldd "$binary" | tee /tmp/mailswiftsync-ldd.txt
+          if grep -q 'not found' /tmp/mailswiftsync-ldd.txt; then
+            echo 'the Linux release binary has an unresolved shared dependency' >&2
+            exit 1
+          fi
+          "$binary" --version
+      - name: Verify the binary requires no newer glibc symbols
+        env:
+          BINARY: target/${{ matrix.target }}/release/mailswiftsync
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          binary = os.environ["BINARY"]
+          output = subprocess.check_output(["readelf", "--version-info", binary], text=True)
+          versions = [
+              tuple(int(part) for part in match.split("."))
+              for match in re.findall(r"GLIBC_([0-9]+(?:\.[0-9]+)+)", output)
+          ]
+          if not versions:
+              raise SystemExit("readelf found no versioned GLIBC symbols")
+          highest = max(versions)
+          print("Highest required GLIBC_" + ".".join(map(str, highest)))
+          if highest > (2, 28):
+              raise SystemExit("binary exceeds the supported glibc 2.28 baseline")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mss-linux-build-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/mailswiftsync
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    needs: build-linux
     permissions:
       contents: read
       id-token: write
@@ -178,11 +253,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: mss-linux-build-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release
+      - name: Verify the downloaded Linux release binary
+        if: runner.os == 'Linux'
+        run: |
+          binary="target/${{ matrix.target }}/release/mailswiftsync"
+          chmod 0755 "$binary"
+          "$binary" --version
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        if: runner.os != 'Linux'
         with:
           toolchain: 1.92.0
           targets: ${{ matrix.target }}
-      - name: Build
+      - name: Build Windows or macOS binary
+        if: runner.os != 'Linux'
         env:
           MAILSWIFTSYNC_GIT_SHA: ${{ github.sha }}
           # Windows builds must embed the icon and version resource.
@@ -636,9 +724,9 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    needs: [build, sbom, verify, packaged-integration, native-runtime-tests, windows-privileged-qualification]
+    needs: [build-linux, build, sbom, verify, packaged-integration, native-runtime-tests, windows-privileged-qualification]
     if: >-
-      always() && needs.build.result == 'success' && needs.sbom.result == 'success' &&
+      always() && needs.build-linux.result == 'success' && needs.build.result == 'success' && needs.sbom.result == 'success' &&
       needs.verify.result == 'success' && needs.packaged-integration.result == 'success' &&
       needs.native-runtime-tests.result == 'success' &&
       (needs.windows-privileged-qualification.result == 'success' ||
