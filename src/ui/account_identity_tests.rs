@@ -46,6 +46,34 @@ fn oauth_result(app: &App, source: bool, stored: bool, verified: bool) -> OAuthA
 }
 
 #[test]
+fn opening_both_browser_panels_does_not_make_either_account_look_saved() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    for source in [true, false] {
+        app.set_account_auth(source, "oauth2");
+        app.open_card_oauth_connect(source, "google", "person@example.test");
+    }
+    assert!(
+        app.form
+            .profile
+            .source_oauth_refresh_credential_id
+            .is_empty()
+    );
+    assert!(
+        app.form
+            .profile
+            .destination_oauth_refresh_credential_id
+            .is_empty()
+    );
+    for source in [true, false] {
+        assert_eq!(
+            app.account_credential_state(source),
+            CredentialState::NotConfigured
+        );
+    }
+}
+
+#[test]
 fn login_hint_follows_the_account_being_connected() {
     let mut test = TestApp::new();
     let app = &mut test.app;

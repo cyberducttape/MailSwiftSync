@@ -58,13 +58,11 @@ pub struct MessageCensus {
     /// operator learns it before the transfer rather than after.
     pub oversized: OversizedCount,
     /// INBOX `UIDVALIDITY`, `UIDNEXT` and `MESSAGES`, when the server
-    /// reported them. Two connections reporting the same non-empty INBOX
-    /// identity are almost certainly the same mailbox.
+    /// reported them. These counters can coincide across accounts.
     pub inbox_identity: Option<InboxIdentity>,
 }
 
-/// What a server reports about one account's INBOX that a copy elsewhere
-/// would not share: a server assigns UIDVALIDITY per mailbox.
+/// A snapshot of one account's INBOX counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InboxIdentity {
     pub uid_validity: u64,

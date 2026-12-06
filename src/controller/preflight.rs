@@ -230,15 +230,11 @@ pub(crate) fn assess_plan(
 /// servers themselves reported rather than from the configured host names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MailboxIdentity {
-    /// Both INBOXes report the same UIDVALIDITY, UIDNEXT and a non-zero
-    /// message count. A server assigns UIDVALIDITY per mailbox, so a copy
-    /// elsewhere does not share it: treat the pair as one mailbox.
-    Same,
+    /// Independently provisioned mailboxes can have identical STATUS values.
+    MatchingCounters,
     /// Both connections reached the same server address. Unrelated mailboxes
     /// often share one, so this asks for review and decides nothing.
     SharedServer,
-    /// The INBOX identities differ.
-    Distinct,
     /// Too little was reported to compare.
     Unknown,
 }
@@ -249,15 +245,8 @@ pub(crate) fn compare_mailbox_identity(
 ) -> MailboxIdentity {
     let source_inbox = source.message_census.inbox_identity;
     let destination_inbox = destination.message_census.inbox_identity;
-    if let (Some(source_inbox), Some(destination_inbox)) = (source_inbox, destination_inbox) {
-        if source_inbox == destination_inbox && source_inbox.messages > 0 {
-            return MailboxIdentity::Same;
-        }
-        if source_inbox.uid_validity != destination_inbox.uid_validity
-            || source_inbox.messages != destination_inbox.messages
-        {
-            return MailboxIdentity::Distinct;
-        }
+    if source_inbox.is_some_and(|inbox| inbox.messages > 0 && Some(inbox) == destination_inbox) {
+        return MailboxIdentity::MatchingCounters;
     }
     let shared_address = source
         .peer_address
@@ -265,8 +254,6 @@ pub(crate) fn compare_mailbox_identity(
         .is_some_and(|(source, destination)| source.to_canonical() == destination.to_canonical());
     if shared_address {
         MailboxIdentity::SharedServer
-    } else if source_inbox.is_some() && destination_inbox.is_some() {
-        MailboxIdentity::Distinct
     } else {
         MailboxIdentity::Unknown
     }
@@ -277,20 +264,16 @@ fn mailbox_identity_check(
     destination: &core::ServerCapabilities,
 ) -> (String, String, PreflightCheckStatus) {
     let (detail, status) = match compare_mailbox_identity(source, destination) {
-        MailboxIdentity::Same => (
-            "Blocked: both accounts lead to the same mailbox. Their INBOXes report the same identity (UIDVALIDITY, UIDNEXT and message count), even though the server names or ports differ. Copying a mailbox onto itself would duplicate its messages; choose a different destination account.",
-            PreflightCheckStatus::Blocked,
+        MailboxIdentity::MatchingCounters => (
+            "Review: the two INBOXes reported matching counters. Confirm that the accounts lead to different mailboxes before copying.",
+            PreflightCheckStatus::Unknown,
         ),
         MailboxIdentity::SharedServer => (
             "Review: both accounts are on the same server address. That is normal for two mailboxes at one hosting company, but check that the destination is really a different mailbox from the source.",
             PreflightCheckStatus::Unknown,
         ),
-        MailboxIdentity::Distinct => (
-            "Source and destination INBOXes report different identities: they are different mailboxes.",
-            PreflightCheckStatus::Passed,
-        ),
         MailboxIdentity::Unknown => (
-            "Unknown: a server did not report its INBOX identity, so it cannot be confirmed that these are different mailboxes.",
+            "The reported IMAP settings and counters cannot establish whether these are different mailboxes.",
             PreflightCheckStatus::Unknown,
         ),
     };
@@ -685,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn one_mailbox_behind_two_server_names_or_ports_is_found() {
+    fn mailbox_counters_and_shared_addresses_are_advisory() {
         use super::{MailboxIdentity, compare_mailbox_identity};
         // mail.example.com:993 and server123.hosting.example:143 (STARTTLS)
         // report the same INBOX: the same mailbox, whatever the names say.
@@ -693,22 +676,22 @@ mod tests {
         let starttls = reached(Some((1_700_000_000, 812, 640)), Some("::ffff:192.0.2.7"));
         assert_eq!(
             compare_mailbox_identity(&implicit_tls, &starttls),
-            MailboxIdentity::Same
+            MailboxIdentity::MatchingCounters
         );
         let (_, detail, status) = super::mailbox_identity_check(&implicit_tls, &starttls);
-        assert_eq!(status, PreflightCheckStatus::Blocked, "{detail}");
+        assert_eq!(status, PreflightCheckStatus::Unknown, "{detail}");
 
         // A finished copy elsewhere has its own UIDVALIDITY.
         let copy = reached(Some((1_733_000_000, 641, 640)), Some("198.51.100.9"));
         assert_eq!(
             compare_mailbox_identity(&implicit_tls, &copy),
-            MailboxIdentity::Distinct
+            MailboxIdentity::Unknown
         );
         // Two mailboxes at one hosting company share an address: review only.
         let neighbour = reached(Some((1_700_000_001, 5, 4)), Some("192.0.2.7"));
         assert_eq!(
             compare_mailbox_identity(&implicit_tls, &neighbour),
-            MailboxIdentity::Distinct
+            MailboxIdentity::SharedServer
         );
         let unreported = reached(None, Some("192.0.2.7"));
         assert_eq!(
@@ -727,7 +710,7 @@ mod tests {
                 &reached(Some((1, 1, 0)), Some("192.0.2.1")),
                 &reached(Some((1, 1, 0)), Some("192.0.2.2"))
             ),
-            MailboxIdentity::Same
+            MailboxIdentity::MatchingCounters
         );
     }
 

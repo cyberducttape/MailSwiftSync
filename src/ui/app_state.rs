@@ -243,9 +243,9 @@ pub(crate) struct App {
     pub(crate) oauth_authorization_result: Option<OAuthAuthorizationResult>,
     /// Account card (true = source) whose inline browser sign-in is open.
     pub(crate) plan_oauth_connect_side: Option<bool>,
-    /// Keyring ID the card proposed (side, id); it is not a saved sign-in
+    /// Keyring ID each card proposed; it is not a saved sign-in
     /// until an authorization is stored under it.
-    pub(crate) plan_oauth_prefilled_id: Option<(bool, String)>,
+    pub(crate) oauth_keyring_draft: [Option<String>; 2],
     /// Loading an OS-keyring credential can involve IPC and must not block an
     /// egui frame. The cloned form is returned only after the worker has
     /// completed the load.
@@ -743,7 +743,8 @@ impl App {
                 &mut self.form.profile.destination_auth,
             )
         };
-        let identity_changed = account_endpoint_changed(host, auth, defaults.host, new_auth);
+        let identity_changed = account_endpoint_changed(host, auth, defaults.host, new_auth)
+            || (!host.trim().is_empty() && (port != defaults.port || tls != defaults.tls));
         *host = defaults.host.into();
         *port = defaults.port.into();
         *tls = defaults.tls.into();

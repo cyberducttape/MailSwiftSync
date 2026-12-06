@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The first-run Overview links to the step-by-step mailbox guide.
 - Each account card now says what is known about its sign-in: entered or
   saved but not tested, testing, verified, or failed. Green is used only
   after the account signed in to the configured mailbox (Test both
@@ -18,13 +19,8 @@
   changed is discarded with a warning instead of reporting success.
 - A mail settings lookup is applied only to the account it was started for.
   If the address or provider changed meanwhile, the result is discarded.
-- Test both accounts now compares the mailboxes the servers report, not
-  only their configured names. When both INBOXes report the same
-  UIDVALIDITY, UIDNEXT and message count, which happens when two host names
-  or ports (993 and 143) reach one mailbox, the new **Mailbox identity**
-  check is blocked and live migration refuses to start. Accounts on the same
-  server address are flagged for review only, since unrelated mailboxes
-  often share one.
+- Test both accounts asks for review when the INBOX counters match or the
+  accounts share a server address. Separate mailboxes can share both.
 
 ## [0.1.0-alpha.5] - 2026-12-05
 

@@ -85,10 +85,13 @@ fn spawn_capability_probe_in(
     };
     std::thread::spawn(move || {
         let _slot = slot;
-        let result = probe_endpoint(&spec.source, spec.body_hash_bound).and_then(|source| {
-            probe_endpoint(&spec.destination, spec.body_hash_bound)
-                .map(|destination| (source, destination))
-        });
+        let result = probe_endpoint(&spec.source, spec.body_hash_bound)
+            .map_err(|error| format!("Source account: {error}"))
+            .and_then(|source| {
+                probe_endpoint(&spec.destination, spec.body_hash_bound)
+                    .map(|destination| (source, destination))
+                    .map_err(|error| format!("Destination account: {error}"))
+            });
         let _ = tx.send(CapabilityProbeResult {
             request_id: spec.request_id,
             plan_fingerprint: spec.plan_fingerprint,

@@ -994,6 +994,25 @@ crate::ui::name_modal(ui, &modal_heading);
             .id_salt(id_salt)
             .show(ui, |ui| {
                 crate::ui::card(ui, |ui| {
+                    let endpoint = |profile: &crate::Profile| {
+                        let fields = if source {
+                            [
+                                &profile.source_host,
+                                &profile.source_port,
+                                &profile.source_tls,
+                                &profile.source_auth,
+                            ]
+                        } else {
+                            [
+                                &profile.destination_host,
+                                &profile.destination_port,
+                                &profile.destination_tls,
+                                &profile.destination_auth,
+                            ]
+                        };
+                        fields.map(Clone::clone)
+                    };
+                    let previous = endpoint(&self.form.profile);
                     if source || !dovecot {
                         let profile = &mut self.form.profile;
                         let (host, auth) = if source {
@@ -1097,6 +1116,9 @@ crate::ui::name_modal(ui, &modal_heading);
                             &mut self.form.profile.destination_tls,
                             "destination_tls",
                         );
+                    }
+                    if endpoint(&self.form.profile) != previous {
+                        self.forget_account_credentials(source);
                     }
                 });
             });

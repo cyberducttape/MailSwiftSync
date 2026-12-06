@@ -193,6 +193,7 @@ impl App {
             }
             touched[0] |= user_response.changed() || user_response.lost_focus();
             inline_field_error(ui, language, language.message("ui.user"), user, touched[0]);
+            let mut identity_changed = user_response.changed();
             if fixed_endpoint {
                 // Provider presets own the endpoint; it remains editable
                 // under Advanced connection settings.
@@ -205,6 +206,7 @@ impl App {
                 let host_response = crate::ui::form_row(ui, language.message("ui.server"), |ui| {
                     ui.add(crate::ui::field(host).desired_width(f32::INFINITY))
                 });
+                identity_changed |= host_response.changed();
                 touched[1] |= host_response.changed() || host_response.lost_focus();
                 inline_field_error(
                     ui,
@@ -214,7 +216,11 @@ impl App {
                     touched[1],
                 );
             }
-            if !local_dovecot && !fixed_endpoint && host.trim().is_empty() {
+            let suggest_endpoint = !local_dovecot && !fixed_endpoint && host.trim().is_empty();
+            if identity_changed {
+                self.forget_account_credentials(source);
+            }
+            if suggest_endpoint {
                 let selected = if source {
                     self.source_provider
                 } else {
@@ -258,16 +264,7 @@ impl App {
             !self.form.destination_password.is_empty()
         };
         let state = self.account_credential_state(source);
-        // A saved browser sign-in, tested or not, offers "Reconnect". A
-        // keyring ID only proposed when the panel opened is not one.
-        let proposed_only = self
-            .plan_oauth_prefilled_id
-            .as_ref()
-            .is_some_and(|(side, id)| *side == source && *id == refresh_id)
-            && !self
-                .current_oauth_result(source)
-                .is_some_and(|result| result.stored);
-        let connected = oauth && !refresh_id.is_empty() && !proposed_only;
+        let connected = oauth && !refresh_id.is_empty();
         let saved_credential = !credential_id.is_empty() || connected;
         let missing = authorization_missing(false, saved_credential, session_secret);
         let visibility_title = if source {
@@ -465,6 +462,12 @@ impl App {
         {
             return None;
         }
+        if error.starts_with("Source account: ") {
+            return Some(Some(true));
+        }
+        if error.starts_with("Destination account: ") {
+            return Some(Some(false));
+        }
         let profile = &self.form.profile;
         let destination_named = !profile.destination_host.trim().is_empty()
             && error.contains(profile.destination_host.trim());
@@ -553,12 +556,11 @@ impl App {
             profile.destination_credential_id.clear();
             profile.destination_oauth_refresh_credential_id.clear();
         }
-        if self
-            .plan_oauth_prefilled_id
-            .as_ref()
-            .is_some_and(|(side, _)| *side == source)
+        self.oauth_keyring_draft[usize::from(!source)] = None;
+        if self.oauth_authorization_source == source
+            && let Some(cancel) = &self.oauth_authorization_cancel
         {
-            self.plan_oauth_prefilled_id = None;
+            cancel.store(true, std::sync::atomic::Ordering::Release);
         }
         if self
             .oauth_authorization_result
@@ -663,21 +665,16 @@ impl App {
             )
         };
         let oauth = auth_method_is_oauth(auth);
-        let proposed_only = self
-            .plan_oauth_prefilled_id
-            .as_ref()
-            .is_some_and(|(side, id)| *side == source && id.trim() == refresh_id)
-            && !self
-                .current_oauth_result(source)
-                .is_some_and(|result| result.stored);
-        let saved =
-            !credential_id.is_empty() || (oauth && !refresh_id.is_empty() && !proposed_only);
+        let saved = !credential_id.is_empty() || (oauth && !refresh_id.is_empty());
+        let authorizing = self.oauth_authorization_receiver.is_some()
+            && self.oauth_authorization_source == source;
+        if authorizing {
+            return CredentialState::Testing;
+        }
         if !saved && secret.is_empty() {
             return CredentialState::NotConfigured;
         }
-        let authorizing = self.oauth_authorization_receiver.is_some()
-            && self.oauth_authorization_source == source;
-        if self.capability_receiver.is_some() || authorizing {
+        if self.capability_receiver.is_some() {
             return CredentialState::Testing;
         }
         if let Some(check) = &self.account_checks[usize::from(!source)]
@@ -703,9 +700,20 @@ impl App {
             .then_some(result)
     }
 
+    fn oauth_keyring_target(&self, source: bool) -> &str {
+        self.oauth_keyring_draft[usize::from(!source)]
+            .as_deref()
+            .unwrap_or(if source {
+                &self.form.profile.source_oauth_refresh_credential_id
+            } else {
+                &self.form.profile.destination_oauth_refresh_credential_id
+            })
+            .trim()
+    }
+
     pub(crate) fn current_oauth_marker(&self, source: bool) -> String {
         let tenant = if self.oauth_authorization_provider == "microsoft" {
-            self.oauth_authorization_tenant.as_str()
+            self.oauth_authorization_tenant.trim()
         } else {
             ""
         };
@@ -714,7 +722,8 @@ impl App {
             source,
             &self.oauth_authorization_provider,
             tenant,
-            &self.oauth_authorization_client_id,
+            self.oauth_authorization_client_id.trim(),
+            self.oauth_keyring_target(source),
         )
     }
 
@@ -753,14 +762,9 @@ impl App {
             self.oauth_authorization_result = None;
         }
         self.sync_oauth_login_hint();
-        let refresh_id = if source {
-            &mut self.form.profile.source_oauth_refresh_credential_id
-        } else {
-            &mut self.form.profile.destination_oauth_refresh_credential_id
-        };
-        if refresh_id.trim().is_empty() && !user.trim().is_empty() {
-            *refresh_id = default_oauth_keyring_id(source, user);
-            self.plan_oauth_prefilled_id = Some((source, refresh_id.clone()));
+        if self.oauth_keyring_target(source).is_empty() && !user.trim().is_empty() {
+            self.oauth_keyring_draft[usize::from(!source)] =
+                Some(default_oauth_keyring_id(source, user));
         }
         self.plan_oauth_connect_side = Some(source);
     }
@@ -895,6 +899,7 @@ impl App {
                             &mut self.form.profile.destination_host
                         };
                         *field = host;
+                        self.forget_account_credentials(source);
                     }
                 }
             }
@@ -1282,17 +1287,17 @@ impl App {
                     &field_label,
                 );
             });
-            let keyring_id = if self.oauth_authorization_source {
-                &mut self.form.profile.source_oauth_refresh_credential_id
-            } else {
-                &mut self.form.profile.destination_oauth_refresh_credential_id
-            };
+            let side = self.oauth_authorization_source;
+            let mut target = self.oauth_keyring_draft[usize::from(!side)]
+                .clone()
+                .unwrap_or_else(|| self.oauth_keyring_target(side).to_owned());
             ui.horizontal(|ui| {
                 let field_label = ui.label(self.language.message("ui.os-keyring-id"));
-                crate::ui::LabelledField::link_label(
-                    &crate::ui::text_field(ui, keyring_id),
-                    &field_label,
-                );
+                let response = crate::ui::text_field(ui, &mut target);
+                if response.changed() {
+                    self.oauth_keyring_draft[usize::from(!side)] = Some(target);
+                }
+                crate::ui::LabelledField::link_label(&response, &field_label);
             });
             let provider_label = if self.oauth_authorization_provider == "microsoft" {
                 "Microsoft 365"
@@ -1374,19 +1379,7 @@ impl App {
         if let Some(result) = self.oauth_authorization_result.as_ref() {
             ui.separator();
             ui.heading(self.language.message("ui.last-oauth-validation"));
-            let current_tenant = if self.oauth_authorization_provider == "microsoft" {
-                self.oauth_authorization_tenant.as_str()
-            } else {
-                ""
-            };
-            let stale = result.marker
-                != oauth_authorization_marker(
-                    &self.form,
-                    result.source,
-                    &self.oauth_authorization_provider,
-                    current_tenant,
-                    &self.oauth_authorization_client_id,
-                );
+            let stale = result.marker != self.current_oauth_marker(result.source);
             if stale {
                 ui.label(
                     RichText::new(
@@ -1458,15 +1451,7 @@ impl App {
             String::new()
         };
         let client_id = self.oauth_authorization_client_id.trim().to_owned();
-        let keyring_id = if source {
-            self.form.profile.source_oauth_refresh_credential_id.trim()
-        } else {
-            self.form
-                .profile
-                .destination_oauth_refresh_credential_id
-                .trim()
-        }
-        .to_owned();
+        let keyring_id = self.oauth_keyring_target(source).to_owned();
         if let Err(error) = crate::oauth_authorize::validate_keyring_id(&keyring_id) {
             self.set_status(error, StatusSeverity::Error);
             return;
@@ -1526,7 +1511,7 @@ impl App {
             }
         };
         let redirect_uri = authorization.redirect_uri().to_owned();
-        let marker = oauth_authorization_marker(&self.form, source, &provider, &tenant, &client_id);
+        let marker = self.current_oauth_marker(source);
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let mut form = self.form.clone();
@@ -1661,7 +1646,7 @@ impl App {
 
     pub(crate) fn complete_oauth_authorization(
         &mut self,
-        result: crate::ui::app_state::OAuthAuthorizationResult,
+        mut result: crate::ui::app_state::OAuthAuthorizationResult,
     ) {
         let tenant = if self.oauth_authorization_provider == "microsoft" {
             self.oauth_authorization_tenant.trim().to_owned()
@@ -1681,14 +1666,21 @@ impl App {
             return;
         }
         if result.stored {
+            let target = self.oauth_keyring_target(result.source).to_owned();
+            self.oauth_keyring_draft[usize::from(!result.source)] = None;
             if result.source {
+                self.form.profile.source_oauth_refresh_credential_id = target;
+                self.form.profile.source_credential_id.clear();
                 self.form.profile.source_auth = "oauth2".into();
                 self.form.source_password = SecretString::default();
             } else {
+                self.form.profile.destination_oauth_refresh_credential_id = target;
+                self.form.profile.destination_credential_id.clear();
                 self.form.profile.destination_auth = "oauth2".into();
                 self.form.destination_password = SecretString::default();
             }
         }
+        result.marker = self.current_oauth_marker(result.source);
         let successful = result.refresh_tested && result.imap_authenticated;
         if result.stored {
             // Only a refreshed token that also signed in to the configured
@@ -2064,6 +2056,7 @@ fn oauth_authorization_marker(
     provider: &str,
     tenant: &str,
     client_id: &str,
+    target: &str,
 ) -> String {
     let (host, port, user, tls, ca, pin, keyring_id) = if source {
         (
@@ -2092,6 +2085,7 @@ fn oauth_authorization_marker(
         provider,
         tenant,
         client_id,
+        target,
         host,
         port,
         user,
@@ -2099,6 +2093,11 @@ fn oauth_authorization_marker(
         ca,
         pin,
         keyring_id,
+        if source {
+            &form.profile.source_auth
+        } else {
+            &form.profile.destination_auth
+        },
     ] {
         digest.update((value.len() as u64).to_be_bytes());
         digest.update(value.as_bytes());
@@ -2142,22 +2141,23 @@ mod tests {
     #[test]
     fn oauth_authorization_marker_binds_provider_and_target_identity() {
         let form = Form::default();
-        let initial = oauth_authorization_marker(&form, false, "microsoft", "tenant-a", "client-a");
+        let initial =
+            oauth_authorization_marker(&form, false, "microsoft", "tenant-a", "client-a", "target");
         assert_eq!(
             initial,
-            oauth_authorization_marker(&form, false, "microsoft", "tenant-a", "client-a")
+            oauth_authorization_marker(&form, false, "microsoft", "tenant-a", "client-a", "target")
         );
         assert_ne!(
             initial,
-            oauth_authorization_marker(&form, true, "microsoft", "tenant-a", "client-a")
+            oauth_authorization_marker(&form, true, "microsoft", "tenant-a", "client-a", "target")
         );
         assert_ne!(
             initial,
-            oauth_authorization_marker(&form, false, "microsoft", "tenant-b", "client-a")
+            oauth_authorization_marker(&form, false, "microsoft", "tenant-b", "client-a", "target")
         );
         assert_ne!(
             initial,
-            oauth_authorization_marker(&form, false, "microsoft", "tenant-a", "client-b")
+            oauth_authorization_marker(&form, false, "microsoft", "tenant-a", "client-b", "target")
         );
     }
 }

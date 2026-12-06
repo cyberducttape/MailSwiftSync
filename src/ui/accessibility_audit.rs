@@ -313,6 +313,10 @@ fn empty_workspace_overview_keeps_the_first_action_and_hides_empty_status_cards(
         text.contains("Configure first mailbox"),
         "first-run overview must expose its primary action:\n{text}"
     );
+    assert!(
+        text.contains("Read the step-by-step guide"),
+        "first-run overview must link the beginner guide:\n{text}"
+    );
     for empty_state in ["No project yet", "None configured", "Not available"] {
         assert!(
             !text.contains(empty_state),
@@ -549,6 +553,25 @@ fn first_mailbox_setup_focuses_the_source_user_field() {
         focused.and_then(accesskit::Node::bounds)
     );
     assert!(!harness.app.focus_source_user_after_navigation);
+}
+
+#[test]
+fn editing_the_focused_source_address_clears_only_its_sign_in() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.open_first_mailbox_setup();
+    harness.app.form.profile.source_user = "first@example.test".into();
+    harness.app.form.source_password = "source-secret".to_owned().into();
+    harness.app.form.profile.source_credential_id = "saved-source".into();
+    harness.app.form.destination_password = "destination-secret".to_owned().into();
+    harness.tree_and_focus();
+    harness.frame(vec![Event::Text("x".into())]);
+    assert_ne!(harness.app.form.profile.source_user, "first@example.test");
+    assert!(harness.app.form.source_password.is_empty());
+    assert!(harness.app.form.profile.source_credential_id.is_empty());
+    assert_eq!(
+        harness.app.form.destination_password.as_str(),
+        "destination-secret"
+    );
 }
 
 #[test]
@@ -817,6 +840,10 @@ fn rejected_sign_ins_name_the_provider_requirement() {
     app.destination_provider = ProviderPreset::ICloud;
     app.apply_provider_preset(false, ProviderPreset::ICloud);
 
+    assert_eq!(
+        app.sign_in_failure_side("Destination account: imap.gmail.com: IMAP authentication failed"),
+        Some(Some(false))
+    );
     let gmail = app
         .sign_in_failure_hint(
             "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
