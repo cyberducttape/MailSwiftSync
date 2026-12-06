@@ -1206,9 +1206,11 @@ mod tests {
     #[test]
     fn each_supported_package_manager_gets_an_automatic_route() {
         let host = |configure: fn(&mut HostFacts)| {
-            let mut facts = HostFacts::default();
-            facts.distribution = "ubuntu".into();
-            facts.version_id = "24.04".into();
+            let mut facts = HostFacts {
+                distribution: "ubuntu".into(),
+                version_id: "24.04".into(),
+                ..HostFacts::default()
+            };
             configure(&mut facts);
             facts
         };
@@ -1282,6 +1284,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn macos_wrapper_runs_the_pinned_private_script_not_the_brew_formula_binary() {
         let directory = private_directory("macos-pinned-wrapper-test");
         let formula_prefix = std::path::Path::new("/opt/homebrew/opt/imapsync");

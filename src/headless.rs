@@ -916,6 +916,9 @@ pub(crate) fn headless_batch_execute_selected(
 /// Run one durable batch mailbox of `project_id` for the control-plane
 /// worker agent. Raising `stop` (the agent lost its lease) cancels the run;
 /// the call then drains the controller and returns an error.
+// Keep the independent, plan-bound operator acknowledgements explicit at this
+// execution boundary; combining them would allow one risk decision to satisfy another.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn headless_worker_execute(
     state_path: &std::path::Path,
     project_id: &str,

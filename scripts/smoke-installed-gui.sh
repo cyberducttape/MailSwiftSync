@@ -11,6 +11,8 @@ trap 'rm -rf "$root"' EXIT HUP INT TERM
 mkdir -p "$root/home" "$root/config" "$root/data" "$root/state" "$root/cache" "$root/runtime"
 chmod 700 "$root/runtime"
 
+# The single-quoted program is intentionally passed literally to the child shell.
+# shellcheck disable=SC2016
 HOME="$root/home" \
 XDG_CONFIG_HOME="$root/config" \
 XDG_DATA_HOME="$root/data" \

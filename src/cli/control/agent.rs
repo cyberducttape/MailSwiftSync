@@ -684,6 +684,9 @@ fn lease_safe_deadline(requested: Instant, lease_seconds: i64) -> Instant {
 
 /// Renew the lease until the run finishes. A refused renewal, or failing to
 /// renew before the lease would have expired, raises `stop`.
+// This thread entrypoint intentionally receives its control channels and
+// atomics separately so the deadline watchdog and renewal worker share them.
+#[allow(clippy::too_many_arguments)]
 fn keep_renewing(
     control: &impl Control,
     config: &AgentConfig,

@@ -713,8 +713,8 @@ mod oauth_refresh_command_tests {
     #[test]
     fn windows_oauth_refresh_remains_fail_closed() {
         let error = require_oauth_refresh_shell_support(true).unwrap_err();
-        assert!(error.contains("not enabled on Windows"));
-        assert!(error.contains("command shell"));
+        assert!(error.contains("not supported for Windows"));
+        assert!(error.contains("rehearsal cannot run"));
     }
 
     #[test]

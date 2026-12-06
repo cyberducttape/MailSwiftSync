@@ -454,15 +454,23 @@ mod tests {
     use std::sync::mpsc::{Sender, channel};
 
     fn with_app(test: impl FnOnce(&mut App)) {
-        let state_path = std::env::temp_dir().join(format!(
-            "mailswiftsync-worker-stop-{}.db",
+        // StateStore requires its immediate parent to be private and owned by
+        // the current user; the shared system temp directory is commonly root-owned.
+        let state_dir = std::env::temp_dir().join(format!(
+            "mailswiftsync-worker-stop-{}",
             uuid::Uuid::new_v4()
         ));
+        std::fs::create_dir(&state_dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let state_path = state_dir.join("state.db");
         let mut app = App::from_state_path(Some(&state_path));
         test(&mut app);
         drop(app);
-        let _ = std::fs::remove_file(&state_path);
-        let _ = std::fs::remove_file(state_path.with_extension("lock"));
+        let _ = std::fs::remove_dir_all(state_dir);
     }
 
     #[test]
@@ -862,6 +870,9 @@ mod tests {
             with_app(|app| {
                 let (sender, receiver) = channel();
                 app.oauth_authorization_receiver = Some(receiver);
+                let marker = app.current_oauth_marker(true);
+                app.oauth_authorization_active_request =
+                    Some(("test-request".into(), true, marker));
                 stop_worker(sender, panic);
                 app.poll();
                 assert_released(app, "OAuth authorization worker stopped");

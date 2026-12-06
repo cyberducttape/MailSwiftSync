@@ -137,7 +137,13 @@ pub(super) fn equalize_password_timing(password: &str) -> Result<(), String> {
 }
 
 const PASSWORD_WORKERS: usize = 2;
+#[cfg(not(test))]
 const PASSWORD_QUEUE: usize = 4;
+// Unit and API tests intentionally exercise authentication concurrently. Keep
+// the production admission bound unchanged while giving those tests a bounded
+// queue large enough not to turn expected successful logins into overloads.
+#[cfg(test)]
+const PASSWORD_QUEUE: usize = 64;
 const PASSWORD_RATE_BURST: f64 = 20.0;
 const PASSWORD_RATE_PER_SECOND: f64 = 1.0 / 60.0;
 // Requests behind an untrusted reverse proxy or from loopback share this
@@ -245,14 +251,14 @@ fn enforce_password_rate(client: Option<&str>) -> Result<(), PasswordAdmissionEr
     let buckets = PASSWORD_RATE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut buckets = buckets.lock().unwrap_or_else(|poison| poison.into_inner());
     buckets.retain(|_, entry| now.duration_since(entry.updated) < Duration::from_secs(600));
-    if !buckets.contains_key(&key) && buckets.len() >= MAX_PASSWORD_RATE_KEYS {
-        if let Some(oldest) = buckets
+    if !buckets.contains_key(&key)
+        && buckets.len() >= MAX_PASSWORD_RATE_KEYS
+        && let Some(oldest) = buckets
             .iter()
             .min_by_key(|(_, entry)| entry.updated)
             .map(|(key, _)| key.clone())
-        {
-            buckets.remove(&oldest);
-        }
+    {
+        buckets.remove(&oldest);
     }
     let entry = buckets.entry(key).or_insert(PasswordRateEntry {
         tokens: burst,

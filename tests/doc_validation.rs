@@ -343,11 +343,14 @@ fn packaging_claims_match_the_release_workflow() {
         .expect("Could not read release workflow");
 
     assert!(
-        readme.contains("signed-checksum Linux Debian and RPM packages"),
+        readme.contains("Linux releases include Debian and RPM packages")
+            && readme.contains("with signed checksums"),
         "README must describe both Linux package formats produced by release CI"
     );
     assert!(
-        readme.contains("signed APT/RPM repository metadata")
+        readme
+            .to_ascii_lowercase()
+            .contains("signed apt/rpm repository metadata")
             && !readme.contains("packaged installers, and unattended production operation"),
         "README must distinguish shipped packages from repository/support work that remains outstanding"
     );
@@ -1212,10 +1215,15 @@ fn fleet_api_dast_scans_an_authenticated_live_instance_with_pinned_zap() {
             .contains("GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}")
     );
     assert!(workflow.contains("ZAP_AUTH_HEADER_VALUE: Bearer ${{ env.FLEET_API_DAST_TOKEN }}"));
-    assert!(workflow.contains("zaproxy/action-baseline@v0.15.0"));
+    assert!(
+        workflow
+            .contains("zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0")
+    );
     let action_lock = fs::read_to_string(".github/workflows/actions.lock")
         .expect("workflow dependency lockfile should exist");
-    assert!(action_lock.contains("zaproxy/action-baseline@v0.15.0"));
+    assert!(
+        action_lock.contains("zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25")
+    );
     assert!(action_lock.contains("sha1-de8ad967d3548d44ef623df22cf95c3b0baf8b25"));
     assert!(workflow.contains("ghcr.io/zaproxy/zaproxy@sha256:"));
     assert!(workflow.contains("rules_file_name: .zap/rules.tsv"));

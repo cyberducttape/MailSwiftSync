@@ -434,7 +434,9 @@ fn status_mailbox_literal<'a>(line: &[u8], literal: Option<&'a [u8]>) -> Option<
         return None;
     }
     let open = line[..close].iter().rposition(|byte| *byte == b'{')?;
-    if open == 0 || line[open - 1] != b' ' {
+    // `line` is the STATUS payload after the `* STATUS ` prefix has already
+    // been removed, so a mailbox-name literal can begin at offset zero.
+    if open > 0 && line[open - 1] != b' ' {
         return None;
     }
     let header = &line[open + 1..close];
@@ -470,7 +472,7 @@ mod tests {
             parse_status_response(
                 b"* STATUS \"Archive (MESSAGES 1)\" (MESSAGES 42 SIZE 9000)\r\nc00001 OK done\r\n",
                 "c00001",
-                "Archive",
+                "Archive (MESSAGES 1)",
             ),
             Ok((42, Some(9000)))
         );

@@ -630,6 +630,7 @@ install_desktop_entry() {
   # Desktop Entry Exec quoting has its own escapes, distinct from shell
   # quoting. Keep the executable as one quoted argument and escape each
   # reserved character inside that token.
+  # shellcheck disable=SC2016 # These are literal Desktop Entry escapes, not shell expansions.
   desktop_exec=$(printf '%s' "$desktop_exec" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g')
   cat >"$apps_dir/mailswiftsync.desktop" <<EOF
 [Desktop Entry]

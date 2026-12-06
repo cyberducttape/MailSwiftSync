@@ -559,6 +559,19 @@ impl App {
     }
 }
 
+/// Whether the desktop can install the qualified engine itself: always when
+/// no root is needed (Windows, Homebrew), and through the system package
+/// manager only when a graphical elevation prompt exists.
+fn desktop_install_available(plan: InstallPlan) -> bool {
+    match plan {
+        InstallPlan::Automatic(method) if method.needs_elevation() => {
+            crate::engine_install::desktop_elevation_available()
+        }
+        InstallPlan::Automatic(_) => true,
+        InstallPlan::Manual(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EngineCheckIdentity, EngineInstallRequest, engine_install_result_matches_plan};
@@ -627,18 +640,5 @@ mod tests {
             ..before_install
         };
         assert_ne!(after_install, identity("imapsync", 3));
-    }
-}
-
-/// Whether the desktop can install the qualified engine itself: always when
-/// no root is needed (Windows, Homebrew), and through the system package
-/// manager only when a graphical elevation prompt exists.
-fn desktop_install_available(plan: InstallPlan) -> bool {
-    match plan {
-        InstallPlan::Automatic(method) if method.needs_elevation() => {
-            crate::engine_install::desktop_elevation_available()
-        }
-        InstallPlan::Automatic(_) => true,
-        InstallPlan::Manual(_) => false,
     }
 }

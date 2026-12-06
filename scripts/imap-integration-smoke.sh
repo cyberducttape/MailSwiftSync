@@ -825,6 +825,7 @@ echo "PASS: packaged MailSwiftSync preflight completed against real STARTTLS ser
 assert_mailbox_state ready
 
 run_product_live headless "$state" live --acknowledge-destination-loss \
+  --acknowledge-ambiguous-mailbox-identity \
   --source-secret-file "$source_secret" --destination-secret-file "$destination_secret" \
   --diagnostic-log "$diagnostic_dir"
 echo "PASS: packaged MailSwiftSync live migration completed"
@@ -886,6 +887,7 @@ if [[ "$test_engine" == Dovecot ]]; then
     --source-secret-file "$source_secret" --destination-secret-file "$destination_secret" \
     --diagnostic-log "$diagnostic_dir"
   XDG_CONFIG_HOME="$preservation_config" run_product_live headless "$preservation_state" live \
+    --acknowledge-ambiguous-mailbox-identity \
     --source-secret-file "$source_secret" --destination-secret-file "$destination_secret" \
     --diagnostic-log "$diagnostic_dir"
   preservation_status="$(XDG_CONFIG_HOME="$preservation_config" run_product status "$preservation_state")"
@@ -971,6 +973,7 @@ This message proves that a subsequent incremental pass is exercised.
 EOF
 
 run_product_live headless "$state" live --acknowledge-destination-loss \
+  --acknowledge-ambiguous-mailbox-identity \
   --source-secret-file "$source_secret" --destination-secret-file "$destination_secret" \
   --reopen-reason "integration fixture incremental synchronization" \
   --diagnostic-log "$diagnostic_dir"
@@ -1400,6 +1403,7 @@ run_interruption_drill() {
   fi
   XDG_CONFIG_HOME="$drill_config" run_product_live headless "$drill_state" live \
     --acknowledge-destination-loss \
+    --acknowledge-ambiguous-mailbox-identity \
     --source-secret-file "$source_secret" --destination-secret-file "$destination_secret" \
     --diagnostic-log "$diagnostic_dir"
   local drill_status drill_final expected_ids delivered_ids

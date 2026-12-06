@@ -2461,6 +2461,9 @@ fn manual_oauth_refresh_marker(form: &crate::migration_plan::Form, source: bool)
         .collect()
 }
 
+// These independent fields form the authorization identity and are deliberately
+// explicit here so no account-affecting value is omitted from the marker.
+#[allow(clippy::too_many_arguments)]
 fn oauth_authorization_marker(
     form: &crate::migration_plan::Form,
     source: bool,

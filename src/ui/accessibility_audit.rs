@@ -1446,6 +1446,10 @@ fn assessing_the_plan_says_what_is_missing_or_what_comes_next() {
     );
 
     harness.app.form.profile.destination_host = "imap.destination.example".into();
+    harness.app.form.profile.source_user = "source@example.test".into();
+    harness.app.form.profile.destination_user = "destination@example.test".into();
+    harness.app.form.source_password = "source-test-password".into();
+    harness.app.form.destination_password = "destination-test-password".into();
     harness.app.assess_plan_on_request();
     assert_eq!(harness.app.status.severity, crate::StatusSeverity::Success);
     assert_eq!(
