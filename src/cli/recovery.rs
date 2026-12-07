@@ -10,6 +10,8 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut acknowledge_destination_loss = false;
+    let mut acknowledge_ambiguous_mailbox_identity = false;
+    let mut acknowledge_ambiguous_destination_case = false;
     let mut positional = Vec::new();
     for argument in arguments {
         if argument == ACKNOWLEDGE_DESTINATION_LOSS {
@@ -17,6 +19,16 @@ where
                 return Err(SUPERVISE_USAGE);
             }
             acknowledge_destination_loss = true;
+        } else if argument == "--acknowledge-ambiguous-mailbox-identity" {
+            if acknowledge_ambiguous_mailbox_identity {
+                return Err(SUPERVISE_USAGE);
+            }
+            acknowledge_ambiguous_mailbox_identity = true;
+        } else if argument == "--acknowledge-ambiguous-destination-case" {
+            if acknowledge_ambiguous_destination_case {
+                return Err(SUPERVISE_USAGE);
+            }
+            acknowledge_ambiguous_destination_case = true;
         } else {
             positional.push(argument);
         }
@@ -55,6 +67,8 @@ where
         idle_polls,
         maintenance_window,
         acknowledge_destination_loss,
+        acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
     })
 }
 
@@ -65,6 +79,8 @@ pub(super) struct SuperviseArguments {
     pub(super) idle_polls: usize,
     pub(super) maintenance_window: Option<MaintenanceWindow>,
     pub(super) acknowledge_destination_loss: bool,
+    pub(super) acknowledge_ambiguous_mailbox_identity: bool,
+    pub(super) acknowledge_ambiguous_destination_case: bool,
 }
 
 pub(super) fn recovery_guidance_command(mut arguments: std::env::ArgsOs) -> eframe::Result<()> {
@@ -153,6 +169,8 @@ pub(super) fn supervise_command(arguments: std::env::ArgsOs) -> eframe::Result<(
         supervise.idle_polls,
         supervise.maintenance_window,
         supervise.acknowledge_destination_loss,
+        supervise.acknowledge_ambiguous_mailbox_identity,
+        supervise.acknowledge_ambiguous_destination_case,
     ) {
         Ok(message) => {
             out!("{message}");

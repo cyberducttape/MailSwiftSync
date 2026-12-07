@@ -47,6 +47,10 @@ mod workspace;
 #[cfg(test)]
 pub(crate) use account::password_reveal_allowed;
 pub(crate) use app_state::{App, OAuthAuthorizationMessage};
+#[cfg(test)]
+pub(crate) use app_state::{
+    OAuthAuthorizationPersisted, OAuthAuthorizationResult, OAuthAuthorizationStage,
+};
 pub(crate) use batch_queue::mailbox_import_available;
 pub(crate) use bootstrap_failure::BootstrapFailureScreen;
 pub(crate) use language::UiLanguage;
@@ -822,6 +826,8 @@ pub(crate) fn endpoint_cell(ui: &mut egui::Ui, host: &str, user: &str) {
 
 #[cfg(test)]
 mod accessibility_audit;
+#[cfg(test)]
+mod account_identity_tests;
 
 #[cfg(test)]
 mod dialog_reachability_tests {

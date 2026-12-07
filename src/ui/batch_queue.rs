@@ -96,7 +96,7 @@ impl App {
                 self.clear_bulk_selection();
                 self.queue.attach(imported.project_id.clone(), imported.len);
                 self.queue.session_secrets = imported.session_secrets;
-                self.selected_project_id = Some(imported.project_id);
+                self.set_selected_project_id(Some(imported.project_id));
                 self.mark_bulk_jobs_changed();
                 self.refresh_ui_snapshot_now();
             }
@@ -216,7 +216,7 @@ impl App {
 
     pub(crate) fn clear_bulk_queue(&mut self) {
         if self.selected_project_id.as_deref() == self.queue.project_id() {
-            self.selected_project_id = None;
+            self.set_selected_project_id(None);
         }
         self.queue.detach();
         self.mark_bulk_jobs_changed();

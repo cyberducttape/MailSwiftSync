@@ -787,9 +787,12 @@ impl Store {
                 "leases last 30 to {MAX_LEASE_SECONDS} seconds"
             )));
         }
-        let at = now();
-        let expires_at = at + seconds;
         self.fenced(worker, assignment, fencing_token, "assignment.renew", request_id, |tx| {
+            // `fenced` owns the store mutex and has started the immediate
+            // transaction before invoking this closure, so contention cannot
+            // make the lease check use a timestamp captured while waiting.
+            let at = now();
+            let expires_at = at + seconds;
             let changed = tx.execute(
                 &format!(
                     "UPDATE assignments SET lease_expires_at=?6,updated_at=?5 WHERE tenant_id=?1 AND id=?2 AND state='leased' AND lease_worker_id=?3 AND fencing_token=?4 AND lease_expires_at>?5 AND {WORKER_NOT_REVOKED} AND {PLAN_STILL_APPROVED}"
@@ -815,9 +818,20 @@ impl Store {
         result: &serde_json::Value,
         request_id: &str,
     ) -> StoreResult<()> {
-        let text = store::validate_result(result, MAX_RESULT_BYTES)?;
-        let at = now();
         self.fenced(worker, assignment, fencing_token, "assignment.complete", request_id, |tx| {
+            let at = now();
+            let identity: (String, i64) = tx.query_row(
+                "SELECT mailbox,plan_revision FROM assignments WHERE tenant_id=?1 AND id=?2 AND state='leased' AND lease_worker_id=?3 AND fencing_token=?4 AND lease_expires_at>?5",
+                params![worker.tenant, assignment, worker.id, fencing_token, at],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?.ok_or_else(lease_lost)?;
+            let (expected_job_id, expected_revision) = identity;
+            let text = store::validate_result(
+                result,
+                MAX_RESULT_BYTES,
+                &expected_job_id,
+                expected_revision,
+            )?;
             let changed = tx.execute(
                 &format!("UPDATE assignments SET state=?6,result=?7,lease_worker_id=NULL,lease_expires_at=NULL,updated_at=?5
                  WHERE tenant_id=?1 AND id=?2 AND state='leased' AND lease_worker_id=?3 AND fencing_token=?4 AND lease_expires_at>?5 AND {WORKER_NOT_REVOKED}"),
@@ -1116,6 +1130,36 @@ mod tests {
             (assignment.id.as_str(), 1)
         );
         assert_eq!(lease.plan["ledger_project_id"], "ledger");
+
+        let mut mismatched = store::test_result();
+        mismatched["job_id"] = serde_json::json!("b@acme.example");
+        assert!(matches!(
+            fixture.store.complete(
+                &first,
+                &lease.assignment_id,
+                lease.fencing_token,
+                Outcome::Completed,
+                &mismatched,
+                "r",
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+        let mismatched_revision = serde_json::json!({
+            "job_id": "a@acme.example",
+            "plan_revision": lease.plan_revision + 1,
+            "detail": "wrong revision"
+        });
+        assert!(matches!(
+            fixture.store.complete(
+                &first,
+                &lease.assignment_id,
+                lease.fencing_token,
+                Outcome::Completed,
+                &mismatched_revision,
+                "r",
+            ),
+            Err(StoreError::Invalid(_))
+        ));
         let listed = lease.plan["mailboxes"].as_object().unwrap();
         assert_eq!(
             listed.keys().collect::<Vec<_>>(),
@@ -1144,7 +1188,11 @@ mod tests {
         assert_eq!(taken_over.fencing_token, 2);
 
         // The first worker comes back: every write with its old token fails.
-        let result = store::test_result();
+        let result = serde_json::json!({
+            "job_id": "a@acme.example",
+            "plan_revision": lease.plan_revision,
+            "detail": "done"
+        });
         assert!(matches!(
             fixture
                 .store
@@ -1184,6 +1232,83 @@ mod tests {
                 |entry| entry["decision"] == "deny" && entry["action"] == "assignment.complete"
             )
         );
+    }
+
+    #[test]
+    fn lease_checks_use_time_after_waiting_for_the_database_mutex() {
+        let fixture = fixture();
+        fixture.approve();
+        let assignment = fixture
+            .store
+            .create_assignments(
+                &fixture.tenant,
+                &fixture.project,
+                &["a@acme.example".into()],
+                &fixture.admin,
+            )
+            .unwrap()
+            .remove(0);
+        let worker = fixture.worker(&fixture.tenant, "contended");
+        let lease = fixture.store.lease(&worker, 30, "r").unwrap().unwrap();
+        let store = std::sync::Arc::new(fixture.store);
+        let connection = store.lock();
+        connection
+            .execute(
+                "UPDATE assignments SET lease_expires_at=?2 WHERE id=?1",
+                params![assignment.id, now() + 1],
+            )
+            .unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let worker_store = store.clone();
+        let worker_id = worker.clone();
+        let assignment_id = assignment.id.clone();
+        let token = lease.fencing_token;
+        let renewal = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            worker_store.renew_lease(&worker_id, &assignment_id, token, 30, "r")
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1_200));
+        drop(connection);
+        assert!(matches!(
+            renewal.join().unwrap(),
+            Err(StoreError::Conflict(_))
+        ));
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let worker_store = store.clone();
+        let worker_id = worker.clone();
+        let assignment_id = assignment.id.clone();
+        let result = serde_json::json!({
+            "job_id": "a@acme.example",
+            "plan_revision": lease.plan_revision,
+            "detail": "done"
+        });
+        let completion = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            worker_store.complete(
+                &worker_id,
+                &assignment_id,
+                token,
+                Outcome::Completed,
+                &result,
+                "r",
+            )
+        });
+        let connection = store.lock();
+        connection
+            .execute(
+                "UPDATE assignments SET lease_expires_at=?2 WHERE id=?1",
+                params![assignment.id, now() + 1],
+            )
+            .unwrap();
+        started_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1_200));
+        drop(connection);
+        assert!(matches!(
+            completion.join().unwrap(),
+            Err(StoreError::Conflict(_))
+        ));
     }
 
     #[test]

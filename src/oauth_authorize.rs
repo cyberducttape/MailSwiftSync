@@ -290,7 +290,7 @@ pub(crate) struct PendingAuthorization {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthorizationProgress {
     CodeReceived,
-    ConfigurationStored,
+    ConfigurationExchanged,
 }
 
 impl PendingAuthorization {
@@ -353,13 +353,11 @@ impl PendingAuthorization {
         ))
     }
 
-    pub(crate) fn complete_and_store(
+    pub(crate) fn complete(
         self,
-        keyring_id: &str,
         cancelled: &AtomicBool,
         mut progress: impl FnMut(AuthorizationProgress),
-    ) -> Result<(), String> {
-        validate_keyring_id(keyring_id)?;
+    ) -> Result<OAuthRefreshConfig, String> {
         let code = self.listener.wait_for_code_cancellable(
             &self.state,
             AUTHORIZATION_TIMEOUT,
@@ -374,9 +372,27 @@ impl PendingAuthorization {
             redirect_uri: &self.redirect_uri,
             code_verifier: &self.pkce.verifier,
         })?;
-        store_refresh_config(keyring_id, &config)?;
-        progress(AuthorizationProgress::ConfigurationStored);
-        Ok(())
+        if cancelled.load(Ordering::Acquire) {
+            return Err("OAuth authorization was cancelled; no credential was saved.".into());
+        }
+        progress(AuthorizationProgress::ConfigurationExchanged);
+        Ok(config)
+    }
+
+    /// CLI authorization explicitly stores the issued refresh configuration;
+    /// the GUI uses `complete` and delays storage until account validation.
+    pub(crate) fn complete_and_store(
+        self,
+        keyring_id: &str,
+        cancelled: &AtomicBool,
+        progress: impl FnMut(AuthorizationProgress),
+    ) -> Result<(), String> {
+        validate_keyring_id(keyring_id)?;
+        let config = self.complete(cancelled, progress)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("OAuth authorization was cancelled; no credential was saved.".into());
+        }
+        store_refresh_config(keyring_id, &config)
     }
 
     pub(crate) fn redirect_uri(&self) -> &str {
@@ -674,6 +690,20 @@ pub(crate) fn store_refresh_config(
     if decoded.refresh_token.as_str() != config.refresh_token.as_str() {
         return Err("The OS keyring returned a different OAuth refresh configuration".into());
     }
+    Ok(())
+}
+
+/// Remove a uniquely generated OAuth credential after its authorization was
+/// found stale before attachment. Callers must never pass user-configured or
+/// previously referenced IDs here.
+pub(crate) fn delete_unattached_refresh_config(keyring_id: &str) -> Result<(), String> {
+    validate_keyring_id(keyring_id)?;
+    let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
+        .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
+    entry
+        .delete_credential()
+        .map_err(|error| format!("Could not remove the unattached OAuth credential: {error}"))?;
+    crate::migration_plan::forget_oauth_identity(keyring_id);
     Ok(())
 }
 
@@ -1247,16 +1277,12 @@ mod tests {
             .0
         };
         let mut reported = Vec::new();
-        let error = begin()
-            .complete_and_store("", &AtomicBool::new(false), |step| reported.push(step))
-            .unwrap_err();
+        let error = validate_keyring_id("").unwrap_err();
         assert!(error.contains("keyring ID"), "{error}");
         let pending = begin();
         assert!(pending.redirect_uri().starts_with("http://127.0.0.1:"));
         let error = pending
-            .complete_and_store("oauth-id", &AtomicBool::new(true), |step| {
-                reported.push(step)
-            })
+            .complete(&AtomicBool::new(true), |step| reported.push(step))
             .unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
         assert!(reported.is_empty(), "no progress before a code arrives");

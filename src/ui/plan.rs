@@ -11,6 +11,20 @@ use crate::plan_identity::fingerprint_digest as plan_fingerprint_digest;
 use eframe::egui::{self, Color32, RichText};
 
 impl App {
+    fn mailbox_identity_needs_acknowledgement(&self) -> bool {
+        let observed = self
+            .source_capabilities
+            .as_ref()
+            .zip(self.destination_capabilities.as_ref());
+        crate::controller::mailbox_identity_acknowledgement_required(
+            &self.form.profile.source_host,
+            &self.form.profile.source_user,
+            &self.form.profile.destination_host,
+            &self.form.profile.destination_user,
+            observed,
+        )
+    }
+
     pub(crate) fn live_confirmation(&mut self, ctx: &egui::Context) {
         if !self.live_confirm_open {
             return;
@@ -54,6 +68,18 @@ impl App {
                     self.language
                         .message("ui.source-mail-not-deleted-by-default"),
                 );
+                let mailbox_identity_ack_required = self.mailbox_identity_needs_acknowledgement();
+                if mailbox_identity_ack_required {
+                    ui.label(
+                        RichText::new(self.language.message("ui.mailbox-identity-review-gate"))
+                            .color(self.theme_colors().warning),
+                    );
+                    ui.checkbox(
+                        &mut self.mailbox_identity_acknowledged,
+                        self.language
+                            .message("ui.mailbox-identity-confirm-different"),
+                    );
+                }
                 if self.form.engine() == crate::core::Engine::Dovecot {
                     ui.label(
                         RichText::new(
@@ -112,6 +138,8 @@ impl App {
                         .destination_mutation_policy()
                         .may_remove_destination_state()
                         || self.live_destination_loss_acknowledged;
+                    let acknowledged = acknowledged
+                        && (!mailbox_identity_ack_required || self.mailbox_identity_acknowledged);
                     let start_clicked = if removes {
                         ui.add_enabled(
                             acknowledged,
@@ -147,6 +175,7 @@ impl App {
         if !self.live_confirm_open {
             self.live_confirm_focus_requested = false;
             self.live_destination_loss_acknowledged = false;
+            self.mailbox_identity_acknowledged = false;
         }
     }
     pub(crate) fn requires_live_imaps_auth_probe(&self) -> bool {
@@ -157,7 +186,9 @@ impl App {
         // The fingerprint hashes the engine executable and trust files;
         // skip it when there is no probe or observation to compare.
         if self.capability_probe_fingerprint.is_none()
+            && self.capability_probe_credential_fingerprint.is_none()
             && self.capability_observation_fingerprint.is_none()
+            && self.capability_observation_credential_fingerprint.is_none()
         {
             return false;
         }
@@ -165,19 +196,35 @@ impl App {
         let in_flight_stale = self
             .capability_probe_fingerprint
             .as_deref()
-            .is_some_and(|fingerprint| fingerprint != current);
+            .is_some_and(|fingerprint| fingerprint != current)
+            || self
+                .capability_probe_credential_fingerprint
+                .as_deref()
+                .is_some_and(|fingerprint| {
+                    fingerprint != self.account_test_credential_fingerprint()
+                });
         let observation_stale = self.capability_observation_fingerprint.is_some()
             && !capability_observation_matches(
                 self.capability_observation_fingerprint.as_deref(),
                 &current,
+                self.capability_observation_credential_fingerprint
+                    .as_deref(),
+                &self.account_test_credential_fingerprint(),
             );
         if !(in_flight_stale || observation_stale) {
             return false;
         }
+        if let Some(cancel) = &self.capability_probe_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         self.capability_receiver = None;
+        self.capability_probe_cancel = None;
         self.capability_probe_request_id = None;
         self.capability_probe_fingerprint = None;
+        self.capability_probe_credential_fingerprint = None;
+        self.account_check_pending = None;
         self.capability_observation_fingerprint = None;
+        self.capability_observation_credential_fingerprint = None;
         self.source_capabilities = None;
         self.destination_capabilities = None;
         self.preflight.clear();
@@ -257,7 +304,7 @@ impl App {
             &self.form.profile.destination_user,
         ) {
             Ok((project, job)) => {
-                self.selected_project_id = Some(project.id.clone());
+                self.set_selected_project_id(Some(project.id.clone()));
                 self.project_id = Some(project.id);
                 self.job_id = Some(job);
                 self.set_status(
@@ -275,13 +322,24 @@ impl App {
     }
 
     pub(crate) fn start_capability_probe(&mut self) {
-        let credential_load = if self.form.dry_run {
-            self.form.load_configured_keyring_credentials()
-        } else {
-            self.form.reload_configured_keyring_credentials()
-        };
-        if let Err(error) = credential_load {
-            self.set_status(error, StatusSeverity::Error);
+        if cfg!(windows)
+            && (!self
+                .form
+                .profile
+                .source_oauth_refresh_credential_id
+                .trim()
+                .is_empty()
+                || !self
+                    .form
+                    .profile
+                    .destination_oauth_refresh_credential_id
+                    .trim()
+                    .is_empty())
+        {
+            self.set_status(
+                "Windows migrations cannot yet use saved OAuth refresh credentials. Use a provider-supported app password or run this migration from Linux or macOS.",
+                StatusSeverity::Warning,
+            );
             return;
         }
         if let Err(error) = self.form.validate() {
@@ -339,12 +397,24 @@ impl App {
         };
         let request_id = uuid::Uuid::new_v4().to_string();
         let plan_fingerprint = plan_fingerprint_digest(&self.form.plan_fingerprint());
+        self.source_capabilities = None;
+        self.destination_capabilities = None;
+        self.capability_observation_fingerprint = None;
+        self.capability_observation_credential_fingerprint = None;
         self.capability_probe_request_id = Some(request_id.clone());
         self.capability_probe_fingerprint = Some(plan_fingerprint.clone());
+        let credential_fingerprint = self.account_test_credential_fingerprint();
+        self.capability_probe_credential_fingerprint = Some(credential_fingerprint);
+        self.account_check_pending = Some([
+            self.account_identity_key(true),
+            self.account_identity_key(false),
+        ]);
         self.set_status(
-            "Authenticating and inspecting IMAPS readiness…",
+            "Loading sign-ins, refreshing tokens and checking both mailboxes…",
             StatusSeverity::Info,
         );
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.capability_probe_cancel = Some(std::sync::Arc::clone(&cancel));
         self.capability_receiver = Some(spawn_capability_probe(CapabilityProbeSpec {
             request_id,
             plan_fingerprint,
@@ -370,7 +440,11 @@ impl App {
                     .destination_certificate_pin_sha256
                     .clone(),
             },
+            source_provider: self.effective_provider(true),
+            destination_provider: self.effective_provider(false),
             body_hash_bound: crate::imap_probe::body_hash_bound(&self.form),
+            credential_form: Some((self.form.clone(), !self.form.dry_run)),
+            cancel,
         }));
     }
 

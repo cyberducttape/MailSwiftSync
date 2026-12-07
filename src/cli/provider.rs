@@ -144,6 +144,7 @@ pub(super) fn install_engine_command(confirmed: bool) -> Result<String, (i32, St
         }
         InstallProgress::Verified => eprintln!("Download verified."),
         InstallProgress::Installing => eprintln!("Installing…"),
+        InstallProgress::PackageManager(detail) => eprintln!("{detail}"),
         InstallProgress::Checking => eprintln!("Confirming the engine version…"),
     })
     .map_err(|error| (1, error))?;

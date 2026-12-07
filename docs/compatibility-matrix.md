@@ -28,6 +28,12 @@ operator-bundle document. This Markdown matrix remains the human-readable report
 | Microsoft 365 | Gmail / Workspace | imapsync | OAuth2 → OAuth/XOAUTH2 | Flat source folders → Gmail labels / IMAP folders | Microsoft 365 and Google Workspace, imapsync 2.314 | Not run | No live evidence | No live evidence | No live evidence | Hosted-provider pilot not run. Microsoft 365 Basic Authentication/app passwords are unsupported; OAuth is mandatory. Destination UIDs are local metadata, not cross-mailbox identity. |
 | Fastmail | Microsoft 365 | imapsync | App password → OAuth2 | `/` separators and SPECIAL-USE → Microsoft folders | Fastmail and Microsoft 365, imapsync 2.314 | Not run | No live evidence | No live evidence | No live evidence | Hosted-provider pilot not run. See PROVIDER_SETUP.md and OAUTH_SETUP.md. Destination UIDs are local metadata, not cross-mailbox identity. |
 
+**Windows limitation:** Microsoft 365 requires OAuth, but Windows cannot yet
+use saved OAuth refresh credentials in the imapsync command path. A manually
+supplied current access token can support a short run; use Linux or macOS for
+long-running migrations. This is an implementation limitation, not a
+Microsoft 365 provider qualification claim.
+
 ## Verified engine fixture
 
 The release integration job builds the distributed runtime image, which uses

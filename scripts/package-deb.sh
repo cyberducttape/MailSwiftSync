@@ -50,6 +50,8 @@ install -m 0644 docs/container.md \
   "$stage/usr/share/doc/mailswiftsync/docs/container.md"
 install -m 0644 docs/distribution/INSTALL.md \
   "$stage/usr/share/doc/mailswiftsync/docs/distribution/INSTALL.md"
+install -m 0644 docs/distribution/release-manifest-preview.txt \
+  "$stage/usr/share/doc/mailswiftsync/docs/distribution/release-manifest-preview.txt"
 install -m 0644 docs/distribution/SERVICE.md \
   "$stage/usr/share/doc/mailswiftsync/docs/distribution/SERVICE.md"
 install -m 0644 docs/distribution/CREDENTIAL-LIFECYCLE.md \

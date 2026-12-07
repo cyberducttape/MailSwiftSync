@@ -15,14 +15,43 @@ jobs:
     outputs:
       release-channel: ${{ steps.release-channel.outputs.value }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Classify release channel
         id: release-channel
         run: echo "value=$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - name: Require embedded installer trust anchors for stable releases
+        if: steps.release-channel.outputs.value == 'stable'
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Eq '^RELEASE_GPG_FINGERPRINT="[A-Fa-f0-9]{40,64}"$' install.sh || {
+            echo 'Stable publication requires the pinned full GPG fingerprint in install.sh.' >&2; exit 1;
+          }
+          grep -Eq '^MACOS_TEAM_ID="[A-Z0-9]{10}"$' install.sh || {
+            echo 'Stable publication requires the pinned Apple team ID in install.sh.' >&2; exit 1;
+          }
+          grep -Fq "\$TrustedPublisher =" install.ps1 || {
+            echo 'Stable publication requires an Authenticode publisher declaration in install.ps1.' >&2; exit 1;
+          }
+          grep -Fq "\$TrustedPublisher = ''" install.ps1 && {
+            echo 'Stable publication requires the exact Authenticode publisher subject in install.ps1.' >&2; exit 1;
+          }
+          keyring="$(mktemp -d)"
+          trap 'rm -rf "$keyring"' EXIT
+          sed -n '/^release_public_key() {$/,/^KEY$/p' install.sh | sed '1,2d;$d' > "$keyring/release.asc"
+          if ! grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$keyring/release.asc"; then
+            echo 'Stable publication requires the matching armored public key embedded in install.sh.' >&2; exit 1;
+          fi
+          gpg --homedir "$keyring" --batch --import "$keyring/release.asc" >/dev/null 2>&1
+          actual_fingerprint="$(gpg --homedir "$keyring" --batch --with-colons --list-keys --fingerprint | awk -F: '/^fpr:/ { print toupper($10); exit }')"
+          expected_fingerprint="$(sed -n 's/^RELEASE_GPG_FINGERPRINT="\([A-Fa-f0-9]*\)"$/\1/p' install.sh | tr '[:lower:]' '[:upper:]')"
+          [[ -n "$actual_fingerprint" && "$actual_fingerprint" == "$expected_fingerprint" ]] || {
+            echo 'The embedded GPG public key does not match RELEASE_GPG_FINGERPRINT.' >&2; exit 1;
+          }
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.92.0
           components: rustfmt, clippy
@@ -33,6 +62,13 @@ jobs:
           git diff --exit-code -- CAPABILITY_MANIFEST.md PRODUCTION_STATUS.md README.md
       - name: Test documentation claim detection
         run: python3 tests/verify_capability_claims_test.py
+      - name: Qualify the Unix installer and preview installation guide
+        env:
+          RELEASE_CHANNEL: ${{ steps.release-channel.outputs.value }}
+        run: |
+          shellcheck install.sh
+          bash tests/install-sh.sh
+          python3 scripts/test-install-docs.py --channel "$RELEASE_CHANNEL"
       - name: Lint shell scripts
         run: shellcheck scripts/*.sh
       - run: bash -n scripts/*.sh
@@ -95,7 +131,7 @@ jobs:
           done < "$RUNNER_TEMP/provider-pairs.tsv"
       - name: Publish provider qualification packs
         if: ${{ !contains(github.ref_name, '-alpha') && !contains(github.ref_name, '-beta.') && !contains(github.ref_name, '-rc.') }}
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: provider-qualification-packs-${{ github.ref_name }}
           path: ${{ runner.temp }}/mailswiftsync-qualification-packs
@@ -122,7 +158,88 @@ jobs:
       - name: Enforce dependency policy
         run: cargo deny check advisories bans licenses sources
 
+  # Compile Linux release binaries against glibc 2.28, the oldest supported
+  # server baseline. Packaging and signing below run on native Ubuntu hosts
+  # and consume these exact prebuilt binaries.
+  build-linux:
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:30c76996869faa6f490fd7f77ba3f67a87618addce04f32e7c5ce0e012777b46
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        env:
+          HOME: /root
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain 1.92.0
+          echo /root/.cargo/bin >> "$GITHUB_PATH"
+      - name: Build against the glibc 2.28 baseline
+        env:
+          HOME: /root
+          MAILSWIFTSYNC_GIT_SHA: ${{ github.sha }}
+        run: cargo build --locked --release --all-features --target ${{ matrix.target }}
+      - name: Verify runtime dependencies resolve in the baseline image
+        run: |
+          binary="target/${{ matrix.target }}/release/mailswiftsync"
+          ldd "$binary" | tee /tmp/mailswiftsync-ldd.txt
+          if grep -q 'not found' /tmp/mailswiftsync-ldd.txt; then
+            echo 'the Linux release binary has an unresolved shared dependency' >&2
+            exit 1
+          fi
+          "$binary" --version
+      - name: Verify the binary requires no newer glibc symbols
+        env:
+          BINARY: target/${{ matrix.target }}/release/mailswiftsync
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          binary = os.environ["BINARY"]
+          output = subprocess.check_output(["readelf", "--version-info", binary], text=True)
+          versions = [
+              tuple(int(part) for part in match.split("."))
+              for match in re.findall(r"GLIBC_([0-9]+(?:\.[0-9]+)+)", output)
+          ]
+          if not versions:
+              raise SystemExit("readelf found no versioned GLIBC symbols")
+          highest = max(versions)
+          print("Highest required GLIBC_" + ".".join(map(str, highest)))
+          if highest > (2, 28):
+              raise SystemExit("binary exceeds the supported glibc 2.28 baseline")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mss-linux-build-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/mailswiftsync
+          if-no-files-found: error
+          retention-days: 1
+
+  engine-compatibility:
+    name: Engine installation and distribution compatibility
+    permissions:
+      contents: read
+    uses: ./.github/workflows/engine-install-smoke.yml
+
   build:
+    needs: build-linux
     permissions:
       contents: read
       id-token: write
@@ -148,12 +265,25 @@ jobs:
             binary: mailswiftsync
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: mss-linux-build-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release
+      - name: Verify the downloaded Linux release binary
+        if: runner.os == 'Linux'
+        run: |
+          binary="target/${{ matrix.target }}/release/mailswiftsync"
+          chmod 0755 "$binary"
+          "$binary" --version
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        if: runner.os != 'Linux'
         with:
           toolchain: 1.92.0
           targets: ${{ matrix.target }}
-      - name: Build
+      - name: Build Windows or macOS binary
+        if: runner.os != 'Linux'
         env:
           MAILSWIFTSYNC_GIT_SHA: ${{ github.sha }}
           # Windows builds must embed the icon and version resource.
@@ -214,9 +344,18 @@ jobs:
           codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" \
             "target/${{ matrix.target }}/release/${{ matrix.binary }}"
           codesign --verify --deep --strict --verbose=2 "target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          if [[ "$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")" == stable ]]; then
+            expected_team="$(sed -n 's/^MACOS_TEAM_ID="\([A-Z0-9]*\)"$/\1/p' install.sh)"
+            actual_team="$(codesign -dv --verbose=2 "target/${{ matrix.target }}/release/${{ matrix.binary }}" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            [[ -n "$expected_team" && "$actual_team" == "$expected_team" ]] || {
+              echo 'The macOS installer team anchor does not match the signed binary.' >&2; exit 1;
+            }
+          fi
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
           mkdir -p dist
           mkdir -p bundle
@@ -229,6 +368,33 @@ jobs:
             (cd bundle && ditto -c -k . "../dist/mailswiftsync-${{ matrix.target }}.zip")
             scripts/verify-release-bundle.sh "dist/mailswiftsync-${{ matrix.target }}.zip"
             (cd dist && shasum -a 256 mailswiftsync-${{ matrix.target }}.zip) > dist/mailswiftsync-${{ matrix.target }}.zip.sha256
+            app="bundle/MailSwiftSync.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$app/Contents/MacOS/mailswiftsync"
+            cat > "$app/Contents/Info.plist" <<PLIST
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+              <key>CFBundleName</key><string>MailSwiftSync</string>
+              <key>CFBundleDisplayName</key><string>MailSwiftSync</string>
+              <key>CFBundleIdentifier</key><string>com.cyberducttape.mailswiftsync</string>
+              <key>CFBundleExecutable</key><string>mailswiftsync</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleVersion</key><string>${GITHUB_REF_NAME#v}</string>
+              <key>LSMinimumSystemVersion</key><string>11.0</string>
+            </dict></plist>
+          PLIST
+            cp README.md LICENSE "$app/Contents/Resources/"
+            if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
+              codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$app"
+              codesign --verify --deep --strict --verbose=2 "$app"
+            fi
+            mkdir -p dmg-root
+            cp -R "$app" dmg-root/
+            ln -s /Applications dmg-root/Applications
+            hdiutil create -volname MailSwiftSync -srcfolder dmg-root -ov -format UDZO \
+              "dist/MailSwiftSync-${{ matrix.target }}.dmg"
+            (cd dist && shasum -a 256 "MailSwiftSync-${{ matrix.target }}.dmg") > "dist/MailSwiftSync-${{ matrix.target }}.dmg.sha256"
           else
             tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -C bundle -czf dist/mailswiftsync-${{ matrix.target }}.tar.gz .
             scripts/verify-release-bundle.sh dist/mailswiftsync-${{ matrix.target }}.tar.gz
@@ -265,6 +431,11 @@ jobs:
           xcrun notarytool submit "dist/mailswiftsync-${{ matrix.target }}.zip" \
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" --wait
+          xcrun notarytool submit "dist/MailSwiftSync-${{ matrix.target }}.dmg" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "dist/MailSwiftSync-${{ matrix.target }}.dmg"
+          (cd dist && shasum -a 256 "MailSwiftSync-${{ matrix.target }}.dmg") > "dist/MailSwiftSync-${{ matrix.target }}.dmg.sha256"
       - name: Package Windows binary
         if: runner.os == 'Windows'
         shell: pwsh
@@ -279,6 +450,37 @@ jobs:
           # release verifier then looked for a file name ending in CR.
           $hash = (Get-FileHash dist/mailswiftsync-${{ matrix.target }}.zip -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/mailswiftsync-${{ matrix.target }}.zip.sha256'), "$hash  mailswiftsync-${{ matrix.target }}.zip`n")
+          choco install innosetup --yes --no-progress
+          $version = $env:GITHUB_REF_NAME -replace '^v', '' -replace '[-+].*$', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Release tag has no numeric installer version: $version" }
+          @"
+          [Setup]
+          AppId={{E02FAE9B-0261-4B65-A3DF-233E75A7C53D}
+          AppName=MailSwiftSync
+          AppVersion=$version
+          AppPublisher=Cyberducttape
+          DefaultDirName={localappdata}\Programs\MailSwiftSync
+          DefaultGroupName=MailSwiftSync
+          PrivilegesRequired=lowest
+          OutputDir=dist
+          OutputBaseFilename=MailSwiftSync-${{ matrix.target }}-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          Uninstallable=yes
+          [Files]
+          Source: "bundle\mailswiftsync-${{ matrix.target }}.exe"; DestDir: "{app}"; Flags: ignoreversion
+          [Icons]
+          Name: "{group}\MailSwiftSync"; Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"
+          Name: "{autodesktop}\MailSwiftSync"; Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"; Tasks: desktopicon
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+          "@ | Set-Content -Encoding ascii installer.iss
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Windows setup executable creation failed' }
+          $installer = Get-Item 'dist/MailSwiftSync-${{ matrix.target }}-Setup.exe'
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$($installer.FullName).sha256", "$hash  $($installer.Name)`n")
       - name: Verify Windows signature remains present
         if: runner.os == 'Windows'
         shell: pwsh
@@ -292,6 +494,39 @@ jobs:
           }
           & signtool verify /pa /all "bundle/mailswiftsync-${{ matrix.target }}.exe"
           if ($LASTEXITCODE -ne 0) { throw 'packaged Windows binary is not Authenticode signed' }
+          if ((bash scripts/release-channel.sh $env:GITHUB_REF_NAME) -eq 'stable') {
+            $anchorLine = Get-Content install.ps1 | Where-Object { $_ -like '$TrustedPublisher = *' } | Select-Object -First 1
+            if ($anchorLine -notmatch '^\$TrustedPublisher = ''(.+)''$') { throw 'Stable release requires a non-empty Authenticode publisher anchor.' }
+            $expectedPublisher = $Matches[1]
+            $actualPublisher = (Get-AuthenticodeSignature "bundle/mailswiftsync-${{ matrix.target }}.exe").SignerCertificate.Subject
+            if ($actualPublisher -ne $expectedPublisher) { throw "The installer publisher anchor does not match the signed binary ($actualPublisher)." }
+          }
+      - name: Sign Windows setup executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_CERT_BASE64: ${{ secrets.WINDOWS_SIGNING_CERT_BASE64 }}
+          WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $installer = 'dist/MailSwiftSync-${{ matrix.target }}-Setup.exe'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERT_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERT_PASSWORD) -or
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) {
+            if ((bash scripts/release-channel.sh $env:GITHUB_REF_NAME) -eq 'preview') {
+              Write-Host '::notice::Windows setup signing is not configured; this preview installer is unsigned.'
+            } else { throw 'Windows release signing secrets/vars are not configured' }
+          } else {
+            $cert = Join-Path $env:RUNNER_TEMP 'mailswiftsync-setup-signing.pfx'
+            [IO.File]::WriteAllBytes($cert, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_BASE64))
+            & signtool sign /fd SHA256 /f $cert /p $env:WINDOWS_SIGNING_CERT_PASSWORD /tr $env:WINDOWS_TIMESTAMP_URL /td SHA256 $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Windows setup signing failed' }
+            & signtool verify /pa /all $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Windows setup signature verification failed' }
+            Remove-Item -Force $cert
+          }
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$installer.sha256", "$hash  $(Split-Path $installer -Leaf)`n")
       - name: Sign Linux checksum with release GPG key
         if: runner.os == 'Linux'
         shell: bash
@@ -313,10 +548,10 @@ jobs:
           rpm_package="$(find dist -maxdepth 1 -type f -name '*.rpm' -print -quit)"
           scripts/sign-linux-release.sh "$rpm_package"
       - name: Attest release artifacts
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mailswiftsync-${{ matrix.target }}
           path: dist/*
@@ -328,8 +563,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.92.0
       - name: Generate Rust dependency SBOM from Cargo.lock
@@ -353,7 +588,7 @@ jobs:
           dist/mailswiftsync-image-vulnerability-report.json
       - name: Preserve runtime image vulnerability report
         if: always()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mailswiftsync-image-vulnerability-report
           path: |
@@ -362,17 +597,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
       - name: Attest Rust SBOM
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/mailswiftsync-rust-sbom.cdx.json
       - name: Attest image SBOM
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/mailswiftsync-image-sbom.spdx.json
             dist/mailswiftsync-image-vulnerability-report.json
             dist/mailswiftsync-image-vulnerability-report.scanner.txt
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mailswiftsync-sbom
           path: |
@@ -387,7 +622,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build distributed runtime image
         run: docker build --build-arg MAILSWIFTSYNC_GIT_SHA="${GITHUB_SHA}" --tag mailswiftsync:release-integration .
       # The fixture provisions Dovecot accounts and Maildir ownership, so it
@@ -421,19 +656,19 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
       - name: Assert the tested revision is the release tag SHA
         shell: bash
         run: test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.92.0
           components: rustfmt, clippy
       - name: Initialize MSVC build environment
         if: matrix.os == 'windows-latest'
-        uses: ilammy/msvc-dev-cmd@v1.13.0
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Select the MSVC linker explicitly
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -456,7 +691,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
       - name: Assert isolated self-hosted runner and release revision
@@ -467,12 +702,12 @@ jobs:
           "Runner environment: $env:RUNNER_ENVIRONMENT"
           "Runner OS/arch: $env:RUNNER_OS/$env:RUNNER_ARCH"
           "Release revision: $env:GITHUB_SHA"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.92.0
           components: rustfmt, clippy
       - name: Initialize MSVC build environment
-        uses: ilammy/msvc-dev-cmd@v1.13.0
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Select the MSVC linker explicitly
         shell: pwsh
         run: |
@@ -495,18 +730,18 @@ jobs:
           }
       - name: Upload privileged Windows test evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-privileged-qualification-${{ github.sha }}
           path: windows-privileged-test.log
           if-no-files-found: warn
 
   publish:
-    needs: [build, sbom, verify, packaged-integration, native-runtime-tests, windows-privileged-qualification]
+    needs: [build-linux, build, sbom, verify, packaged-integration, native-runtime-tests, engine-compatibility, windows-privileged-qualification]
     if: >-
-      always() && needs.build.result == 'success' && needs.sbom.result == 'success' &&
+      always() && needs.build-linux.result == 'success' && needs.build.result == 'success' && needs.sbom.result == 'success' &&
       needs.verify.result == 'success' && needs.packaged-integration.result == 'success' &&
-      needs.native-runtime-tests.result == 'success' &&
+      needs.native-runtime-tests.result == 'success' && needs.engine-compatibility.result == 'success' &&
       (needs.windows-privileged-qualification.result == 'success' ||
       (needs.windows-privileged-qualification.result == 'skipped' &&
       needs.verify.outputs.release-channel == 'preview'))
@@ -516,8 +751,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           pattern: mailswiftsync-*
@@ -537,10 +772,10 @@ jobs:
       - name: Verify release checksums
         run: scripts/verify-release.sh dist
       - name: Attest release manifest
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/mailswiftsync-release-manifest.txt
-      - uses: softprops/action-gh-release@v3.0.4
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: dist/*
           prerelease: ${{ contains(github.ref_name, '-') }}

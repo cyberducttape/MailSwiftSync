@@ -480,6 +480,33 @@ pub(crate) fn selected_case_collision(
     Ok(collision)
 }
 
+/// Whether any selected saved plan has a source/destination identity that
+/// needs operator review. Kept separate from destination-name case-folding.
+pub(crate) fn selected_mailbox_identity_ambiguity(
+    store: &core::StateStore,
+    project_id: &str,
+    is_selected: impl Fn(&str) -> bool,
+) -> Result<bool, String> {
+    let mut ambiguous = false;
+    store
+        .queue_plan_scan(project_id, |row| {
+            if ambiguous || !is_selected(&row.id) {
+                return Ok(());
+            }
+            let profile = decode_persisted_batch_profile(row.config.as_deref(), &row.id)?;
+            ambiguous = crate::controller::mailbox_identity_acknowledgement_required(
+                &profile.source_host,
+                &profile.source_user,
+                &profile.destination_host,
+                &profile.destination_user,
+                None,
+            );
+            Ok(())
+        })
+        .map_err(|error| format!("Could not read saved mailbox identities: {error}"))?;
+    Ok(ambiguous)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

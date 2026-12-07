@@ -2,12 +2,16 @@
 
 MailSwiftSync should earn a stable 1.0 label through evidence, not feature count.
 
+
 ## Enterprise artifact-signing gate
 
 Tagged releases are blocked unless the release environment supplies platform
 signing material. The workflow signs Linux checksums with the configured GPG
 key, signs Windows binaries with timestamped Authenticode, signs macOS
-binaries with Developer ID, and submits macOS archives to Apple notarization.
+binaries with Developer ID, and submits macOS archives and DMGs to Apple
+notarization. Stable releases also require embedded installer publisher
+trust anchors and the matching GPG public key; the quality gate blocks stable
+publication until they are configured.
 Required CI inputs are `RELEASE_GPG_PRIVATE_KEY_BASE64`,
 `RELEASE_GPG_KEY_ID`, `WINDOWS_SIGNING_CERT_BASE64`,
 `WINDOWS_SIGNING_CERT_PASSWORD`, `WINDOWS_TIMESTAMP_URL`,
@@ -16,9 +20,10 @@ Required CI inputs are `RELEASE_GPG_PRIVATE_KEY_BASE64`,
 `APPLE_TEAM_ID`. They are deployment secrets, not repository defaults; missing
 inputs intentionally fail the tag workflow instead of publishing unsigned
 artifacts. Preview tags may publish unsigned. The one-line installers verify
-publisher signatures against trust anchors embedded in the scripts; see
-[Release signing setup](distribution/RELEASE_SIGNING.md) for the secrets and
-the one-time anchor change.
+publisher signatures against trust anchors embedded in the scripts; stable
+installer runs fail closed when an anchor is absent. See
+[Release signing setup](distribution/RELEASE_SIGNING.md) for the required
+configuration.
 
 ## Linux distribution gate
 
@@ -871,7 +876,7 @@ An empty matrix is an explicit release blocker, not evidence of compatibility.
 3. Extend restartable verification staging to provider-specific recovery drills and qualify the UIDVALIDITY-bound Dovecot resume path and opt-in body-hash path against representative providers and large mailboxes.
 4. Add controller crash/restart, storage-fault, and cross-platform supervision
    tests against disposable servers.
-5. Publish signed native installers, upgrade/rollback guidance, and results
+5. Complete native-installer upgrade/rollback guidance and publish its results
    from representative large-scale migrations.
 6. Qualify a UIDVALIDITY-bound per-message transfer manifest for imapsync
    reconnect optimization, including folder rename, deletion, duplicate, and
@@ -929,7 +934,20 @@ The dependency policy sets `unmaintained = "all"` so newly introduced
 unmaintained crates fail the scheduled and pull-request checks unless a specific
 advisory is explicitly excepted. The three zbus-family notices are the current
 exceptions, each with a reason in `deny.toml`; `unused-ignored-advisory = "deny"`
-makes obsolete exceptions fail. Python qualification helpers and the `pip-audit` toolchain use generated
+makes obsolete exceptions fail. Each exception now has a review deadline of
+2027-03-31, and the dependency workflow checks that every exception has a future
+deadline on each relevant pull request and scheduled audit. At each review,
+confirm upstream maintenance status, inspect the current reverse dependency
+tree, and either remove the exception or renew its deadline with a new reason.
+
+The current headless CLI is built from the same package and dependency graph as
+the desktop application. `eframe` and `keyring` are unconditional dependencies;
+on Linux they bring both accessibility and Secret Service paths into ordinary
+builds. Excluding accessibility and GUI-only dependencies from a future
+headless artifact is plausible, but requires a separate Cargo feature/build
+target and qualification of credential-storage behavior. This audit records
+that as an investigation, not a completed reduction in dependency exposure.
+Python qualification helpers and the `pip-audit` toolchain use generated
 hash-locked requirement files, installed with pip's `--require-hashes` mode.
 
 The repository's GitHub security settings were checked through the repository

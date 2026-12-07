@@ -169,7 +169,17 @@ pub(super) enum LoginError {
     /// answer for all, so accounts cannot be enumerated.
     Rejected,
     Locked,
+    Throttled,
+    Busy,
     Internal(String),
+}
+
+fn map_password_admission(error: authn::PasswordAdmissionError) -> LoginError {
+    match error {
+        authn::PasswordAdmissionError::Throttled => LoginError::Throttled,
+        authn::PasswordAdmissionError::Busy => LoginError::Busy,
+        authn::PasswordAdmissionError::Internal(message) => LoginError::Internal(message),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -596,7 +606,7 @@ impl Store {
     ) -> Result<(Zeroizing<String>, i64), LoginError> {
         let internal = |error: rusqlite::Error| LoginError::Internal(error.to_string());
         let at = now();
-        let client = client.unwrap_or("");
+        let client_id = client.unwrap_or("");
         type Account = (String, Option<String>, Option<i64>, bool, bool, Option<i64>);
         let account: Option<Account> = self
             .lock()
@@ -605,7 +615,7 @@ impl Store {
                         EXISTS(SELECT 1 FROM oidc_identities i WHERE i.user_id=u.id),
                         (SELECT f.locked_until FROM login_failures f WHERE f.user_id=u.id AND f.client=?2)
                  FROM users u WHERE u.email=?1",
-                params![email.trim(), client],
+                params![email.trim(), client_id],
                 |row| {
                     Ok((
                         row.get(0)?,
@@ -622,21 +632,25 @@ impl Store {
         let Some((user_id, Some(stored), account_locked, disabled, linked, client_locked)) =
             account
         else {
-            authn::equalize_password_timing(password).map_err(LoginError::Internal)?;
+            authn::equalize_password_timing_admitted(password, client)
+                .map_err(map_password_admission)?;
             return Err(LoginError::Rejected);
         };
         if account_locked.is_some_and(|until| until > at)
             || client_locked.is_some_and(|until| until > at)
         {
-            authn::equalize_password_timing(password).map_err(LoginError::Internal)?;
+            authn::equalize_password_timing_admitted(password, client)
+                .map_err(map_password_admission)?;
             return Err(LoginError::Locked);
         }
         let password_refused = idp_first && linked;
         let verified = if password_refused {
-            authn::equalize_password_timing(password).map_err(LoginError::Internal)?;
+            authn::equalize_password_timing_admitted(password, client)
+                .map_err(map_password_admission)?;
             false
         } else {
-            authn::verify_password(password, &stored)
+            authn::verify_password_admitted(password, &stored, client)
+                .map_err(map_password_admission)?
         };
         let mut connection = self.lock();
         let tx = connection
@@ -644,7 +658,7 @@ impl Store {
             .map_err(internal)?;
         if !verified || disabled {
             if !disabled && !password_refused {
-                record_login_failure(&tx, &user_id, client, at).map_err(internal)?;
+                record_login_failure(&tx, &user_id, client_id, at).map_err(internal)?;
             }
             append_audit(
                 &tx,
@@ -676,7 +690,7 @@ impl Store {
         .map_err(internal)?;
         tx.execute(
             "DELETE FROM login_failures WHERE user_id=?1 AND client=?2",
-            params![user_id, client],
+            params![user_id, client_id],
         )
         .map_err(internal)?;
         let session = insert_session(&tx, &user_id, "password", at)
@@ -1564,7 +1578,12 @@ struct WorkerResult {
     detail: String,
 }
 
-pub(super) fn validate_result(result: &serde_json::Value, max_bytes: usize) -> StoreResult<String> {
+pub(super) fn validate_result(
+    result: &serde_json::Value,
+    max_bytes: usize,
+    expected_job_id: &str,
+    expected_revision: i64,
+) -> StoreResult<String> {
     let document = WorkerResult::deserialize(result).map_err(|error| {
         StoreError::Invalid(format!(
             "the result must hold only job_id, plan_revision, and detail ({error})"
@@ -1576,8 +1595,19 @@ pub(super) fn validate_result(result: &serde_json::Value, max_bytes: usize) -> S
             "the result plan revision must be positive".into(),
         ));
     }
-    let text =
-        serde_json::to_string(result).map_err(|error| StoreError::Invalid(error.to_string()))?;
+    if document.job_id != expected_job_id || document.plan_revision != expected_revision {
+        return Err(StoreError::Invalid(
+            "the result identity does not match the leased assignment".into(),
+        ));
+    }
+    // Serialize a canonical identity using values read from the assignment row.
+    let canonical = serde_json::json!({
+        "job_id": expected_job_id,
+        "plan_revision": expected_revision,
+        "detail": document.detail,
+    });
+    let text = serde_json::to_string(&canonical)
+        .map_err(|error| StoreError::Invalid(error.to_string()))?;
     if text.len() > max_bytes {
         return Err(StoreError::Invalid(format!(
             "the result exceeds {max_bytes} bytes"

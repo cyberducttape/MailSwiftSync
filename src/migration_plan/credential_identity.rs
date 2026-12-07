@@ -7,6 +7,36 @@
 use super::{Form, auth_method_is_oauth};
 use crate::credentials::SecretString;
 use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
+
+static OAUTH_IDENTITY_SNAPSHOT: OnceLock<Mutex<HashMap<String, (String, String)>>> =
+    OnceLock::new();
+
+fn oauth_identity_snapshot() -> &'static Mutex<HashMap<String, (String, String)>> {
+    OAUTH_IDENTITY_SNAPSHOT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn remember_oauth_identity(id: &str, token_endpoint: &str, client_id: &str) {
+    if let Ok(mut cache) = oauth_identity_snapshot().lock() {
+        cache.insert(
+            id.to_owned(),
+            (token_endpoint.to_owned(), client_id.to_owned()),
+        );
+    }
+}
+
+pub(crate) fn forget_oauth_identity(id: &str) {
+    if let Ok(mut cache) = oauth_identity_snapshot().lock() {
+        cache.remove(id);
+    }
+}
+
+fn cached_oauth_identity(id: &str) -> Option<(String, String)> {
+    oauth_identity_snapshot().lock().ok()?.get(id).cloned()
+}
 
 impl Form {
     /// A process-local comparison value for credential material. It is never
@@ -41,8 +71,7 @@ impl Form {
                                auth: &str,
                                credential_id: &str,
                                refresh_id: &str,
-                               password: &SecretString,
-                               source: bool| {
+                               password: &SecretString| {
             update(side);
             update(host);
             update(user);
@@ -51,9 +80,10 @@ impl Form {
             if auth_method_is_oauth(auth) && !refresh_id.trim().is_empty() {
                 update("automatic-oauth-refresh");
                 update(refresh_id.trim());
-                if let Ok(Some(config)) = self.load_oauth_refresh_config(source) {
-                    update(&config.token_endpoint);
-                    update(&config.client_id);
+                if let Some((token_endpoint, client_id)) = cached_oauth_identity(refresh_id.trim())
+                {
+                    update(&token_endpoint);
+                    update(&client_id);
                 } else {
                     update("oauth-refresh-config-unavailable");
                 }
@@ -70,7 +100,6 @@ impl Form {
             &self.profile.source_credential_id,
             &self.profile.source_oauth_refresh_credential_id,
             &self.source_password,
-            true,
         );
         update_side(
             "destination",
@@ -80,7 +109,6 @@ impl Form {
             &self.profile.destination_credential_id,
             &self.profile.destination_oauth_refresh_credential_id,
             &self.destination_password,
-            false,
         );
         let result = digest.finalize();
         result

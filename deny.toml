@@ -6,9 +6,9 @@ yanked = "deny"
 unmaintained = "all"
 unused-ignored-advisory = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 is currently required by the Linux accessibility and Secret Service backends; review this exception when updating the desktop/keyring dependency graph" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 is currently required by the Linux accessibility and Secret Service backends; review this exception when updating the desktop/keyring dependency graph" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 is currently required by zvariant 5 in the Linux accessibility and Secret Service backends; review this exception when updating the desktop/keyring dependency graph" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 is required by Linux accessibility and Secret Service backends; review by 2027-03-31 and when updating the desktop/keyring dependency graph" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 is required by Linux accessibility and Secret Service backends; review by 2027-03-31 and when updating the desktop/keyring dependency graph" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 is required by zvariant 5 in Linux accessibility and Secret Service backends; review by 2027-03-31 and when updating the desktop/keyring dependency graph" },
 ]
 
 [bans]

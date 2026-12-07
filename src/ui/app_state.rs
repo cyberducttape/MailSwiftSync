@@ -23,6 +23,7 @@ pub(crate) struct ManualOAuthRefreshResult {
 }
 
 pub(crate) struct OAuthAuthorizationResult {
+    pub(crate) request_id: String,
     pub(crate) source: bool,
     pub(crate) marker: String,
     pub(crate) provider: String,
@@ -32,7 +33,17 @@ pub(crate) struct OAuthAuthorizationResult {
     pub(crate) stored: bool,
     pub(crate) refresh_tested: bool,
     pub(crate) imap_authenticated: bool,
+    pub(crate) cancelled: bool,
     pub(crate) detail: Option<String>,
+    /// Held only in process memory until the UI accepts a current, fully
+    /// validated result, then written to the OS keyring.
+    pub(crate) pending_config: Option<crate::oauth_refresh::OAuthRefreshConfig>,
+    pub(crate) stored_credential_id: Option<String>,
+}
+
+pub(crate) struct KeyringCredentialCheck {
+    pub(crate) identity: String,
+    pub(crate) exists: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +52,23 @@ pub(crate) enum OAuthAuthorizationStage {
     ExchangingCode,
     TestingRefresh,
     VerifyingImap,
+    SavingCredential,
+}
+
+pub(crate) struct OAuthAuthorizationPersisted {
+    pub(crate) result: OAuthAuthorizationResult,
+    pub(crate) credential_id: String,
+    /// True only for the UUID-scoped credential created by this authorization
+    /// request, so stale cleanup can never delete a pre-existing entry.
+    pub(crate) cleanup_if_unattached: bool,
+    pub(crate) keyring_result: Result<(), String>,
+    pub(crate) registrations: crate::oauth_onboarding::ClientRegistrations,
 }
 
 pub(crate) enum OAuthAuthorizationMessage {
     Progress(OAuthAuthorizationStage),
     Finished(OAuthAuthorizationResult),
+    Persisted(OAuthAuthorizationPersisted),
 }
 
 /// The application's full in-memory state. This struct lives in `ui` (rather
@@ -142,6 +165,9 @@ pub(crate) struct App {
     /// This is deliberately separate from `active_run`, which is execution
     /// ownership and must never be inferred from UI selection.
     pub(crate) selected_project_id: Option<String>,
+    /// Incremented whenever the selected project/workspace changes, including
+    /// leaving a project and later selecting it again.
+    pub(crate) workspace_generation: u64,
     /// The project browser normally keeps a compact recent index. This flag
     /// is set only when the operator explicitly asks for the searchable full
     /// project index.
@@ -175,9 +201,15 @@ pub(crate) struct App {
     pub(crate) cancel_requested: Option<Arc<AtomicBool>>,
     pub(crate) preflight: Vec<(String, String, crate::controller::PreflightCheckStatus)>,
     pub(crate) capability_receiver: Option<Receiver<CapabilityProbeResult>>,
+    pub(crate) capability_probe_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) capability_probe_request_id: Option<String>,
     pub(crate) capability_probe_fingerprint: Option<String>,
+    /// Process-local digest of the two credential-bound account identities
+    /// captured when the probe started. It is never persisted.
+    pub(crate) capability_probe_credential_fingerprint: Option<String>,
     pub(crate) capability_observation_fingerprint: Option<String>,
+    /// Credential identity used by the latest successful account test.
+    pub(crate) capability_observation_credential_fingerprint: Option<String>,
     /// Last per-frame readiness staleness check; see `poll`.
     pub(crate) capability_staleness_checked_at: Option<std::time::Instant>,
     /// Organization-policy assurance minimum shown on the Plan view, with
@@ -207,16 +239,36 @@ pub(crate) struct App {
     pub(crate) autoconfig_receiver: Option<Receiver<AutoconfigLookup>>,
     /// Which account a pending lookup is for, so its card shows progress.
     pub(crate) autoconfig_pending: Option<bool>,
+    /// The account identity a pending lookup was started for, including its
+    /// normalized mail domains and generation. Results from an earlier edit
+    /// are stale even when the account is later changed back.
+    pub(crate) autoconfig_request: Option<AutoconfigRequest>,
+    /// Published login names awaiting explicit confirmation, scoped to the
+    /// account identity and project for which discovery completed.
+    pub(crate) autoconfig_username_suggestions: [Option<UsernameSuggestion>; 2],
+    /// The last account test outcome per account (0 = source), bound to the
+    /// account identity it tested. Editing the account makes it inapplicable.
+    pub(crate) account_checks: [Option<AccountCheck>; 2],
+    /// Account identities captured when "Test both accounts" started.
+    pub(crate) account_check_pending: Option<[String; 2]>,
     /// Engine install/check worker for the engine dialog.
     pub(crate) engine_setup_receiver: Option<Receiver<crate::ui::engine::EngineSetupMessage>>,
+    pub(crate) engine_setup_cancel: Option<Arc<AtomicBool>>,
     pub(crate) engine_setup_progress: Option<crate::engine_install::InstallProgress>,
     pub(crate) engine_setup_status: Option<(String, StatusSeverity)>,
+    pub(crate) engine_configuration_generation: u64,
+    pub(crate) engine_configuration_path: Option<String>,
+    pub(crate) engine_check_identity: Option<crate::ui::engine::EngineCheckIdentity>,
+    pub(crate) engine_presence_identity: Option<crate::ui::engine::EngineCheckIdentity>,
     /// What the automatic engine check found; drives the setup banner on
     /// Overview and Plan so a missing engine is visible before preflight.
     pub(crate) engine_presence: crate::ui::engine::EnginePresence,
     pub(crate) keyring_operation_receiver:
         Option<Receiver<crate::ui::keyring_ops::KeyringOperationResult>>,
+    pub(crate) keyring_credential_checks: [Option<KeyringCredentialCheck>; 2],
+    pub(crate) keyring_credential_check_pending: [Option<String>; 2],
     pub(crate) oauth_authorization_receiver: Option<Receiver<OAuthAuthorizationMessage>>,
+    pub(crate) oauth_authorization_active_request: Option<(String, bool, String)>,
     pub(crate) oauth_authorization_cancel: Option<Arc<AtomicBool>>,
     pub(crate) oauth_authorization_stage: Option<OAuthAuthorizationStage>,
     pub(crate) oauth_authorization_provider: String,
@@ -226,14 +278,23 @@ pub(crate) struct App {
     pub(crate) oauth_registrations: crate::oauth_onboarding::ClientRegistrations,
     pub(crate) oauth_authorization_client_secret: SecretString,
     pub(crate) oauth_authorization_login_hint: String,
+    /// Last manually selected OAuth login hint per account, bound to the
+    /// account identity so an address edit cannot revive an old hint.
+    pub(crate) oauth_authorization_login_hints: [Option<(String, String)>; 2],
+    /// Account identity the login hint was filled for. When any part of
+    /// that identity changes, the hint is refilled from the mailbox user.
+    pub(crate) oauth_authorization_hint_account: Option<(bool, String)>,
+    /// Incremented whenever an account identity is invalidated. OAuth
+    /// requests cannot become current again after an edit-and-revert cycle.
+    pub(crate) account_generations: [u64; 2],
     pub(crate) oauth_authorization_source: bool,
     pub(crate) oauth_authorization_redirect_uri: String,
     pub(crate) oauth_authorization_result: Option<OAuthAuthorizationResult>,
     /// Account card (true = source) whose inline browser sign-in is open.
     pub(crate) plan_oauth_connect_side: Option<bool>,
-    /// Keyring ID the card proposed (side, id); it is not a saved sign-in
+    /// Keyring ID each card proposed; it is not a saved sign-in
     /// until an authorization is stored under it.
-    pub(crate) plan_oauth_prefilled_id: Option<(bool, String)>,
+    pub(crate) oauth_keyring_draft: [Option<String>; 2],
     /// Loading an OS-keyring credential can involve IPC and must not block an
     /// egui frame. The cloned form is returned only after the worker has
     /// completed the load.
@@ -247,6 +308,9 @@ pub(crate) struct App {
     pub(crate) live_confirm_focus_requested: bool,
     pub(crate) live_confirmed: bool,
     pub(crate) live_confirmation_plan: Option<String>,
+    /// Extra acknowledgement when mailbox logins or authenticated INBOX
+    /// identity indicate the two endpoints may reach one physical mailbox.
+    pub(crate) mailbox_identity_acknowledged: bool,
     pub(crate) durability_error: bool,
     pub(crate) durability_recovery_pending: bool,
     pub(crate) stop_confirm_open: bool,
@@ -305,6 +369,9 @@ pub(crate) struct App {
     /// Case-folded destination collisions are ambiguous for generic IMAP
     /// endpoints and require acknowledgement inside the live confirmation.
     pub(crate) bulk_destination_case_acknowledged: bool,
+    /// Source/destination identity review is independent from destination
+    /// name case-folding acknowledgement.
+    pub(crate) bulk_mailbox_identity_acknowledged: bool,
     pub(crate) live_destination_loss_acknowledged: bool,
     pub(crate) bulk_confirmation_summary: Option<BatchActionPlan>,
     /// Proof of what the operator saw when they opened the confirmation dialog.
@@ -701,7 +768,20 @@ impl App {
     }
 
     pub(crate) fn apply_provider_preset(&mut self, source: bool, preset: ProviderPreset) {
+        self.apply_provider_preset_with_auth(source, preset, None);
+    }
+
+    /// Fill one account's settings from a provider preset. A provider, server
+    /// or sign-in change invalidates its credentials and test results.
+    pub(crate) fn apply_provider_preset_with_auth(
+        &mut self,
+        source: bool,
+        preset: ProviderPreset,
+        auth_override: Option<&str>,
+    ) {
         let defaults = preset.defaults();
+        let new_auth = auth_override.unwrap_or(defaults.auth);
+        let provider_changed = self.effective_provider(source) != preset;
         let (host, port, tls, auth) = if source {
             (
                 &mut self.form.profile.source_host,
@@ -717,10 +797,21 @@ impl App {
                 &mut self.form.profile.destination_auth,
             )
         };
+        let identity_changed = provider_changed
+            || account_endpoint_changed(host, auth, defaults.host, new_auth)
+            || (!host.trim().is_empty() && (port != defaults.port || tls != defaults.tls));
         *host = defaults.host.into();
         *port = defaults.port.into();
         *tls = defaults.tls.into();
-        *auth = defaults.auth.into();
+        *auth = new_auth.into();
+        if identity_changed {
+            self.forget_account_credentials(source);
+        }
+        if source {
+            self.source_provider = preset;
+        } else {
+            self.destination_provider = preset;
+        }
     }
 
     pub(crate) fn current_editable_project_id(&self) -> Option<&str> {
@@ -741,7 +832,7 @@ impl App {
         }
         let editable_id = self.current_editable_project_id().map(str::to_owned);
         self.workspace_read_only = editable_id.as_deref() != Some(project_id.as_str());
-        self.selected_project_id = Some(project_id);
+        self.set_selected_project_id(Some(project_id));
         self.historical_mailbox_offset = 0;
         self.historical_mailbox_cursor = None;
         self.historical_mailbox_cursor_stack.clear();
@@ -749,10 +840,16 @@ impl App {
         self.verification_cursor = None;
         self.verification_cursor_stack.clear();
         self.active_view = WorkspaceView::Overview;
+        if let Some(cancel) = &self.capability_probe_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         self.capability_receiver = None;
+        self.capability_probe_cancel = None;
         self.capability_probe_request_id = None;
         self.capability_probe_fingerprint = None;
+        self.capability_probe_credential_fingerprint = None;
         self.capability_observation_fingerprint = None;
+        self.capability_observation_credential_fingerprint = None;
         // Selection changes must invalidate the throttled read-model refresh
         // immediately. Otherwise the header can render the new selection
         // while still holding the previous project's cached rows.
@@ -765,6 +862,13 @@ impl App {
                 "Viewing a historical project read-only. Start a new migration to edit or execute a plan.",
                 StatusSeverity::Info,
             );
+        }
+    }
+
+    pub(crate) fn set_selected_project_id(&mut self, project_id: Option<String>) {
+        if self.selected_project_id != project_id {
+            self.workspace_generation = self.workspace_generation.wrapping_add(1);
+            self.selected_project_id = project_id;
         }
     }
 
@@ -880,8 +984,55 @@ impl App {
     }
 }
 
+/// Whether moving an account from one server and sign-in method to another
+/// changes which account its credentials belong to. Credentials entered
+/// before any server was chosen are not yet bound to a server.
+pub(crate) fn account_endpoint_changed(
+    old_host: &str,
+    old_auth: &str,
+    new_host: &str,
+    new_auth: &str,
+) -> bool {
+    let normalize = |host: &str| host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host_changed = !old_host.trim().is_empty() && normalize(old_host) != normalize(new_host);
+    host_changed || old_auth.trim() != new_auth.trim()
+}
+
+/// Who an autoconfig lookup was started for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AutoconfigRequest {
+    pub(crate) request_id: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) account_configuration_fingerprint: String,
+    pub(crate) source: bool,
+    pub(crate) user: String,
+    pub(crate) provider: ProviderPreset,
+    pub(crate) email_domain: String,
+    pub(crate) lookup_domain: String,
+    pub(crate) account_generation: u64,
+}
+
+/// A discovered login name that can only be applied to the account identity
+/// and project that requested it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsernameSuggestion {
+    pub(crate) account_generation: u64,
+    pub(crate) account_fingerprint: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) original_address: String,
+    pub(crate) suggested_username: String,
+}
+
+/// What testing an account established, for the exact identity it tested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountCheck {
+    pub(crate) identity: String,
+    pub(crate) verified: bool,
+}
+
 /// A finished autoconfig lookup: which account it fills and what was found.
 pub(crate) type AutoconfigLookup = (
+    String,
     bool,
     String,
     Result<crate::mail_autoconfig::DiscoveredImap, String>,

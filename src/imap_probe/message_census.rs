@@ -10,7 +10,7 @@ use super::{
     literal_framing::{split_responses, tagged_completion},
     protocol::{read_imap_tagged_bytes_with_budget, write_imap_command},
 };
-use crate::core::{MessageCensus, OversizedCount};
+use crate::core::{InboxIdentity, MessageCensus, OversizedCount};
 use std::{
     io::{Read, Write},
     time::{Duration, Instant},
@@ -43,12 +43,14 @@ pub(super) fn count_account_messages<S: Read + Write>(
     budget: &MessageFetchBudget<'_>,
     deadline: Instant,
 ) -> Result<MessageCensus, String> {
-    let incomplete = |folders_counted, reason: String| MessageCensus {
+    let mut inbox_identity = None;
+    let incomplete = |folders_counted, reason: String, inbox_identity| MessageCensus {
         messages: None,
         bytes: None,
         folders_counted,
         incomplete_reason: Some(reason),
         oversized: OversizedCount::NotChecked,
+        inbox_identity,
     };
     if folders.len() > MAX_CENSUS_FOLDERS {
         return Ok(incomplete(
@@ -57,6 +59,7 @@ pub(super) fn count_account_messages<S: Read + Write>(
                 "{} selectable folders exceed the {MAX_CENSUS_FOLDERS}-folder census limit",
                 folders.len()
             ),
+            inbox_identity,
         ));
     }
     let attributes = if with_size {
@@ -78,15 +81,25 @@ pub(super) fn count_account_messages<S: Read + Write>(
                     folders.len(),
                     CENSUS_TIME_BUDGET.as_secs()
                 ),
+                inbox_identity,
             ));
         }
         let Ok(quoted) = imap_quote(folder) else {
             return Ok(incomplete(
                 index,
                 "a folder name cannot be sent as a quoted STATUS argument".into(),
+                inbox_identity,
             ));
         };
         let tag = format!("c{:05}", index + 1);
+        // INBOX also reports its identity, so preflight can tell whether two
+        // differently named servers lead to the same mailbox.
+        let inbox = folder.eq_ignore_ascii_case("INBOX");
+        let attributes = if inbox {
+            format!("{} UIDVALIDITY UIDNEXT)", attributes.trim_end_matches(')'))
+        } else {
+            attributes.to_owned()
+        };
         write_imap_command(
             stream,
             format!("{tag} STATUS {quoted} {attributes}\r\n").as_bytes(),
@@ -101,10 +114,20 @@ pub(super) fn count_account_messages<S: Read + Write>(
             budget,
         )
         .map_err(|error| format!("{host}: message census failed: {error}"))?;
-        let (folder_messages, folder_bytes) = match parse_status_response(&response, &tag) {
-            Ok(counts) => counts,
-            Err(reason) => return Ok(incomplete(index, reason)),
+        let status = match parse_status_attributes(&response, &tag, folder) {
+            Ok(status) => status,
+            Err(reason) => return Ok(incomplete(index, reason, inbox_identity)),
         };
+        let (folder_messages, folder_bytes) = (status.messages, status.size);
+        if inbox
+            && let (Some(uid_validity), Some(uid_next)) = (status.uid_validity, status.uid_next)
+        {
+            inbox_identity = Some(InboxIdentity {
+                uid_validity,
+                uid_next,
+                messages: folder_messages,
+            });
+        }
         messages = messages.saturating_add(folder_messages);
         if folder_messages > 0 {
             nonempty.push(*folder);
@@ -124,6 +147,7 @@ pub(super) fn count_account_messages<S: Read + Write>(
         folders_counted: folders.len(),
         incomplete_reason: None,
         oversized,
+        inbox_identity,
     })
 }
 
@@ -239,10 +263,31 @@ pub(super) fn parse_search_count(response: &[u8], tag: &str) -> Result<u64, Stri
 /// attribute list is the last parenthesized group of the untagged response,
 /// after the mailbox name, so a name that itself contains parentheses (or is
 /// sent as a literal) cannot supply the counts.
+#[cfg(test)]
 pub(super) fn parse_status_response(
     response: &[u8],
     tag: &str,
+    expected_mailbox: &str,
 ) -> Result<(u64, Option<u64>), String> {
+    parse_status_attributes(response, tag, expected_mailbox)
+        .map(|status| (status.messages, status.size))
+}
+
+/// The STATUS attributes the census reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StatusAttributes {
+    pub(super) messages: u64,
+    pub(super) size: Option<u64>,
+    pub(super) uid_validity: Option<u64>,
+    pub(super) uid_next: Option<u64>,
+}
+
+/// Parse one tagged STATUS exchange; see `parse_status_response`.
+pub(super) fn parse_status_attributes(
+    response: &[u8],
+    tag: &str,
+    expected_mailbox: &str,
+) -> Result<StatusAttributes, String> {
     let completion =
         tagged_completion(response, tag).ok_or("STATUS reply has no tagged completion")?;
     let status = completion
@@ -274,6 +319,7 @@ pub(super) fn parse_status_response(
         if counts.is_some() {
             return Err("STATUS reply carried more than one STATUS response".into());
         }
+        validate_status_mailbox(&frame, expected_mailbox)?;
         let last = frame.protocol.last().copied().unwrap_or_default();
         let last = std::str::from_utf8(last).map_err(|_| "STATUS reply is not valid UTF-8")?;
         let list = last
@@ -283,6 +329,8 @@ pub(super) fn parse_status_response(
             .ok_or("STATUS reply has no attribute list")?;
         let mut messages = None;
         let mut size = None;
+        let mut uid_validity = None;
+        let mut uid_next = None;
         let mut items = list.split_whitespace();
         while let Some(name) = items.next() {
             let value = items
@@ -293,16 +341,125 @@ pub(super) fn parse_status_response(
                 messages = Some(value);
             } else if name.eq_ignore_ascii_case("SIZE") {
                 size = Some(value);
+            } else if name.eq_ignore_ascii_case("UIDVALIDITY") {
+                uid_validity = Some(value);
+            } else if name.eq_ignore_ascii_case("UIDNEXT") {
+                uid_next = Some(value);
             }
         }
-        counts = Some((messages.ok_or("STATUS reply omitted MESSAGES")?, size));
+        counts = Some(StatusAttributes {
+            messages: messages.ok_or("STATUS reply omitted MESSAGES")?,
+            size,
+            uid_validity,
+            uid_next,
+        });
     }
     counts.ok_or_else(|| "STATUS reply carried no STATUS response".into())
 }
 
+fn validate_status_mailbox(
+    frame: &super::literal_framing::ResponseFrame<'_>,
+    expected: &str,
+) -> Result<(), String> {
+    let first = frame
+        .protocol
+        .first()
+        .and_then(|line| line.get(9..))
+        .ok_or("STATUS reply omitted its mailbox name")?;
+    let (actual, trailing) = if first.first() == Some(&b'"') {
+        let mut value = Vec::new();
+        let mut index = 1;
+        let mut closed = false;
+        while index < first.len() {
+            match first[index] {
+                b'\\' => {
+                    index += 1;
+                    let escaped = *first
+                        .get(index)
+                        .ok_or("STATUS reply had an incomplete quoted mailbox name")?;
+                    if !matches!(escaped, b'\\' | b'"') {
+                        return Err("STATUS reply had an invalid quoted mailbox name".into());
+                    }
+                    value.push(escaped);
+                    index += 1;
+                }
+                b'"' => {
+                    closed = true;
+                    index += 1;
+                    break;
+                }
+                byte if byte.is_ascii_control() => {
+                    return Err("STATUS reply mailbox name contained a control byte".into());
+                }
+                byte => {
+                    value.push(byte);
+                    index += 1;
+                }
+            }
+        }
+        if !closed {
+            return Err("STATUS reply had an unterminated quoted mailbox name".into());
+        }
+        (value, &first[index..])
+    } else if let Some(literal) = status_mailbox_literal(first, frame.literals.first().copied()) {
+        if frame.literals.len() != 1 || frame.protocol.len() < 2 {
+            return Err("STATUS reply had malformed mailbox literal framing".into());
+        }
+        (literal.to_vec(), frame.protocol[1])
+    } else {
+        let end = first
+            .iter()
+            .position(|byte| *byte == b' ')
+            .ok_or("STATUS reply omitted its attribute list")?;
+        (first[..end].to_vec(), &first[end..])
+    };
+    let _ = trailing
+        .strip_prefix(b" ")
+        .ok_or("STATUS reply had malformed mailbox and attribute spacing")?;
+    let matches = if expected.eq_ignore_ascii_case("INBOX") {
+        actual.eq_ignore_ascii_case(b"INBOX")
+    } else {
+        actual.as_slice() == expected.as_bytes()
+    };
+    if !matches {
+        return Err("STATUS reply named a different mailbox than the one requested".into());
+    }
+    Ok(())
+}
+
+fn status_mailbox_literal<'a>(line: &[u8], literal: Option<&'a [u8]>) -> Option<&'a [u8]> {
+    let literal = literal?;
+    let close = line.len().checked_sub(1)?;
+    if line.get(close) != Some(&b'}') {
+        return None;
+    }
+    let open = line[..close].iter().rposition(|byte| *byte == b'{')?;
+    // `line` is the STATUS payload after the `* STATUS ` prefix has already
+    // been removed, so a mailbox-name literal can begin at offset zero.
+    if open > 0 && line[open - 1] != b' ' {
+        return None;
+    }
+    let header = &line[open + 1..close];
+    let digits = header.strip_suffix(b"+").unwrap_or(header);
+    (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit)).then_some(literal)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{count_account_messages, parse_status_response};
+    use super::{count_account_messages, parse_status_attributes, parse_status_response};
+
+    #[test]
+    fn inbox_status_reports_its_identity() {
+        let status = parse_status_attributes(
+            b"* STATUS INBOX (MESSAGES 12 UIDVALIDITY 1700000000 UIDNEXT 99)\r\nc00001 OK\r\n",
+            "c00001",
+            "INBOX",
+        )
+        .unwrap();
+        assert_eq!(status.messages, 12);
+        assert_eq!(status.uid_validity, Some(1_700_000_000));
+        assert_eq!(status.uid_next, Some(99));
+    }
     use std::{
         io::{Cursor, Read, Write},
         sync::atomic::AtomicBool,
@@ -314,20 +471,34 @@ mod tests {
         assert_eq!(
             parse_status_response(
                 b"* STATUS \"Archive (MESSAGES 1)\" (MESSAGES 42 SIZE 9000)\r\nc00001 OK done\r\n",
-                "c00001"
+                "c00001",
+                "Archive (MESSAGES 1)",
             ),
             Ok((42, Some(9000)))
         );
         assert_eq!(
             parse_status_response(
-                b"* STATUS {14}\r\nx (MESSAGES 1) (MESSAGES 7)\r\nc00002 OK\r\n",
-                "c00002"
+                b"* STATUS {7}\r\nArchive (MESSAGES 7)\r\nc00002 OK\r\n",
+                "c00002",
+                "Archive"
             ),
             Ok((7, None))
         );
         assert_eq!(
-            parse_status_response(b"* status INBOX (messages 3)\r\nc00003 ok\r\n", "c00003"),
+            parse_status_response(
+                b"* status INBOX (messages 3)\r\nc00003 ok\r\n",
+                "c00003",
+                "INBOX"
+            ),
             Ok((3, None))
+        );
+        assert!(
+            parse_status_response(
+                b"* STATUS \"Archive\" (MESSAGES 100)\r\nc00004 OK completed\r\n",
+                "c00004",
+                "INBOX"
+            )
+            .is_err()
         );
     }
 
@@ -350,7 +521,7 @@ mod tests {
             (&b"c00001 OK nothing\r\n"[..], "c00001"),
         ] {
             assert!(
-                parse_status_response(response, tag).is_err(),
+                parse_status_response(response, tag, "INBOX").is_err(),
                 "{}",
                 String::from_utf8_lossy(response)
             );
@@ -436,7 +607,34 @@ mod tests {
         assert_eq!(census.incomplete_reason, None);
         assert_eq!(
             sent,
-            "c00001 STATUS \"INBOX\" (MESSAGES SIZE)\r\nc00002 STATUS \"Sent Items\" (MESSAGES SIZE)\r\n"
+            "c00001 STATUS \"INBOX\" (MESSAGES SIZE UIDVALIDITY UIDNEXT)\r\nc00002 STATUS \"Sent Items\" (MESSAGES SIZE)\r\n"
+        );
+    }
+
+    #[test]
+    fn census_keeps_the_inbox_identity_for_same_mailbox_detection() {
+        let (result, sent) = census(
+            vec![
+                b"* STATUS Archive (MESSAGES 3)\r\nc00001 OK\r\n",
+                b"* STATUS INBOX (MESSAGES 10 UIDVALIDITY 77 UIDNEXT 11)\r\nc00002 OK\r\n",
+            ],
+            &["Archive", "inbox"],
+            false,
+            Instant::now() + Duration::from_secs(30),
+        );
+        let census = result.unwrap();
+        assert_eq!(
+            census.inbox_identity,
+            Some(crate::core::InboxIdentity {
+                uid_validity: 77,
+                uid_next: 11,
+                messages: 10,
+            })
+        );
+        assert_eq!(census.messages, Some(13));
+        assert!(
+            sent.ends_with("STATUS \"inbox\" (MESSAGES UIDVALIDITY UIDNEXT)\r\n"),
+            "{sent}"
         );
     }
 
@@ -445,7 +643,7 @@ mod tests {
         use crate::core::OversizedCount;
         let (result, sent) = census_with_bound(
             vec![
-                b"* STATUS INBOX (MESSAGES 10)\r\nc00001 OK\r\n",
+                b"* STATUS INBOX (MESSAGES 10 UIDVALIDITY 44 UIDNEXT 55)\r\nc00001 OK\r\n",
                 b"* STATUS Empty (MESSAGES 0)\r\nc00002 OK\r\n",
                 b"* STATUS Archive (MESSAGES 4)\r\nc00003 OK\r\n",
                 b"* 10 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\no00001 OK [READ-ONLY] done\r\n",
@@ -505,7 +703,7 @@ mod tests {
     fn a_refused_folder_leaves_the_census_incomplete_not_undercounted() {
         let (result, _) = census(
             vec![
-                b"* STATUS INBOX (MESSAGES 10)\r\nc00001 OK\r\n",
+                b"* STATUS INBOX (MESSAGES 10 UIDVALIDITY 44 UIDNEXT 55)\r\nc00001 OK\r\n",
                 b"c00002 NO [NONEXISTENT] gone\r\n",
             ],
             &["INBOX", "Gone"],
@@ -515,6 +713,14 @@ mod tests {
         let census = result.unwrap();
         assert_eq!(census.messages, None);
         assert_eq!(census.folders_counted, 1);
+        assert_eq!(
+            census.inbox_identity,
+            Some(crate::core::InboxIdentity {
+                uid_validity: 44,
+                uid_next: 55,
+                messages: 10,
+            })
+        );
         assert!(census.incomplete_reason.unwrap().contains("refused STATUS"));
     }
 

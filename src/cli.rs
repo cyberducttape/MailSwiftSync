@@ -59,7 +59,7 @@ pub(crate) fn write_stdout(text: &str) {
     }
 }
 
-const SUPERVISE_USAGE: &str = "Usage: mailswiftsync supervise <state.db> [poll-seconds 1..3600] [idle-polls; 0 means continuous] [maintenance-window HH:MM-HH:MM[@Mon,Tue,...]] [--acknowledge-destination-loss]";
+const SUPERVISE_USAGE: &str = "Usage: mailswiftsync supervise <state.db> [poll-seconds 1..3600] [idle-polls; 0 means continuous] [maintenance-window HH:MM-HH:MM[@Mon,Tue,...]] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity] [--acknowledge-ambiguous-destination-case]";
 const WEBHOOK_USAGE: &str = "Usage: mailswiftsync notify-webhook <state.db> <https-url> [project-id] [--include-customer-metadata] [--watch] [--poll-seconds=N] (N: 1..3600)";
 /// Required for unattended live runs whose plan may remove destination-only
 /// state (Dovecot backup mirror or imapsync --delete2).
@@ -479,6 +479,8 @@ mod tests {
                 idle_polls: 1,
                 maintenance_window: None,
                 acknowledge_destination_loss: false,
+                acknowledge_ambiguous_mailbox_identity: false,
+                acknowledge_ambiguous_destination_case: false,
             })
         );
     }
@@ -493,6 +495,8 @@ mod tests {
                 idle_polls: 0,
                 maintenance_window: None,
                 acknowledge_destination_loss: false,
+                acknowledge_ambiguous_mailbox_identity: false,
+                acknowledge_ambiguous_destination_case: false,
             })
         );
     }
@@ -507,6 +511,8 @@ mod tests {
                 idle_polls: 0,
                 maintenance_window: Some(MaintenanceWindow::parse("22:00-06:00@Mon,Tue").unwrap()),
                 acknowledge_destination_loss: false,
+                acknowledge_ambiguous_mailbox_identity: false,
+                acknowledge_ambiguous_destination_case: false,
             })
         );
     }
@@ -526,6 +532,37 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    fn supervise_accepts_ambiguous_identity_acknowledgement_once() {
+        let parsed = parse_supervise_arguments(args(&[
+            "state.db",
+            "--acknowledge-ambiguous-mailbox-identity",
+            "60",
+        ]))
+        .unwrap();
+        assert!(parsed.acknowledge_ambiguous_mailbox_identity);
+        assert_eq!(parsed.poll_seconds, 60);
+        assert!(
+            parse_supervise_arguments(args(&[
+                "state.db",
+                "--acknowledge-ambiguous-mailbox-identity",
+                "--acknowledge-ambiguous-mailbox-identity",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn supervise_keeps_destination_case_acknowledgement_separate() {
+        let parsed = parse_supervise_arguments(args(&[
+            "state.db",
+            "--acknowledge-ambiguous-destination-case",
+        ]))
+        .unwrap();
+        assert!(parsed.acknowledge_ambiguous_destination_case);
+        assert!(!parsed.acknowledge_ambiguous_mailbox_identity);
     }
 
     #[test]

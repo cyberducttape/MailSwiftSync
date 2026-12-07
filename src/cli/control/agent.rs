@@ -14,9 +14,9 @@
 //! changed): the agent cancels the local run and reports nothing, because a
 //! fenced completion would be refused anyway.
 
+use crate::controller::batch_admission::row_plan_sha256;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -29,12 +29,13 @@ const MAX_POLL_SECONDS: u64 = 3_600;
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(300);
 const MAX_DETAIL_BYTES: usize = 4_096;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const RENEWAL_RESPONSE_MARGIN: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 pub(super) const USAGE: &str = "Usage:
   mailswiftsync control worker plan <state.db> [--project <ledger-project-id>]
   mailswiftsync control worker enroll --server <url> --enrollment-token-file <file> --credential-out <file> [--capability <name>]... [--ca-cert <pem>]
-  mailswiftsync control worker run <state.db> --server <url> --credential-file <file> [--ca-cert <pem>] [--lease-seconds 300] [--poll-seconds 30] [--once] [--acknowledge-destination-loss]";
+  mailswiftsync control worker run <state.db> --server <url> --credential-file <file> [--ca-cert <pem>] [--lease-seconds 300] [--poll-seconds 30] [--once] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity] [--acknowledge-ambiguous-destination-case]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -58,6 +59,8 @@ pub(super) enum Command {
         poll: Duration,
         once: bool,
         acknowledge_destination_loss: bool,
+        acknowledge_ambiguous_mailbox_identity: bool,
+        acknowledge_ambiguous_destination_case: bool,
     },
 }
 
@@ -69,11 +72,23 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     let mut capabilities = Vec::new();
     let mut once = false;
     let mut acknowledge_destination_loss = false;
+    let mut acknowledge_ambiguous_mailbox_identity = false;
+    let mut acknowledge_ambiguous_destination_case = false;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--once" if !once => once = true,
             "--acknowledge-destination-loss" if !acknowledge_destination_loss => {
                 acknowledge_destination_loss = true;
+            }
+            "--acknowledge-ambiguous-mailbox-identity"
+                if !acknowledge_ambiguous_mailbox_identity =>
+            {
+                acknowledge_ambiguous_mailbox_identity = true;
+            }
+            "--acknowledge-ambiguous-destination-case"
+                if !acknowledge_ambiguous_destination_case =>
+            {
+                acknowledge_ambiguous_destination_case = true;
             }
             "--capability" => capabilities.push(arguments.next().ok_or(USAGE)?),
             flag @ ("--project"
@@ -98,7 +113,11 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
     }
     let allowed = |names: &[&str], flags_ok: bool| {
         let options_ok = options.keys().all(|key| names.contains(&key.as_str()));
-        let flags_used = once || acknowledge_destination_loss || !capabilities.is_empty();
+        let flags_used = once
+            || acknowledge_destination_loss
+            || acknowledge_ambiguous_mailbox_identity
+            || acknowledge_ambiguous_destination_case
+            || !capabilities.is_empty();
         (options_ok && (flags_ok || !flags_used))
             .then_some(())
             .ok_or_else(|| {
@@ -114,7 +133,12 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
             })
         }
         "enroll" => {
-            if state.is_some() || once || acknowledge_destination_loss {
+            if state.is_some()
+                || once
+                || acknowledge_destination_loss
+                || acknowledge_ambiguous_mailbox_identity
+                || acknowledge_ambiguous_destination_case
+            {
                 return Err(USAGE.into());
             }
             allowed(
@@ -181,6 +205,8 @@ pub(super) fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, 
                 poll: Duration::from_secs(poll_seconds),
                 once,
                 acknowledge_destination_loss,
+                acknowledge_ambiguous_mailbox_identity,
+                acknowledge_ambiguous_destination_case,
             })
         }
         _ => Err(USAGE.into()),
@@ -266,6 +292,8 @@ pub(super) fn run(command: Command) -> Result<(), String> {
             poll,
             once,
             acknowledge_destination_loss,
+            acknowledge_ambiguous_mailbox_identity,
+            acknowledge_ambiguous_destination_case,
         } => {
             let credential = crate::credentials::read_secret_file(&credential_file)
                 .map_err(|error| format!("worker credential file refused: {error}"))?;
@@ -277,38 +305,13 @@ pub(super) fn run(command: Command) -> Result<(), String> {
             let executor = LedgerExecutor {
                 state,
                 acknowledge_destination_loss,
+                acknowledge_ambiguous_mailbox_identity,
+                acknowledge_ambiguous_destination_case,
             };
             let config = AgentConfig::new(lease_seconds);
             run_loop(&control, &executor, &config, poll, once)
         }
     }
-}
-
-/// Digest of one durable batch row's effective plan: its (shared or own)
-/// configuration and its per-row overrides, length-prefixed so the two
-/// fields cannot be shifted into each other.
-pub(super) fn row_plan_sha256(config: Option<&str>, overrides: Option<&str>) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"mailswiftsync-worker-plan-v1\0");
-    for field in [config, overrides] {
-        match field {
-            None => hasher.update([0]),
-            Some(text) => {
-                hasher.update([1]);
-                hasher.update((text.len() as u64).to_be_bytes());
-                hasher.update(text.as_bytes());
-            }
-        }
-    }
-    hex(&hasher.finalize())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 /// The plan document for one ledger project's durable batch.
@@ -402,8 +405,13 @@ impl std::fmt::Display for ControlError {
 /// The worker endpoints of the control plane.
 pub(super) trait Control: Sync {
     fn lease(&self, seconds: i64) -> Result<Option<Leased>, ControlError>;
-    fn renew(&self, assignment: &str, fencing_token: i64, seconds: i64)
-    -> Result<(), ControlError>;
+    fn renew(
+        &self,
+        assignment: &str,
+        fencing_token: i64,
+        seconds: i64,
+        timeout: Duration,
+    ) -> Result<(), ControlError>;
     fn complete(
         &self,
         assignment: &str,
@@ -415,11 +423,18 @@ pub(super) trait Control: Sync {
 
 /// Local execution against the worker's ledger.
 pub(super) trait Executor: Sync {
-    /// The current plan digest of a durable batch row, or `None` if the row
-    /// is not in that project.
-    fn plan_sha256(&self, project: &str, job_id: &str) -> Result<Option<String>, String>;
-    /// Run one row to a verified terminal state. Raising `stop` cancels it.
-    fn execute(&self, project: &str, job_id: &str, stop: &AtomicBool) -> Result<String, String>;
+    /// Run one row to a verified terminal state. The executor rechecks this
+    /// approved digest under the ledger lock before starting any migration.
+    /// Raising `stop` cancels it; `safe_deadline` is before lease expiry by
+    /// the termination margin.
+    fn execute(
+        &self,
+        project: &str,
+        job_id: &str,
+        expected_plan_sha256: &str,
+        safe_deadline: Instant,
+        stop: &AtomicBool,
+    ) -> Result<String, String>;
     /// Why the ledger cannot run a mailbox right now, if it cannot. Checked
     /// before leasing, so work this worker cannot start stays queued for
     /// another worker instead of being leased and reported as failed.
@@ -431,20 +446,11 @@ pub(super) trait Executor: Sync {
 struct LedgerExecutor {
     state: PathBuf,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
 }
 
 impl Executor for LedgerExecutor {
-    fn plan_sha256(&self, project: &str, job_id: &str) -> Result<Option<String>, String> {
-        let store = crate::core::StateStore::open_readonly(&self.state)
-            .map_err(|error| format!("could not open the ledger: {error}"))?;
-        let rows = store
-            .queue_plans(project, &[job_id.to_owned()])
-            .map_err(|error| format!("could not read the batch plan: {error}"))?;
-        Ok(rows
-            .first()
-            .map(|row| row_plan_sha256(row.config.as_deref(), row.row_overrides.as_deref())))
-    }
-
     fn unavailable(&self) -> Option<String> {
         // Probe and release at once; the run takes the lock for itself.
         match crate::process::acquire_instance_lock_classified(&self.state) {
@@ -457,12 +463,23 @@ impl Executor for LedgerExecutor {
         }
     }
 
-    fn execute(&self, project: &str, job_id: &str, stop: &AtomicBool) -> Result<String, String> {
+    fn execute(
+        &self,
+        project: &str,
+        job_id: &str,
+        expected_plan_sha256: &str,
+        safe_deadline: Instant,
+        stop: &AtomicBool,
+    ) -> Result<String, String> {
         crate::headless::headless_worker_execute(
             &self.state,
             project,
             job_id,
+            expected_plan_sha256,
+            safe_deadline,
             self.acknowledge_destination_loss,
+            self.acknowledge_ambiguous_mailbox_identity,
+            self.acknowledge_ambiguous_destination_case,
             stop,
         )
     }
@@ -555,8 +572,8 @@ pub(super) fn handle_one(
     let lost = || Handled::LeaseLost {
         assignment: lease.assignment_id.clone(),
     };
-    let project = match check_binding(executor, &lease) {
-        Ok(project) => project,
+    let (project, approved_plan_sha256) = match check_binding(&lease) {
+        Ok(binding) => binding,
         Err(reason) => {
             return match finish("failed", &format!("refused before starting: {reason}")) {
                 Ok(()) => Ok(Handled::Failed {
@@ -569,22 +586,53 @@ pub(super) fn handle_one(
         }
     };
 
+    let safe_deadline = lease_safe_deadline(requested, config.lease_seconds);
+    if Instant::now() >= safe_deadline {
+        let reason = "the lease's safe execution window was consumed before the worker could start";
+        return match finish("failed", &format!("refused before starting: {reason}")) {
+            Ok(()) => Ok(Handled::Failed {
+                assignment: lease.assignment_id.clone(),
+                reason: reason.into(),
+            }),
+            Err(ControlError::LeaseLost) => Ok(lost()),
+            Err(error) => Err(error),
+        };
+    }
+
     let stop = AtomicBool::new(false);
     let lease_lost = AtomicBool::new(false);
     let (done, finished) = crossbeam_channel::bounded::<()>(0);
+    let (deadline_updates, deadline_rx) = crossbeam_channel::unbounded::<Instant>();
     let (outcome, reported) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            watch_lease_deadline(
+                safe_deadline,
+                &deadline_rx,
+                &finished,
+                &stop,
+                &lease_lost,
+                &lease.assignment_id,
+            )
+        });
         scope.spawn(|| {
             keep_renewing(
                 control,
                 config,
                 &lease,
-                requested,
+                safe_deadline,
+                &deadline_updates,
                 &finished,
                 &stop,
                 &lease_lost,
             )
         });
-        let outcome = executor.execute(&project, &lease.mailbox, &stop);
+        let outcome = executor.execute(
+            &project,
+            &lease.mailbox,
+            &approved_plan_sha256,
+            safe_deadline,
+            &stop,
+        );
         // Keep the lease alive until the service acknowledges the result:
         // completion retries must not outlast a lease that stopped renewing
         // when the run ended, or a finished run becomes an expired lease.
@@ -615,41 +663,40 @@ pub(super) fn handle_one(
     }
 }
 
-/// The ledger project to run, once the leased plan is proven to be the one
-/// approved for this worker's local row.
-fn check_binding(executor: &impl Executor, lease: &Leased) -> Result<String, String> {
+/// Extract the approved binding. The local digest check happens later, under
+/// the exclusive ledger lock held by the executor, immediately before work.
+fn check_binding(lease: &Leased) -> Result<(String, String), String> {
     let (project, approved) = approved_digest(&lease.plan, &lease.mailbox)?;
-    let local = executor
-        .plan_sha256(project, &lease.mailbox)?
-        .ok_or_else(|| {
-            format!(
-                "this worker's ledger has no batch mailbox {} in project {project}",
-                lease.mailbox
-            )
-        })?;
-    if local != approved {
-        return Err(
-            "the local plan for this mailbox differs from the approved plan; export the plan again and have it re-approved"
-                .into(),
-        );
-    }
-    Ok(project.to_owned())
+    Ok((project.to_owned(), approved.to_owned()))
+}
+
+/// Leave time for the executor to stop its engine before the service lease
+/// expires. Longer leases retain at most five seconds; short test leases keep
+/// one sixth of their duration as the termination margin.
+fn lease_termination_margin(lease_seconds: i64) -> Duration {
+    Duration::from_secs((lease_seconds.max(0) as u64 / 6).clamp(1, 5))
+}
+
+fn lease_safe_deadline(requested: Instant, lease_seconds: i64) -> Instant {
+    let lease = Duration::from_secs(lease_seconds.max(0) as u64);
+    requested + lease.saturating_sub(lease_termination_margin(lease_seconds))
 }
 
 /// Renew the lease until the run finishes. A refused renewal, or failing to
 /// renew before the lease would have expired, raises `stop`.
+// This thread entrypoint intentionally receives its control channels and
+// atomics separately so the deadline watchdog and renewal worker share them.
+#[allow(clippy::too_many_arguments)]
 fn keep_renewing(
     control: &impl Control,
     config: &AgentConfig,
     lease: &Leased,
-    requested: Instant,
+    mut safe_deadline: Instant,
+    deadline_updates: &crossbeam_channel::Sender<Instant>,
     finished: &crossbeam_channel::Receiver<()>,
     stop: &AtomicBool,
     lease_lost: &AtomicBool,
 ) {
-    // Measured locally from when the lease was requested, so neither clock
-    // skew nor network delay can extend it past the service's deadline.
-    let mut expires = requested + Duration::from_secs(config.lease_seconds as u64);
     let give_up = |reason: &str| {
         eprintln!(
             "Worker: stopping assignment {}: {reason}",
@@ -664,13 +711,21 @@ fn keep_renewing(
             Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
         }
         let attempted = Instant::now();
+        let timeout = safe_deadline
+            .saturating_duration_since(attempted)
+            .saturating_sub(RENEWAL_RESPONSE_MARGIN);
+        if timeout.is_zero() {
+            return give_up("the lease reached its safe-stop deadline");
+        }
         match control.renew(
             &lease.assignment_id,
             lease.fencing_token,
             config.lease_seconds,
+            timeout,
         ) {
             Ok(()) => {
-                expires = attempted + Duration::from_secs(config.lease_seconds as u64);
+                safe_deadline = lease_safe_deadline(attempted, config.lease_seconds);
+                let _ = deadline_updates.send(safe_deadline);
             }
             Err(error @ (ControlError::LeaseLost | ControlError::Unauthorized)) => {
                 return give_up(&error.to_string());
@@ -680,9 +735,49 @@ fn keep_renewing(
                     "Worker: could not renew assignment {} ({message}); retrying",
                     lease.assignment_id
                 );
-                if Instant::now() + config.renew_every >= expires {
-                    return give_up("the lease could not be renewed before it expired");
+                if Instant::now() + config.renew_every >= safe_deadline {
+                    return give_up("the lease could not be renewed before the safe-stop deadline");
                 }
+            }
+        }
+    }
+}
+
+/// Independent monotonic watchdog. It can raise `stop` while the renewal
+/// thread is blocked in DNS, TLS, or the HTTP response body.
+fn watch_lease_deadline(
+    mut deadline: Instant,
+    updates: &crossbeam_channel::Receiver<Instant>,
+    finished: &crossbeam_channel::Receiver<()>,
+    stop: &AtomicBool,
+    lease_lost: &AtomicBool,
+    assignment: &str,
+) {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            eprintln!("Worker: stopping assignment {assignment}: lease safe-stop deadline reached");
+            lease_lost.store(true, Ordering::SeqCst);
+            stop.store(true, Ordering::SeqCst);
+            return;
+        }
+        crossbeam_channel::select! {
+            recv(finished) -> _ => return,
+            recv(updates) -> update => match update {
+                Ok(next) if Instant::now() < deadline => deadline = next,
+                Ok(_) => {
+                    eprintln!("Worker: stopping assignment {assignment}: lease safe-stop deadline reached");
+                    lease_lost.store(true, Ordering::SeqCst);
+                    stop.store(true, Ordering::SeqCst);
+                    return;
+                }
+                Err(_) => return,
+            },
+            default(remaining) => {
+                eprintln!("Worker: stopping assignment {assignment}: lease safe-stop deadline reached");
+                lease_lost.store(true, Ordering::SeqCst);
+                stop.store(true, Ordering::SeqCst);
+                return;
             }
         }
     }
@@ -786,6 +881,15 @@ impl HttpControl {
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, ControlError> {
+        self.post_with_timeout(path, body, HTTP_TIMEOUT)
+    }
+
+    fn post_with_timeout(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, ControlError> {
         let url = self
             .base
             .join(path)
@@ -793,6 +897,7 @@ impl HttpControl {
         let response = self
             .client
             .post(url)
+            .timeout(timeout.max(Duration::from_millis(1)))
             .bearer_auth(self.bearer.as_str())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
@@ -858,10 +963,12 @@ impl Control for HttpControl {
         assignment: &str,
         fencing_token: i64,
         seconds: i64,
+        timeout: Duration,
     ) -> Result<(), ControlError> {
-        self.post(
+        self.post_with_timeout(
             &format!("v1/worker/assignments/{assignment}/renew"),
             &json!({ "fencing_token": fencing_token, "lease_seconds": seconds }),
+            timeout,
         )
         .map(drop)
     }
@@ -910,6 +1017,8 @@ mod tests {
             lease_seconds,
             poll,
             once,
+            acknowledge_ambiguous_mailbox_identity,
+            acknowledge_ambiguous_destination_case,
             ..
         } = parse(strings(&[
             "run",
@@ -919,6 +1028,8 @@ mod tests {
             "--credential-file",
             "c",
             "--once",
+            "--acknowledge-ambiguous-mailbox-identity",
+            "--acknowledge-ambiguous-destination-case",
         ]))
         .unwrap()
         else {
@@ -928,6 +1039,8 @@ mod tests {
         assert_eq!(lease_seconds, super::super::workers::DEFAULT_LEASE_SECONDS);
         assert_eq!(poll, Duration::from_secs(DEFAULT_POLL_SECONDS));
         assert!(once);
+        assert!(acknowledge_ambiguous_mailbox_identity);
+        assert!(acknowledge_ambiguous_destination_case);
         assert!(
             parse(strings(&[
                 "run",
@@ -1071,10 +1184,6 @@ mod tests {
         assert_eq!(export_plan(&path, Some(&project)).unwrap(), plan);
         assert!(export_plan(&path, Some("missing")).is_err());
 
-        let executor = LedgerExecutor {
-            state: path.clone(),
-            acknowledge_destination_loss: false,
-        };
         let lease = |mailbox: &str, plan: Value| Leased {
             assignment_id: "asg_1".into(),
             fencing_token: 1,
@@ -1083,18 +1192,33 @@ mod tests {
             mailbox: mailbox.into(),
         };
         assert_eq!(
-            check_binding(&executor, &lease(&ids[0], plan.clone())).unwrap(),
+            check_binding(&lease(&ids[0], plan.clone())).unwrap().0,
             project
         );
-        assert!(check_binding(&executor, &lease("not-a-row", plan.clone())).is_err());
+        assert!(check_binding(&lease("not-a-row", plan.clone())).is_err());
         let mut other_project = plan.clone();
         other_project["ledger_project_id"] = json!("elsewhere");
-        assert!(check_binding(&executor, &lease(&ids[0], other_project)).is_err());
+        assert_eq!(
+            check_binding(&lease(&ids[0], other_project)).unwrap().0,
+            "elsewhere",
+            "the lock-held local ledger check rejects projects absent from this worker"
+        );
         let mut old_format = plan.clone();
         old_format["format_version"] = json!(0);
-        assert!(check_binding(&executor, &lease(&ids[0], old_format)).is_err());
+        assert!(check_binding(&lease(&ids[0], old_format)).is_err());
 
-        // A local plan edit after approval is refused.
+        // The approved digest is passed into the lock-held execution check.
+        let approved = check_binding(&lease(&ids[0], plan.clone())).unwrap().1;
+        let rows = crate::core::StateStore::open_readonly(&path)
+            .unwrap()
+            .queue_plans(&project, &[ids[0].clone()])
+            .unwrap();
+        assert_eq!(
+            row_plan_sha256(rows[0].config.as_deref(), rows[0].row_overrides.as_deref()),
+            approved
+        );
+        // A local plan edit after approval is detected by the locked
+        // execution check (headless::verify_worker_plan_digest).
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute(
@@ -1102,12 +1226,18 @@ mod tests {
                 [&ids[0]],
             )
             .unwrap();
-        let refused = check_binding(&executor, &lease(&ids[0], plan.clone())).unwrap_err();
+        let refused = crate::headless::verify_worker_plan_digest(
+            &crate::core::StateStore::open_readonly(&path).unwrap(),
+            &project,
+            &ids[0],
+            &approved,
+        )
+        .unwrap_err();
         assert!(
             refused.contains("differs from the approved plan"),
             "{refused}"
         );
-        assert!(check_binding(&executor, &lease(&ids[1], plan)).is_ok());
+        assert!(check_binding(&lease(&ids[1], plan)).is_ok());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1117,6 +1247,7 @@ mod tests {
         lease: Mutex<Option<Leased>>,
         renew_answer: Mutex<Option<ControlError>>,
         renewals: AtomicUsize,
+        renew_timeout: Mutex<Option<Duration>>,
         completions: Mutex<Vec<(String, Value)>>,
         failing_completions: AtomicUsize,
         /// Hold the successful report until this many renewals happened,
@@ -1128,8 +1259,9 @@ mod tests {
         fn lease(&self, _: i64) -> Result<Option<Leased>, ControlError> {
             Ok(self.lease.lock().unwrap().take())
         }
-        fn renew(&self, _: &str, _: i64, _: i64) -> Result<(), ControlError> {
+        fn renew(&self, _: &str, _: i64, _: i64, timeout: Duration) -> Result<(), ControlError> {
             self.renewals.fetch_add(1, Ordering::SeqCst);
+            *self.renew_timeout.lock().unwrap() = Some(timeout);
             match self.renew_answer.lock().unwrap().take() {
                 Some(error) => Err(error),
                 None => Ok(()),
@@ -1175,10 +1307,23 @@ mod tests {
     }
 
     impl Executor for FakeExecutor {
-        fn plan_sha256(&self, _: &str, _: &str) -> Result<Option<String>, String> {
-            Ok(self.digest.clone())
-        }
-        fn execute(&self, _: &str, _: &str, stop: &AtomicBool) -> Result<String, String> {
+        fn execute(
+            &self,
+            _: &str,
+            _: &str,
+            expected_digest: &str,
+            safe_deadline: Instant,
+            stop: &AtomicBool,
+        ) -> Result<String, String> {
+            if self.digest.as_deref() != Some(expected_digest) {
+                return Err("the local plan differs from the approved plan".into());
+            }
+            if Instant::now() >= safe_deadline {
+                return Err("the safe execution window expired".into());
+            }
+            if stop.load(Ordering::SeqCst) {
+                return Err(crate::headless::STOPPED_BEFORE_COMPLETION.into());
+            }
             self.runs.fetch_add(1, Ordering::SeqCst);
             if self.wait_for_stop {
                 let deadline = Instant::now() + Duration::from_secs(10);
@@ -1225,10 +1370,14 @@ mod tests {
     fn a_worker_whose_ledger_is_owned_elsewhere_leases_nothing() {
         struct Busy;
         impl Executor for Busy {
-            fn plan_sha256(&self, _: &str, _: &str) -> Result<Option<String>, String> {
-                panic!("nothing is leased, so no plan is checked")
-            }
-            fn execute(&self, _: &str, _: &str, _: &AtomicBool) -> Result<String, String> {
+            fn execute(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Instant,
+                _: &AtomicBool,
+            ) -> Result<String, String> {
                 panic!("nothing is leased, so nothing runs")
             }
             fn unavailable(&self) -> Option<String> {
@@ -1258,6 +1407,8 @@ mod tests {
         let executor = LedgerExecutor {
             state: directory.join("state.db"),
             acknowledge_destination_loss: false,
+            acknowledge_ambiguous_mailbox_identity: false,
+            acknowledge_ambiguous_destination_case: false,
         };
         assert_eq!(executor.unavailable(), None);
         let held = crate::process::acquire_instance_lock(&executor.state).unwrap();
@@ -1297,6 +1448,10 @@ mod tests {
         // while the agent was still reporting.
         let renewals = control.renewals.load(Ordering::SeqCst);
         assert!(renewals >= 3, "only {renewals} renewals while reporting");
+        assert!(
+            control.renew_timeout.lock().unwrap().unwrap() < Duration::from_secs(300),
+            "renewal request timeout must end before the lease's safe-stop deadline"
+        );
     }
 
     #[test]
@@ -1361,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_mismatch_fails_the_assignment_without_running_anything() {
+    fn a_plan_changed_after_approval_read_is_rejected_before_engine_start() {
         for local in [Some("other".to_owned()), None] {
             let control = FakeControl::default();
             *control.lease.lock().unwrap() = Some(leased("approved"));
@@ -1382,7 +1537,7 @@ mod tests {
                 completions[0].1["detail"]
                     .as_str()
                     .unwrap()
-                    .starts_with("refused before starting")
+                    .contains("local plan differs from the approved plan")
             );
         }
     }
@@ -1410,13 +1565,105 @@ mod tests {
     }
 
     #[test]
+    fn deadline_watchdog_stops_while_the_renewal_call_is_blocked() {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let lease_lost = std::sync::Arc::new(AtomicBool::new(false));
+        let (finished_tx, finished_rx) = crossbeam_channel::bounded::<()>(0);
+        let (updates_tx, updates_rx) = crossbeam_channel::unbounded::<Instant>();
+        let (renew_started_tx, renew_started_rx) = crossbeam_channel::bounded::<()>(0);
+        let (release_renewal_tx, release_renewal_rx) = crossbeam_channel::bounded::<()>(0);
+        let renewal = std::thread::spawn(move || {
+            renew_started_tx.send(()).unwrap();
+            release_renewal_rx.recv().unwrap();
+        });
+        renew_started_rx.recv().unwrap();
+        let safe_deadline = Instant::now() + Duration::from_millis(80);
+        let stop_watch = std::sync::Arc::clone(&stop);
+        let lost_watch = std::sync::Arc::clone(&lease_lost);
+        let watchdog = std::thread::spawn({
+            let assignment = "asg-watchdog".to_owned();
+            move || {
+                watch_lease_deadline(
+                    safe_deadline,
+                    &updates_rx,
+                    &finished_rx,
+                    &stop_watch,
+                    &lost_watch,
+                    &assignment,
+                )
+            }
+        });
+        let wait_until = safe_deadline + Duration::from_millis(200);
+        while !stop.load(Ordering::SeqCst) && Instant::now() < wait_until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            stop.load(Ordering::SeqCst),
+            "watchdog failed to stop the run"
+        );
+        assert!(lease_lost.load(Ordering::SeqCst));
+        release_renewal_tx.send(()).unwrap();
+        drop(finished_tx);
+        drop(updates_tx);
+        renewal.join().unwrap();
+        watchdog.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_lease_request_cannot_start_engine_after_safe_window() {
+        struct SlowLease(FakeControl);
+        impl Control for SlowLease {
+            fn lease(&self, seconds: i64) -> Result<Option<Leased>, ControlError> {
+                std::thread::sleep(Duration::from_millis(1_100));
+                self.0.lease(seconds)
+            }
+            fn renew(
+                &self,
+                assignment: &str,
+                fencing_token: i64,
+                seconds: i64,
+                timeout: Duration,
+            ) -> Result<(), ControlError> {
+                self.0.renew(assignment, fencing_token, seconds, timeout)
+            }
+            fn complete(
+                &self,
+                assignment: &str,
+                fencing_token: i64,
+                outcome: &str,
+                result: &Value,
+            ) -> Result<(), ControlError> {
+                self.0.complete(assignment, fencing_token, outcome, result)
+            }
+        }
+        let control = SlowLease(FakeControl::default());
+        *control.0.lease.lock().unwrap() = Some(leased("approved"));
+        let executor = FakeExecutor {
+            digest: Some("approved".into()),
+            runs: AtomicUsize::new(0),
+            wait_for_stop: false,
+            outcome: Ok("verified".into()),
+        };
+        let config = AgentConfig {
+            lease_seconds: 2,
+            renew_every: Duration::from_millis(100),
+            ..fast()
+        };
+        assert!(matches!(
+            handle_one(&control, &executor, &config).unwrap(),
+            Handled::Failed { .. }
+        ));
+        assert_eq!(executor.runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn unreachable_renewals_stop_the_run_before_the_lease_expires() {
         struct Unreachable(FakeControl);
         impl Control for Unreachable {
             fn lease(&self, seconds: i64) -> Result<Option<Leased>, ControlError> {
                 self.0.lease(seconds)
             }
-            fn renew(&self, _: &str, _: i64, _: i64) -> Result<(), ControlError> {
+            fn renew(&self, _: &str, _: i64, _: i64, _: Duration) -> Result<(), ControlError> {
                 Err(ControlError::Other("connection refused".into()))
             }
             fn complete(&self, a: &str, f: i64, o: &str, r: &Value) -> Result<(), ControlError> {
@@ -1431,9 +1678,8 @@ mod tests {
             wait_for_stop: true,
             outcome: Ok(String::new()),
         };
-        // A 3 s lease renewed every second: the agent gives up at the
-        // renewal that could not finish before expiry (about 2 s), leaving
-        // a whole interval of margin for a loaded test machine.
+        // A short test lease retains a one-second termination margin. The
+        // failed renewal is abandoned before the safe-stop deadline.
         let config = AgentConfig {
             lease_seconds: 3,
             renew_every: Duration::from_secs(1),
@@ -1445,8 +1691,8 @@ mod tests {
             Handled::LeaseLost { .. }
         ));
         let stopped = started.elapsed();
-        assert!(stopped >= Duration::from_secs(2), "{stopped:?}");
-        assert!(stopped < Duration::from_secs(3), "{stopped:?}");
+        assert!(stopped >= Duration::from_secs(1), "{stopped:?}");
+        assert!(stopped < Duration::from_secs(2), "{stopped:?}");
         assert!(control.0.completions.lock().unwrap().is_empty());
     }
 
@@ -1548,10 +1794,17 @@ mod tests {
 
     #[cfg(unix)]
     impl Executor for StandInEngine {
-        fn plan_sha256(&self, _: &str, _: &str) -> Result<Option<String>, String> {
-            Ok(Some(self.digest.clone()))
-        }
-        fn execute(&self, _: &str, _: &str, stop: &AtomicBool) -> Result<String, String> {
+        fn execute(
+            &self,
+            _: &str,
+            _: &str,
+            expected_digest: &str,
+            safe_deadline: Instant,
+            stop: &AtomicBool,
+        ) -> Result<String, String> {
+            if self.digest != expected_digest || Instant::now() >= safe_deadline {
+                return Err("the approved plan or safe execution window changed".into());
+            }
             let mut engine = std::process::Command::new("sleep")
                 .arg("600")
                 .spawn()
@@ -1801,7 +2054,12 @@ mod tests {
             Err(ControlError::LeaseLost)
         ));
         assert!(matches!(
-            dead.renew(&orphaned.id, orphaned.fencing_token, 30),
+            dead.renew(
+                &orphaned.id,
+                orphaned.fencing_token,
+                30,
+                Duration::from_secs(1),
+            ),
             Err(ControlError::LeaseLost)
         ));
 

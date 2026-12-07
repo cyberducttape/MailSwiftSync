@@ -106,7 +106,134 @@ impl Harness {
                     .filter(|node| node.role() == accesskit::Role::Button)
                     .filter_map(|node| node.label())
                     .collect::<Vec<_>>();
-                panic!("no button named {label:?}; buttons: {buttons:?}")
+                panic!(
+                    "accessible button was not found ({} buttons available)",
+                    buttons.len()
+                )
+            });
+        self.frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            },
+        )]);
+        self.frame(Vec::new());
+    }
+
+    /// Focus an exposed text control and enter text through the same text
+    /// input event delivered by a keyboard.
+    fn type_into_input(&mut self, label: &str, value: &str, source: bool) {
+        let nodes = self.tree();
+        let mut target = nodes
+            .iter()
+            .filter(|(id, node)| {
+                matches!(
+                    node.role(),
+                    accesskit::Role::TextInput
+                        | accesskit::Role::PasswordInput
+                        | accesskit::Role::SearchInput
+                ) && (label_of(&nodes, **id) == label
+                    || (label == "Password" && node.role() == accesskit::Role::PasswordInput)
+                    || node
+                        .placeholder()
+                        .is_some_and(|placeholder| placeholder == label))
+            })
+            .collect::<Vec<_>>();
+        target.sort_by(|(_, left), (_, right)| {
+            let left = left.bounds().map(|bounds| bounds.x0).unwrap_or_default();
+            let right = right.bounds().map(|bounds| bounds.x0).unwrap_or_default();
+            left.total_cmp(&right)
+        });
+        let selected = if source {
+            target.first()
+        } else {
+            target.last()
+        };
+        let Some((id, _)) = selected else {
+            let available = nodes
+                .values()
+                .filter(|node| {
+                    matches!(
+                        node.role(),
+                        accesskit::Role::TextInput
+                            | accesskit::Role::PasswordInput
+                            | accesskit::Role::SearchInput
+                    )
+                })
+                .map(|node| (node.role(), node.label(), node.value(), node.placeholder()))
+                .collect::<Vec<_>>();
+            panic!("no accessible text input named {label:?}; available: {available:?}");
+        };
+        self.frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: **id,
+                data: None,
+            },
+        )]);
+        self.frame(vec![
+            Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::Text(value.into()),
+        ]);
+        self.frame(Vec::new());
+    }
+
+    fn click_on_account(&mut self, label: &str, source: bool) {
+        let nodes = self.tree();
+        let mut buttons = nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == accesskit::Role::Button && node.label() == Some(label)
+            })
+            .collect::<Vec<_>>();
+        buttons.sort_by(|(_, left), (_, right)| {
+            let left = left.bounds().map(|bounds| bounds.x0).unwrap_or_default();
+            let right = right.bounds().map(|bounds| bounds.x0).unwrap_or_default();
+            left.total_cmp(&right)
+        });
+        let selected = if source {
+            buttons.first()
+        } else {
+            buttons.last()
+        };
+        let Some((id, _)) = selected else {
+            panic!("no account control named {label:?}");
+        };
+        self.frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: **id,
+                data: None,
+            },
+        )]);
+        self.frame(Vec::new());
+    }
+
+    fn click_checkbox(&mut self, label: &str) {
+        let nodes = self.tree();
+        let target = nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == accesskit::Role::CheckBox && node.label() == Some(label)
+            })
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| {
+                let checkboxes = nodes
+                    .values()
+                    .filter(|node| node.role() == accesskit::Role::CheckBox)
+                    .filter_map(|node| node.label())
+                    .collect::<Vec<_>>();
+                panic!("no checkbox named {label:?}; checkboxes: {checkboxes:?}")
             });
         self.frame(vec![Event::AccessKitActionRequest(
             accesskit::ActionRequest {
@@ -598,6 +725,116 @@ fn first_mailbox_setup_focuses_the_source_user_field() {
 }
 
 #[test]
+fn first_account_provider_discovery_uses_the_real_setup_controls() {
+    let mut harness = Harness::new(1.0, false);
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    assert_eq!(harness.app.active_view, WorkspaceView::Plan);
+
+    harness.type_into_input(
+        "Email address or user name",
+        "first-run-test@gmail.com",
+        true,
+    );
+    let suggest = harness
+        .app
+        .language
+        .message("ui.suggest-provider-settings")
+        .replace(
+            "{}",
+            harness
+                .app
+                .language
+                .text(crate::ProviderPreset::GoogleWorkspace.display_name()),
+        );
+    harness.click(&suggest);
+
+    assert_eq!(
+        harness.app.effective_provider(true),
+        crate::ProviderPreset::GoogleWorkspace
+    );
+    assert_eq!(harness.app.form.profile.source_host, "imap.gmail.com");
+    assert_eq!(
+        harness.app.form.profile.source_user,
+        "first-run-test@gmail.com"
+    );
+    assert_eq!(harness.app.form.profile.source_auth, "password");
+    harness.type_into_input("Password", "first-run-app-password", true);
+    assert_eq!(
+        harness.app.form.source_password.as_str(),
+        "first-run-app-password"
+    );
+}
+
+#[test]
+fn autoconfig_username_suggestion_is_accessible_after_server_discovery() {
+    let mut harness = Harness::new(1.0, false);
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    harness.type_into_input("Email address or user name", "alice@example.org", true);
+    // Complete the same request/result path as asynchronous discovery. It
+    // fills the server before the username suggestion is rendered.
+    let request = harness
+        .app
+        .autoconfig_identity(true, "example.org", "username-ui-test");
+    harness.app.autoconfig_request = Some(request);
+    harness.app.complete_autoconfig_lookup(
+        "username-ui-test",
+        true,
+        "example.org",
+        Ok(crate::mail_autoconfig::DiscoveredImap {
+            host: "mail.example.org".into(),
+            port: "993".into(),
+            tls: "imaps",
+            auth: "password",
+            username: Some("alice".into()),
+            unsupported_auth: Vec::new(),
+        }),
+    );
+    assert_eq!(harness.app.form.profile.source_host, "mail.example.org");
+    harness.type_into_input("Password", "example-password", true);
+    harness.frame(Vec::new());
+
+    let use_username = harness
+        .app
+        .language
+        .message("ui.use-suggested-username")
+        .to_owned();
+    assert!(harness.tree().values().any(|node| {
+        node.role() == accesskit::Role::Button && node.label() == Some(use_username.as_str())
+    }));
+    harness.click(&use_username);
+    assert_eq!(harness.app.form.profile.source_user, "alice");
+}
+
+#[test]
+fn editing_the_focused_source_address_clears_only_its_sign_in() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.open_first_mailbox_setup();
+    harness.app.form.profile.source_user = "first@example.test".into();
+    harness.app.form.source_password = ["source", "secret"].join("-").into();
+    harness.app.form.profile.source_credential_id = "saved-source".into();
+    harness.app.form.destination_password = ["destination", "secret"].join("-").into();
+    harness.tree_and_focus();
+    harness.frame(vec![Event::Text("x".into())]);
+    assert_ne!(harness.app.form.profile.source_user, "first@example.test");
+    assert!(harness.app.form.source_password.is_empty());
+    assert!(harness.app.form.profile.source_credential_id.is_empty());
+    assert_eq!(
+        harness.app.form.destination_password.as_str(),
+        "destination-secret"
+    );
+}
+
+#[test]
 fn live_migration_confirmation_exposes_provider_qualification_boundary() {
     let mut harness = Harness::new(1.0, false);
     harness.app.source_provider = crate::provider::ProviderPreset::CpanelDovecot;
@@ -863,44 +1100,61 @@ fn rejected_sign_ins_name_the_provider_requirement() {
     app.destination_provider = ProviderPreset::ICloud;
     app.apply_provider_preset(false, ProviderPreset::ICloud);
 
+    let auth_error = |side: Option<bool>,
+                      provider: ProviderPreset,
+                      auth_method: &str|
+     -> crate::controller::AccountProbeError {
+        crate::controller::AccountProbeError {
+            side,
+            provider,
+            auth_method: auth_method.into(),
+            classification: crate::controller::failure::FailureClass::Authentication,
+            detail: "authentication rejected".into(),
+        }
+    };
+    let gmail_error = auth_error(Some(true), ProviderPreset::GoogleWorkspace, "password");
     let gmail = app
-        .sign_in_failure_hint(
-            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
-        )
+        .sign_in_failure_hint(&gmail_error)
         .expect("an authentication failure gets a hint");
     assert!(gmail.contains("Google app password"), "{gmail}");
+    let icloud_error = auth_error(Some(false), ProviderPreset::ICloud, "password");
     let icloud = app
-        .sign_in_failure_hint("imap.mail.me.com: IMAP authentication failed: a002 NO LOGIN failed")
+        .sign_in_failure_hint(&icloud_error)
         .expect("an authentication failure gets a hint");
     assert!(icloud.contains("needs an app password"), "{icloud}");
     // A side that signs in with OAuth is told to reconnect, not to use a password.
     app.set_account_auth(true, "oauth2");
+    let token_error = auth_error(Some(true), ProviderPreset::GoogleWorkspace, "oauth2");
     let token_refused = app
-        .sign_in_failure_hint(
-            "imap.gmail.com: IMAP authentication failed: a002 NO [AUTHENTICATIONFAILED]",
-        )
+        .sign_in_failure_hint(&token_error)
         .expect("an authentication failure gets a hint");
     assert!(
         token_refused.contains("Reconnect the account"),
         "{token_refused}"
     );
     // Unattributed rejections get the general hint; other failures none.
+    let general_error = auth_error(None, ProviderPreset::GenericImap, "password");
     let general = app
-        .sign_in_failure_hint("IMAP authentication failed: invalid credentials")
+        .sign_in_failure_hint(&general_error)
         .expect("an authentication failure gets a hint");
     assert!(
         general.contains("Check the user name and password"),
         "{general}"
     );
-    assert_eq!(
-        app.sign_in_failure_hint("imap.gmail.com: connection timed out"),
-        None
-    );
+    let transport_error = crate::controller::AccountProbeError {
+        side: Some(true),
+        provider: ProviderPreset::GoogleWorkspace,
+        auth_method: "password".into(),
+        classification: crate::controller::failure::FailureClass::Transport,
+        detail: "connection timed out".into(),
+    };
+    assert_eq!(app.sign_in_failure_hint(&transport_error), None);
 }
 
-/// End-to-end check of Test accounts against a real, disposable IMAPS
-/// server: a refused sign-in reaches the status line with the provider's
-/// hint, and the right password passes. Run it with a throwaway server whose
+/// UI-only first account setup and Test accounts check against a real,
+/// disposable IMAPS server: enter both accounts through their visible
+/// controls, observe a refused sign-in, correct it, and test again. Run it
+/// with a throwaway server whose
 /// leaf certificate (not itself a CA) covers both `localhost` and
 /// `127.0.0.1`, issued by the CA in `MAILSWIFTSYNC_TEST_IMAPS_CA`:
 ///
@@ -923,66 +1177,70 @@ fn live_account_test_explains_a_refused_sign_in() {
         setting("MAILSWIFTSYNC_TEST_IMAPS_PASSWORD"),
     );
     let mut harness = Harness::new(1.0, false);
-    // The source card is the Gmail preset pointed at the local server, so
-    // a refusal there must produce the Google app-password hint. The two
-    // sides use different names for the same server so the error names one.
-    harness.app.source_provider = crate::provider::ProviderPreset::GoogleWorkspace;
-    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
-    {
-        let profile = &mut harness.app.form.profile;
-        for (host, port_field, tls, auth, account, bundle, name) in [
-            (
-                &mut profile.source_host,
-                &mut profile.source_port,
-                &mut profile.source_tls,
-                &mut profile.source_auth,
-                &mut profile.source_user,
-                &mut profile.source_ca_bundle,
-                "localhost",
-            ),
-            (
-                &mut profile.destination_host,
-                &mut profile.destination_port,
-                &mut profile.destination_tls,
-                &mut profile.destination_auth,
-                &mut profile.destination_user,
-                &mut profile.destination_ca_bundle,
-                "127.0.0.1",
-            ),
-        ] {
-            *host = name.into();
-            *port_field = port.clone();
-            *tls = "imaps".into();
-            *auth = "password".into();
-            *account = user.clone();
-            *bundle = ca.clone();
-        }
-    }
-    harness.app.form.destination_password = correct_login.clone().into();
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    harness.type_into_input("Email address or user name", &user, true);
+    harness.type_into_input("Email address or user name", &user, false);
+    harness.type_into_input("Server", "localhost", true);
+    harness.type_into_input("Server", "127.0.0.1", false);
+    let advanced = harness
+        .app
+        .language
+        .message("ui.advanced-connection-settings")
+        .to_owned();
+    harness.click_on_account(&advanced, true);
+    harness.click_on_account(&advanced, false);
+    harness.type_into_input("Port", &port, true);
+    harness.type_into_input("Port", &port, false);
+    harness.type_into_input("CA bundle", &ca, true);
+    harness.type_into_input("CA bundle", &ca, false);
+    let wrong_attempt = format!("{}-not-it", correct_login.len());
+    harness.type_into_input("Password", &wrong_attempt, true);
+    harness.type_into_input("Password", &correct_login, false);
 
-    let test_accounts = |harness: &mut Harness, attempt: &str| {
-        harness.app.form.source_password = attempt.to_owned().into();
-        harness.app.start_capability_probe();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while harness.app.capability_receiver.is_some() && std::time::Instant::now() < deadline {
-            harness.frame(Vec::new());
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        harness.frame(Vec::new());
+    if harness.app.current_plan_workflow_step() == crate::ui::app::PlanWorkflowStep::Assess {
+        let assess = harness
+            .app
+            .language
+            .message("ui.assess-configuration")
+            .to_owned();
+        harness.click(&assess);
+    }
+    assert_eq!(
+        harness.app.current_plan_workflow_step(),
+        crate::ui::app::PlanWorkflowStep::TestAccounts,
+        "the account setup should advance to Test both accounts"
+    );
+
+    let test_accounts = |harness: &mut Harness| {
+        let button = harness
+            .app
+            .language
+            .message("ui.test-both-accounts")
+            .to_owned();
+        harness.click(&button);
+        harness.wait_until("account tests", Duration::from_secs(60), |app| {
+            app.capability_receiver.is_none()
+        });
         (harness.app.status.text.clone(), harness.app.status.severity)
     };
 
     // Not the account's login, derived so no credential-like literal exists.
-    let wrong_attempt = format!("{}-not-it", correct_login.len());
-    let (refused, severity) = test_accounts(&mut harness, &wrong_attempt);
+    let (refused, severity) = test_accounts(&mut harness);
     assert_eq!(severity, crate::StatusSeverity::Error);
     assert!(refused.contains("authentication failed"));
-    assert!(refused.contains("Gmail needs a Google app password"));
     assert!(!refused.contains(&wrong_attempt));
+    assert!(harness.app.destination_capabilities.is_some());
 
-    let (_, severity) = test_accounts(&mut harness, &correct_login);
+    harness.type_into_input("Password", &correct_login, true);
+    let (_, severity) = test_accounts(&mut harness);
     assert_eq!(severity, crate::StatusSeverity::Success);
     assert!(harness.app.source_capabilities.is_some());
+    assert!(harness.app.destination_capabilities.is_some());
 }
 
 /// End to end, the way a first-time user moves one mailbox: fill in both
@@ -1018,46 +1276,44 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
     let engine = setting("MAILSWIFTSYNC_TEST_IMAPSYNC");
 
     let mut harness = Harness::new(1.0, false);
-    harness.app.open_first_mailbox_setup();
-    harness.app.source_provider = crate::provider::ProviderPreset::GenericImap;
-    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
-    {
-        let profile = &mut harness.app.form.profile;
-        // Different names for the same server keep the two sides distinct.
-        for (host, port_field, tls, auth, account, bundle, name, user) in [
-            (
-                &mut profile.source_host,
-                &mut profile.source_port,
-                &mut profile.source_tls,
-                &mut profile.source_auth,
-                &mut profile.source_user,
-                &mut profile.source_ca_bundle,
-                "localhost",
-                &accounts[0],
-            ),
-            (
-                &mut profile.destination_host,
-                &mut profile.destination_port,
-                &mut profile.destination_tls,
-                &mut profile.destination_auth,
-                &mut profile.destination_user,
-                &mut profile.destination_ca_bundle,
-                "127.0.0.1",
-                &accounts[1],
-            ),
-        ] {
-            *host = name.into();
-            *port_field = port.clone();
-            *tls = "imaps".into();
-            *auth = "password".into();
-            *account = user.clone();
-            *bundle = ca.clone();
-        }
-        profile.imapsync_path = engine;
-    }
-    harness.app.form.source_password = login.clone().into();
-    harness.app.form.destination_password = login.into();
-    harness.frame(Vec::new());
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    // Configure both endpoints exclusively through the controls exposed to a
+    // first-time user. The distinct DNS names resolve to the test server and
+    // are covered by its test CA.
+    harness.type_into_input("Email address or user name", &accounts[0], true);
+    harness.type_into_input("Email address or user name", &accounts[1], false);
+    harness.type_into_input("Server", "localhost", true);
+    harness.type_into_input("Server", "127.0.0.1", false);
+    let advanced = harness
+        .app
+        .language
+        .message("ui.advanced-connection-settings")
+        .to_owned();
+    harness.click_on_account(&advanced, true);
+    harness.click_on_account(&advanced, false);
+    harness.type_into_input("Port", &port, true);
+    harness.type_into_input("Port", &port, false);
+    harness.type_into_input("CA bundle", &ca, true);
+    harness.type_into_input("CA bundle", &ca, false);
+    harness.type_into_input("Password", &login, true);
+    harness.type_into_input("Password", &login, false);
+    let advanced_engine = harness
+        .app
+        .language
+        .message("ui.advanced-engine-options")
+        .to_owned();
+    harness.click(&advanced_engine);
+    let engine_label = harness
+        .app
+        .language
+        .message("ui.imapsync-executable")
+        .to_owned();
+    harness.type_into_input(&engine_label, &engine, true);
 
     let label = |harness: &Harness, step: PlanWorkflowStep| {
         match step {
@@ -1113,7 +1369,39 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
         .language
         .message("ui.i-understand-start-migration")
         .to_owned();
+    assert!(
+        crate::controller::mailbox_identity_acknowledgement_required(
+            &harness.app.form.profile.source_host,
+            &harness.app.form.profile.source_user,
+            &harness.app.form.profile.destination_host,
+            &harness.app.form.profile.destination_user,
+            harness
+                .app
+                .source_capabilities
+                .as_ref()
+                .zip(harness.app.destination_capabilities.as_ref()),
+        )
+    );
+    assert!(!harness.app.mailbox_identity_acknowledged);
     harness.click(&confirm);
+    assert!(harness.app.live_confirm_open);
+    assert!(
+        !harness.app.running(),
+        "live migration started without identity review"
+    );
+    let identity_ack = harness
+        .app
+        .language
+        .message("ui.mailbox-identity-confirm-different")
+        .to_owned();
+    harness.click_checkbox(&identity_ack);
+    assert!(harness.app.mailbox_identity_acknowledged);
+    assert!(harness.app.live_confirm_open);
+    harness.click(&confirm);
+    assert!(
+        harness.app.running(),
+        "acknowledging identity should enable live migration"
+    );
     harness.wait_until("the live copy", Duration::from_secs(300), idle);
 
     assert_eq!(
@@ -1161,6 +1449,10 @@ fn assessing_the_plan_says_what_is_missing_or_what_comes_next() {
     );
 
     harness.app.form.profile.destination_host = "imap.destination.example".into();
+    harness.app.form.profile.source_user = "source@example.test".into();
+    harness.app.form.profile.destination_user = "destination@example.test".into();
+    harness.app.form.source_password = format!("test-{}", uuid::Uuid::new_v4()).into();
+    harness.app.form.destination_password = format!("test-{}", uuid::Uuid::new_v4()).into();
     harness.app.assess_plan_on_request();
     assert_eq!(harness.app.status.severity, crate::StatusSeverity::Success);
     assert_eq!(

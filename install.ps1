@@ -12,6 +12,7 @@
 #
 #   -InstallDir DIR   install into DIR (default: %LOCALAPPDATA%\Programs\MailSwiftSync)
 #   -Version TAG      install a specific release tag instead of the newest
+#   -Prerelease       prefer previews, falling back to stable if needed
 #   -NoEngine         do not offer to install imapsync
 #   -NoShortcut       do not add a Start menu shortcut
 #   -Yes              answer yes to every question
@@ -19,13 +20,14 @@
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\MailSwiftSync'),
     [string]$Version = '',
+    [switch]$Prerelease,
     [switch]$NoEngine,
     [switch]$NoShortcut,
     [switch]$Yes
 )
 
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+$ProgressPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $Repo = 'cyberducttape/MailSwiftSync'
@@ -46,12 +48,12 @@ function Confirm-Step([string]$Question) {
     return ($answer -eq '' -or $answer -match '^(y|yes)$')
 }
 
-function Test-StableTag([string]$Tag) { return $Tag -match '^v\d+\.\d+\.\d+$' }
+function Test-StableTag([string]$Tag) { return $Tag -cmatch '^v\d+\.\d+\.\d+$' }
 
 function Assert-Publisher([string]$Path, [string]$Tag) {
     $stable = Test-StableTag $Tag
     if (-not $TrustedPublisher) {
-        if ($stable) { Write-Warning 'This installer has no expected publisher yet, so the Authenticode signature was not checked.' }
+        if ($stable) { throw "This installer has no pinned Authenticode publisher; stable release $Tag is blocked until publisher verification is configured." }
         return
     }
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
@@ -82,12 +84,36 @@ function Find-AssetUrl([string]$Asset) {
     # would then hold a single item; the pipeline enumerates it so each
     # release (and its draft flag and tag) is examined on its own.
     $releases = @($response | ForEach-Object { $_ })
-    foreach ($release in $releases) {
-        # Never install from a draft (visible to authenticated callers);
-        # prereleases stay eligible because preview builds are published so.
-        if ($release.draft -ne $false) { continue }
+    $stableReleaseExists = @($releases | Where-Object {
+        $_.draft -eq $false -and
+        (Test-StableTag $_.tag_name)
+    }).Count -gt 0
+    $previewFallback = -not $Prerelease -and -not $Version -and -not $stableReleaseExists
+    if ($previewFallback) {
+        Write-Host 'No stable release is published; selecting the newest preview build.'
+    }
+    $published = @($releases | Where-Object { $_.draft -eq $false })
+    if ($Version) {
+        $requested = @($published | Where-Object { $_.tag_name -ceq $Version })
+        if ($requested.Count -gt 0 -and -not $Prerelease -and -not (Test-StableTag $Version)) {
+            $matchingAssets = @($requested[0].assets | Where-Object { $_.name -ceq $Asset })
+            if ($matchingAssets.Count -gt 0) {
+                throw "Release $Version is a preview. Re-run with -Version $Version -Prerelease to install it."
+            }
+        }
+    }
+    if ($Prerelease) {
+        $candidateReleases = @($published | Where-Object { -not (Test-StableTag $_.tag_name) }) +
+            @($published | Where-Object { Test-StableTag $_.tag_name })
+    } elseif ($previewFallback) {
+        $candidateReleases = @($published | Where-Object { -not (Test-StableTag $_.tag_name) })
+    } else {
+        $candidateReleases = @($published | Where-Object { Test-StableTag $_.tag_name })
+    }
+    foreach ($release in $candidateReleases) {
+        if ($Version -and $release.tag_name -cne $Version) { continue }
         foreach ($item in $release.assets) {
-            if ($item.name -eq $Asset) {
+            if ($item.name -ceq $Asset) {
                 return [pscustomobject]@{ Url = $item.browser_download_url; Tag = $release.tag_name }
             }
         }
@@ -150,6 +176,23 @@ try {
         Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
         throw 'The staged copy of MailSwiftSync does not match the download; nothing was changed.'
     }
+    $smokeOutput = Join-Path $work 'staged-version.txt'
+    $smokeError = Join-Path $work 'staged-version-error.txt'
+    try {
+        $smoke = Start-Process -FilePath $staged -ArgumentList '--version' -NoNewWindow -PassThru `
+            -RedirectStandardOutput $smokeOutput -RedirectStandardError $smokeError
+        if (-not $smoke.WaitForExit(15000)) {
+            try { $smoke.Kill() } catch { }
+            throw 'The staged MailSwiftSync binary did not start within 15 seconds.'
+        }
+        if ($smoke.ExitCode -ne 0 -or -not (Test-Path $smokeOutput) -or
+            [string]::IsNullOrWhiteSpace((Get-Content -Raw $smokeOutput))) {
+            throw 'The staged MailSwiftSync binary could not report its version.'
+        }
+    } catch {
+        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+        throw "Staged compatibility check failed; the existing installation was left unchanged. $($_.Exception.Message)"
+    }
     Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
     $hadPrevious = Test-Path -LiteralPath $exe -PathType Leaf
     if ($hadPrevious) {
@@ -183,8 +226,11 @@ $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $entries = @($userPath -split ';' | Where-Object { $_ })
 if ($entries -notcontains $InstallDir) {
     [Environment]::SetEnvironmentVariable('Path', (($entries + $InstallDir) -join ';'), 'User')
-    $env:Path = "$env:Path;$InstallDir"
     Write-Host "    Added $InstallDir to your PATH (new terminals pick it up)."
+}
+if (@($env:Path -split ';') -notcontains $InstallDir) {
+    $env:Path = if ([string]::IsNullOrWhiteSpace($env:Path)) { $InstallDir } else { "$env:Path;$InstallDir" }
+    Write-Host "    Added $InstallDir to this PowerShell session's PATH."
 }
 
 if (-not $NoShortcut) {

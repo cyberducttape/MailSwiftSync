@@ -28,6 +28,13 @@ strategy or imapsync `--delete2`) refuses to start unless the command adds
 `--acknowledge-destination-loss`; the same flag applies to `batch-live` and
 `supervise`. Every live run prints its destination mutation policy to stderr.
 
+If source and destination identities may resolve to the same mailbox, review
+the endpoints first and pass `--acknowledge-ambiguous-mailbox-identity` to
+`headless live`, `headless batch-live`, `supervise`, `cutover ... run`, or
+`control worker run`. Admission remains blocked when the flag is absent.
+Destination username case-folding collisions are a separate check; for batch
+automation, acknowledge them with `--acknowledge-ambiguous-destination-case`.
+
 `--delete2` is disabled in the default profile and production organization
 policy rejects destination deletion/mirror replacement. A compatibility or lab
 policy is required to permit it. The GUI requires a separate destructive

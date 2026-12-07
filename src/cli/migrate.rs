@@ -37,7 +37,7 @@ pub(super) fn parse_cutover_text_arguments(arguments: &[OsString]) -> Result<Vec
 
 pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()> {
     let values = arguments.collect::<Vec<_>>();
-    let usage = "Usage: mailswiftsync cutover <state.db> <create|approve|attest-source-quiescence|advance|status> <project-id> [...]";
+    let usage = "Usage: mailswiftsync cutover <state.db> <create|approve|attest-source-quiescence|advance|status|run> <project-id> [...] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity] [--acknowledge-ambiguous-destination-case]";
     if values.len() < 3 {
         eprintln!("{usage}");
         std::process::exit(2);
@@ -103,15 +103,29 @@ pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()>
             .advance_cutover(project_id, text_arguments.get(2).map(String::as_str))
             .map(|stage| format!("Cutover advanced to {}.", stage.as_str()))
             .map_err(|error| error.to_string()),
-        "run" if (3..=4).contains(&values.len()) => {
-            let acknowledge_destination_loss = values
-                .get(3)
-                .is_some_and(|value| value == std::ffi::OsStr::new(ACKNOWLEDGE_DESTINATION_LOSS));
-            if values.len() == 4 && !acknowledge_destination_loss {
-                eprintln!(
-                    "{usage} run accepts only {ACKNOWLEDGE_DESTINATION_LOSS} as its optional fourth argument"
-                );
-                std::process::exit(2);
+        "run" if (3..=5).contains(&values.len()) => {
+            let mut acknowledge_destination_loss = false;
+            let mut acknowledge_ambiguous_mailbox_identity = false;
+            let mut acknowledge_ambiguous_destination_case = false;
+            for option in &values[3..] {
+                if option == std::ffi::OsStr::new(ACKNOWLEDGE_DESTINATION_LOSS)
+                    && !acknowledge_destination_loss
+                {
+                    acknowledge_destination_loss = true;
+                } else if option
+                    == std::ffi::OsStr::new("--acknowledge-ambiguous-mailbox-identity")
+                    && !acknowledge_ambiguous_mailbox_identity
+                {
+                    acknowledge_ambiguous_mailbox_identity = true;
+                } else if option
+                    == std::ffi::OsStr::new("--acknowledge-ambiguous-destination-case")
+                    && !acknowledge_ambiguous_destination_case
+                {
+                    acknowledge_ambiguous_destination_case = true;
+                } else {
+                    eprintln!("{usage}");
+                    std::process::exit(2);
+                }
             }
             let workflow = match store.cutover_workflow(project_id) {
                 Ok(Some(workflow)) => workflow,
@@ -134,6 +148,8 @@ pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()>
             crate::headless::headless_cutover_batch_execute(
                 std::path::Path::new(state),
                 acknowledge_destination_loss,
+                acknowledge_ambiguous_mailbox_identity,
+                acknowledge_ambiguous_destination_case,
                 project_id,
                 workflow.stage,
             )
@@ -164,7 +180,7 @@ pub(super) fn cutover_command(arguments: std::env::ArgsOs) -> eframe::Result<()>
 pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Result<()> {
     let (Some(state), Some(mode)) = (arguments.next(), arguments.next()) else {
         eprintln!(
-            "Usage: mailswiftsync headless <state.db> preflight|live|batch-preflight|batch-live [--mailboxes <job-id,...>] [--source-secret-file <path>] [--destination-secret-file <path>] [--diagnostic-log <directory>] [--reopen-reason <reason>] [--acknowledge-destination-loss]"
+            "Usage: mailswiftsync headless <state.db> preflight|live|batch-preflight|batch-live [--mailboxes <job-id,...>] [--source-secret-file <path>] [--destination-secret-file <path>] [--diagnostic-log <directory>] [--reopen-reason <reason>] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity] [--acknowledge-ambiguous-destination-case]"
         );
         std::process::exit(2);
     };
@@ -172,7 +188,7 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
         Some(mode) => mode,
         None => {
             eprintln!(
-                "Usage: mailswiftsync headless <state.db> preflight|live|batch-preflight|batch-live [--mailboxes <job-id,...>] [--source-secret-file <path>] [--destination-secret-file <path>] [--diagnostic-log <directory>] [--reopen-reason <reason>] [--acknowledge-destination-loss]"
+                "Usage: mailswiftsync headless <state.db> preflight|live|batch-preflight|batch-live [--mailboxes <job-id,...>] [--source-secret-file <path>] [--destination-secret-file <path>] [--diagnostic-log <directory>] [--reopen-reason <reason>] [--acknowledge-destination-loss] [--acknowledge-ambiguous-mailbox-identity] [--acknowledge-ambiguous-destination-case]"
             );
             std::process::exit(2);
         }
@@ -183,6 +199,8 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
     let mut reopen_reason = None;
     let mut mailbox_ids: Option<HashSet<String>> = None;
     let mut acknowledge_destination_loss = false;
+    let mut acknowledge_ambiguous_mailbox_identity = false;
+    let mut acknowledge_ambiguous_destination_case = false;
     while let Some(option) = arguments.next() {
         let Some(option) = option.to_str() else {
             eprintln!("Headless migration refused: option must be valid UTF-8");
@@ -192,6 +210,24 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
             ACKNOWLEDGE_DESTINATION_LOSS => {
                 if std::mem::replace(&mut acknowledge_destination_loss, true) {
                     eprintln!("Headless {ACKNOWLEDGE_DESTINATION_LOSS} may appear only once");
+                    std::process::exit(2);
+                }
+                continue;
+            }
+            "--acknowledge-ambiguous-mailbox-identity" => {
+                if std::mem::replace(&mut acknowledge_ambiguous_mailbox_identity, true) {
+                    eprintln!(
+                        "Headless --acknowledge-ambiguous-mailbox-identity may appear only once"
+                    );
+                    std::process::exit(2);
+                }
+                continue;
+            }
+            "--acknowledge-ambiguous-destination-case" => {
+                if std::mem::replace(&mut acknowledge_ambiguous_destination_case, true) {
+                    eprintln!(
+                        "Headless --acknowledge-ambiguous-destination-case may appear only once"
+                    );
                     std::process::exit(2);
                 }
                 continue;
@@ -262,6 +298,18 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
         eprintln!("Headless {ACKNOWLEDGE_DESTINATION_LOSS} applies only to live and batch-live.");
         std::process::exit(2);
     }
+    if acknowledge_ambiguous_mailbox_identity
+        && !matches!(mode, HeadlessMode::Live | HeadlessMode::BatchLive)
+    {
+        eprintln!(
+            "Headless --acknowledge-ambiguous-mailbox-identity applies only to live and batch-live."
+        );
+        std::process::exit(2);
+    }
+    if acknowledge_ambiguous_destination_case && mode != HeadlessMode::BatchLive {
+        eprintln!("Headless --acknowledge-ambiguous-destination-case applies only to batch-live.");
+        std::process::exit(2);
+    }
     if reopen_reason.is_some() && mode != HeadlessMode::Live {
         eprintln!("Headless --reopen-reason is supported only for live execution.");
         std::process::exit(2);
@@ -300,6 +348,7 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
             diagnostic_log.as_deref(),
             None,
             false,
+            false,
         ),
         HeadlessMode::Live => headless_execute_with_credentials(
             &state,
@@ -308,11 +357,14 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
             diagnostic_log.as_deref(),
             reopen_reason.as_deref(),
             acknowledge_destination_loss,
+            acknowledge_ambiguous_mailbox_identity,
         ),
         HeadlessMode::BatchPreflight => headless_batch_execute_selected(
             &state,
             false,
             mailbox_ids.as_ref(),
+            false,
+            false,
             false,
             diagnostic_log.as_deref(),
         )
@@ -322,6 +374,8 @@ pub(super) fn headless_command(mut arguments: std::env::ArgsOs) -> eframe::Resul
             true,
             mailbox_ids.as_ref(),
             acknowledge_destination_loss,
+            acknowledge_ambiguous_mailbox_identity,
+            acknowledge_ambiguous_destination_case,
             diagnostic_log.as_deref(),
         )
         .map_err(crate::headless::HeadlessFailure::from),

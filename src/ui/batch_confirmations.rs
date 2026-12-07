@@ -235,6 +235,14 @@ crate::ui::name_modal(ui, &modal_heading);
             })
             .unwrap_or(true)
         });
+        let ambiguous_mailbox_identity = self.queue.project_id().is_none_or(|project_id| {
+            crate::controller::queue::selected_mailbox_identity_ambiguity(
+                &self.store,
+                project_id,
+                |id| self.bulk_is_selected(id),
+            )
+            .unwrap_or(true)
+        });
 
         // Cutover readiness facts for the whole queue. An unreadable queue is
         // shown as unknown rather than as zero outstanding work.
@@ -377,12 +385,18 @@ crate::ui::name_modal(ui, &modal_heading);
                     );
                     ui.checkbox(
                         &mut self.bulk_destination_case_acknowledged,
-                        self.language.text(
-                            "I reviewed these destination accounts and acknowledge the possible identity collision",
-                        ),
+                        self.language.message("ui.batch-destination-case-ack"),
                     );
-                } else {
-                    self.bulk_destination_case_acknowledged = false;
+                }
+                if ambiguous_mailbox_identity {
+                    ui.label(
+                        RichText::new(self.language.message("ui.mailbox-identity-review-gate"))
+                            .color(self.theme_colors().warning),
+                    );
+                    ui.checkbox(
+                        &mut self.bulk_mailbox_identity_acknowledged,
+                        self.language.message("ui.batch-mailbox-identity-ack"),
+                    );
                 }
                 ui.label(
                     self.language
@@ -425,8 +439,10 @@ crate::ui::name_modal(ui, &modal_heading);
                                 && (summary.destructive_count == 0
                                     || self.bulk_destination_loss_acknowledged)
                                 && (!ambiguous_case_collision
-                                    || (self.bulk_destination_case_acknowledged
-                                        && summary.concurrency == 1)),
+                                    || self.bulk_destination_case_acknowledged)
+                                && (!ambiguous_mailbox_identity
+                                    || self.bulk_mailbox_identity_acknowledged)
+                                && (!ambiguous_case_collision || summary.concurrency == 1),
                             egui::Button::new(
                                 RichText::new(self.language.message("ui.i-understand-start-batch")).color(Color32::WHITE),
                             )
@@ -474,6 +490,7 @@ crate::ui::name_modal(ui, &modal_heading);
             self.bulk_confirmation_identity = None;
             self.bulk_destination_loss_acknowledged = false;
             self.bulk_destination_case_acknowledged = false;
+            self.bulk_mailbox_identity_acknowledged = false;
         }
     }
 

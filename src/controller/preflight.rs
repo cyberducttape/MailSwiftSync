@@ -5,7 +5,18 @@ use crate::{Form, core};
 pub(crate) struct CapabilityProbeResult {
     pub(crate) request_id: String,
     pub(crate) plan_fingerprint: String,
-    pub(crate) result: Result<(core::ServerCapabilities, core::ServerCapabilities), String>,
+    pub(crate) source: Result<core::ServerCapabilities, AccountProbeError>,
+    pub(crate) destination: Result<core::ServerCapabilities, AccountProbeError>,
+}
+
+/// Account-test failure metadata travels beside operator-facing detail so UI
+/// guidance never has to infer the failed side from host-name text.
+pub(crate) struct AccountProbeError {
+    pub(crate) side: Option<bool>,
+    pub(crate) provider: crate::ProviderPreset,
+    pub(crate) auth_method: String,
+    pub(crate) classification: crate::controller::failure::FailureClass,
+    pub(crate) detail: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +43,77 @@ impl PreflightCheckStatus {
 pub(crate) fn capability_observation_matches(
     observed_plan_fingerprint: Option<&str>,
     current_plan_fingerprint: &str,
+    observed_credential_fingerprint: Option<&str>,
+    current_credential_fingerprint: &str,
 ) -> bool {
     observed_plan_fingerprint == Some(current_plan_fingerprint)
+        && observed_credential_fingerprint == Some(current_credential_fingerprint)
+}
+
+/// Validate required local configuration without opening a network
+/// connection. Errors are suitable for the assessment checklist.
+pub(crate) fn configuration_readiness_errors(form: &Form) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (side, host, port, user, auth, password, credential_id, refresh_id) in [
+        (
+            "Source",
+            form.profile.source_host.trim(),
+            form.profile.source_port.trim(),
+            form.profile.source_user.trim(),
+            form.profile.source_auth.trim(),
+            form.source_password.as_str(),
+            form.profile.source_credential_id.trim(),
+            form.profile.source_oauth_refresh_credential_id.trim(),
+        ),
+        (
+            "Destination",
+            form.profile.destination_host.trim(),
+            form.profile.destination_port.trim(),
+            form.profile.destination_user.trim(),
+            form.profile.destination_auth.trim(),
+            form.destination_password.as_str(),
+            form.profile.destination_credential_id.trim(),
+            form.profile.destination_oauth_refresh_credential_id.trim(),
+        ),
+    ] {
+        if user.is_empty() {
+            errors.push(format!("{side}: mailbox username is required"));
+        } else if user.chars().any(char::is_control) {
+            errors.push(format!(
+                "{side}: mailbox username contains control characters"
+            ));
+        }
+        if host.is_empty() {
+            errors.push(format!("{side}: server hostname is required"));
+        } else if let Err(error) = crate::endpoint::parts(host, 993) {
+            errors.push(format!("{side}: invalid server endpoint ({error})"));
+        }
+        if !port.is_empty() && port.parse::<u16>().ok().is_none_or(|port| port == 0) {
+            errors.push(format!("{side}: port must be between 1 and 65535"));
+        }
+        let local_dovecot_destination =
+            side == "Destination" && form.engine() == core::Engine::Dovecot;
+        if !local_dovecot_destination {
+            if !matches!(auth, "password" | "oauth2") {
+                errors.push(format!("{side}: choose a supported authentication method"));
+            }
+            if auth == "password" && password.is_empty() && credential_id.is_empty() {
+                errors.push(format!(
+                    "{side}: enter a password or configure its saved credential"
+                ));
+            }
+            if auth == "oauth2"
+                && password.is_empty()
+                && credential_id.is_empty()
+                && refresh_id.is_empty()
+            {
+                errors.push(format!(
+                    "{side}: connect the account or configure its OAuth credential"
+                ));
+            }
+        }
+    }
+    errors
 }
 
 pub(crate) fn capability_probe_result_matches(
@@ -205,6 +285,9 @@ pub(crate) fn assess_plan(
             PreflightCheckStatus::from_condition(!incompatible),
         ));
     }
+    if let (Some(source), Some(destination)) = (source_capabilities, destination_capabilities) {
+        checks.push(mailbox_identity_check(source, destination));
+    }
     if form.engine() == core::Engine::ImapSync {
         checks.push((
             "Transport security".into(),
@@ -220,7 +303,102 @@ pub(crate) fn assess_plan(
             PreflightCheckStatus::from_condition(form.profile.source_tls != "plain"),
         ));
     }
+    let readiness_errors = configuration_readiness_errors(form);
+    checks.push((
+        "Configuration readiness".into(),
+        if readiness_errors.is_empty() {
+            "Required account fields, endpoints, credentials, and authentication settings are configured".into()
+        } else {
+            readiness_errors.join("; ")
+        },
+        PreflightCheckStatus::from_condition(readiness_errors.is_empty()),
+    ));
     checks
+}
+
+/// Whether two account tests reached the same mailbox, from what the
+/// servers themselves reported rather than from the configured host names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MailboxIdentity {
+    /// Independently provisioned mailboxes can have identical STATUS values.
+    MatchingCounters,
+    /// Both connections reached the same server address. Unrelated mailboxes
+    /// often share one, so this asks for review and decides nothing.
+    SharedServer,
+    /// Too little was reported to compare.
+    Unknown,
+}
+
+/// Live migration needs an explicit operator acknowledgement whenever the
+/// available evidence leaves a plausible same-mailbox interpretation.
+/// Shared server addresses and matching counters are signals for review, not
+/// proof that the mailboxes are identical.
+pub(crate) fn mailbox_identity_acknowledgement_required(
+    source_host: &str,
+    source_user: &str,
+    destination_host: &str,
+    destination_user: &str,
+    observed: Option<(&core::ServerCapabilities, &core::ServerCapabilities)>,
+) -> bool {
+    let source_user = source_user.trim();
+    let destination_user = destination_user.trim();
+    if !source_user.is_empty() && source_user.eq_ignore_ascii_case(destination_user) {
+        return true;
+    }
+    let same_host = crate::endpoint::parts(source_host, 993)
+        .ok()
+        .zip(crate::endpoint::parts(destination_host, 993).ok())
+        .is_some_and(|((source, _), (destination, _))| source.eq_ignore_ascii_case(&destination));
+    if same_host {
+        return true;
+    }
+    observed.is_some_and(|(source, destination)| {
+        !matches!(
+            compare_mailbox_identity(source, destination),
+            MailboxIdentity::Unknown
+        )
+    })
+}
+
+pub(crate) fn compare_mailbox_identity(
+    source: &core::ServerCapabilities,
+    destination: &core::ServerCapabilities,
+) -> MailboxIdentity {
+    let source_inbox = source.message_census.inbox_identity;
+    let destination_inbox = destination.message_census.inbox_identity;
+    if source_inbox.is_some_and(|inbox| inbox.messages > 0 && Some(inbox) == destination_inbox) {
+        return MailboxIdentity::MatchingCounters;
+    }
+    let shared_address = source
+        .peer_address
+        .zip(destination.peer_address)
+        .is_some_and(|(source, destination)| source.to_canonical() == destination.to_canonical());
+    if shared_address {
+        MailboxIdentity::SharedServer
+    } else {
+        MailboxIdentity::Unknown
+    }
+}
+
+fn mailbox_identity_check(
+    source: &core::ServerCapabilities,
+    destination: &core::ServerCapabilities,
+) -> (String, String, PreflightCheckStatus) {
+    let (detail, status) = match compare_mailbox_identity(source, destination) {
+        MailboxIdentity::MatchingCounters => (
+            "Review: the two INBOXes reported matching counters. Confirm that the accounts lead to different mailboxes before copying.",
+            PreflightCheckStatus::Unknown,
+        ),
+        MailboxIdentity::SharedServer => (
+            "Review: both accounts are on the same server address. That is normal for two mailboxes at one hosting company, but check that the destination is really a different mailbox from the source.",
+            PreflightCheckStatus::Unknown,
+        ),
+        MailboxIdentity::Unknown => (
+            "The reported IMAP settings and counters cannot establish whether these are different mailboxes.",
+            PreflightCheckStatus::Unknown,
+        ),
+    };
+    ("Mailbox identity".into(), detail.into(), status)
 }
 
 fn append_capability_check(
@@ -540,7 +718,20 @@ mod tests {
         let result = CapabilityProbeResult {
             request_id: "request-a".into(),
             plan_fingerprint: "plan-a".into(),
-            result: Err("not used".into()),
+            source: Err(super::AccountProbeError {
+                side: None,
+                provider: crate::ProviderPreset::GenericImap,
+                auth_method: "unknown".into(),
+                classification: crate::controller::failure::FailureClass::Unknown,
+                detail: "not used".into(),
+            }),
+            destination: Err(super::AccountProbeError {
+                side: None,
+                provider: crate::ProviderPreset::GenericImap,
+                auth_method: "unknown".into(),
+                classification: crate::controller::failure::FailureClass::Unknown,
+                detail: "not used".into(),
+            }),
         };
         assert!(capability_probe_result_matches(
             &result,
@@ -560,22 +751,45 @@ mod tests {
             "plan-a",
             "plan-b"
         ));
-        assert!(capability_observation_matches(Some("plan-a"), "plan-a"));
-        assert!(!capability_observation_matches(Some("plan-a"), "plan-b"));
-        assert!(!capability_observation_matches(None, "plan-a"));
+        assert!(capability_observation_matches(
+            Some("plan-a"),
+            "plan-a",
+            Some("credentials-a"),
+            "credentials-a"
+        ));
+        assert!(!capability_observation_matches(
+            Some("plan-a"),
+            "plan-a",
+            Some("credentials-a"),
+            "credentials-b"
+        ));
+        assert!(!capability_observation_matches(
+            Some("plan-a"),
+            "plan-b",
+            Some("credentials-a"),
+            "credentials-a"
+        ));
+        assert!(!capability_observation_matches(
+            None,
+            "plan-a",
+            Some("credentials-a"),
+            "credentials-a"
+        ));
     }
 
     #[test]
     fn assessment_keeps_local_checks_separate_from_network_readiness() {
         let form = Form::default();
         let checks = assess_plan(&form, false, None, None);
-        assert_eq!(checks.len(), 10);
+        assert_eq!(checks.len(), 11);
         assert_eq!(checks[0].0, "Source endpoint");
         assert_eq!(checks[1].0, "Destination endpoint");
         assert_eq!(checks[2].0, "Execution mode");
         assert_eq!(checks[0].2, PreflightCheckStatus::Blocked);
         assert_eq!(checks[1].2, PreflightCheckStatus::Blocked);
         assert_eq!(checks[4].2, PreflightCheckStatus::Passed);
+        assert_eq!(checks[10].0, "Configuration readiness");
+        assert_eq!(checks[10].2, PreflightCheckStatus::Blocked);
     }
 
     #[test]
@@ -586,15 +800,72 @@ mod tests {
         form.profile.source_host = "source.example".into();
         form.profile.destination_host = "destination.example".into();
         let checks = assess_plan(&form, false, None, None);
-        assert_eq!(
-            checks.last().map(|check| check.0.as_str()),
-            Some("Transport security")
-        );
-        assert_eq!(
-            checks.last().expect("transport check").2,
-            PreflightCheckStatus::Blocked
-        );
+        let transport = checks
+            .iter()
+            .find(|check| check.0 == "Transport security")
+            .expect("transport check");
+        assert_eq!(transport.2, PreflightCheckStatus::Blocked);
         assert_eq!(checks[2].2, PreflightCheckStatus::Passed);
+    }
+
+    fn reached(inbox: Option<(u64, u64, u64)>, address: Option<&str>) -> core::ServerCapabilities {
+        let mut capabilities =
+            core::ServerCapabilities::from_inventory_summary("* CAPABILITY IMAP4rev1\r\n", 3, 0);
+        capabilities.message_census.inbox_identity =
+            inbox.map(|(uid_validity, uid_next, messages)| core::InboxIdentity {
+                uid_validity,
+                uid_next,
+                messages,
+            });
+        capabilities.peer_address = address.map(|address| address.parse().unwrap());
+        capabilities
+    }
+
+    #[test]
+    fn mailbox_counters_and_shared_addresses_are_advisory() {
+        use super::{MailboxIdentity, compare_mailbox_identity};
+        // mail.example.com:993 and server123.hosting.example:143 (STARTTLS)
+        // report the same INBOX: the same mailbox, whatever the names say.
+        let implicit_tls = reached(Some((1_700_000_000, 812, 640)), Some("192.0.2.7"));
+        let starttls = reached(Some((1_700_000_000, 812, 640)), Some("::ffff:192.0.2.7"));
+        assert_eq!(
+            compare_mailbox_identity(&implicit_tls, &starttls),
+            MailboxIdentity::MatchingCounters
+        );
+        let (_, detail, status) = super::mailbox_identity_check(&implicit_tls, &starttls);
+        assert_eq!(status, PreflightCheckStatus::Unknown, "{detail}");
+
+        // A finished copy elsewhere has its own UIDVALIDITY.
+        let copy = reached(Some((1_733_000_000, 641, 640)), Some("198.51.100.9"));
+        assert_eq!(
+            compare_mailbox_identity(&implicit_tls, &copy),
+            MailboxIdentity::Unknown
+        );
+        // Two mailboxes at one hosting company share an address: review only.
+        let neighbour = reached(Some((1_700_000_001, 5, 4)), Some("192.0.2.7"));
+        assert_eq!(
+            compare_mailbox_identity(&implicit_tls, &neighbour),
+            MailboxIdentity::SharedServer
+        );
+        let unreported = reached(None, Some("192.0.2.7"));
+        assert_eq!(
+            compare_mailbox_identity(&implicit_tls, &unreported),
+            MailboxIdentity::SharedServer
+        );
+        let (_, _, status) = super::mailbox_identity_check(&implicit_tls, &unreported);
+        assert_eq!(status, PreflightCheckStatus::Unknown);
+        assert_eq!(
+            compare_mailbox_identity(&reached(None, None), &reached(None, None)),
+            MailboxIdentity::Unknown
+        );
+        // Two empty new mailboxes can coincide; there is nothing to copy.
+        assert_ne!(
+            compare_mailbox_identity(
+                &reached(Some((1, 1, 0)), Some("192.0.2.1")),
+                &reached(Some((1, 1, 0)), Some("192.0.2.2"))
+            ),
+            MailboxIdentity::MatchingCounters
+        );
     }
 
     fn counted(messages: Option<u64>, bytes: Option<u64>) -> core::ServerCapabilities {
@@ -608,6 +879,7 @@ mod tests {
                 .is_none()
                 .then(|| "the server refused STATUS".to_owned()),
             oversized: core::OversizedCount::Counted(0),
+            inbox_identity: None,
         };
         capabilities
     }

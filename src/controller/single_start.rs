@@ -2,6 +2,28 @@ use crate::*;
 
 impl App {
     pub(crate) fn start(&mut self) {
+        let mailbox_identity_ack_required =
+            crate::controller::mailbox_identity_acknowledgement_required(
+                &self.form.profile.source_host,
+                &self.form.profile.source_user,
+                &self.form.profile.destination_host,
+                &self.form.profile.destination_user,
+                self.source_capabilities
+                    .as_ref()
+                    .zip(self.destination_capabilities.as_ref()),
+            );
+        if !self.form.dry_run
+            && mailbox_identity_ack_required
+            && !self.mailbox_identity_acknowledged
+            && self.live_confirmed
+        {
+            self.set_status(
+                "Live migration blocked: review the possible same-mailbox identity and explicitly acknowledge it in the confirmation dialog.",
+                StatusSeverity::Error,
+            );
+            self.live_confirmed = false;
+            return;
+        }
         let live_requires_confirmation = !self.form.dry_run
             && (!self.live_confirmed
                 || self.live_confirmation_plan.as_deref()
@@ -20,6 +42,7 @@ impl App {
             SingleStartDecision::ConfirmLive => {
                 self.live_confirmed = false;
                 self.live_confirmation_plan = None;
+                self.mailbox_identity_acknowledged = false;
                 self.live_confirm_open = true;
                 self.live_confirm_focus_requested = false;
                 return;
@@ -397,6 +420,7 @@ impl App {
         self.live_auth_proof = None;
         self.live_confirmed = false;
         self.live_confirmation_plan = None;
+        self.mailbox_identity_acknowledged = false;
         self.pending_checkpoint = None;
         self.run_id = Some(run_id.clone());
         self.active_run = Some(active_run);

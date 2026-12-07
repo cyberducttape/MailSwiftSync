@@ -340,6 +340,7 @@ echo "PASS: preflight completed against a destination whose imap worker has a by
 
 set +e
 run_product headless "$state" live \
+  --acknowledge-ambiguous-mailbox-identity \
   --source-secret-file "$source_secret" --destination-secret-file "$destination_secret"
 live_exit=$?
 set -e

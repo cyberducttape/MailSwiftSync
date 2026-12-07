@@ -687,6 +687,7 @@ pub(crate) fn headless_execute_with_credentials(
     diagnostic_log: Option<&std::path::Path>,
     reopen_reason: Option<&str>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
 ) -> Result<String, HeadlessFailure> {
     // Use the same startup recovery as the GUI, but pass the ledger path as
     // data instead of mutating process-global environment state.
@@ -724,6 +725,20 @@ pub(crate) fn headless_execute_with_credentials(
     }
 
     if live {
+        let identity_ack_required = crate::controller::mailbox_identity_acknowledgement_required(
+            &app.form.profile.source_host,
+            &app.form.profile.source_user,
+            &app.form.profile.destination_host,
+            &app.form.profile.destination_user,
+            app.source_capabilities
+                .as_ref()
+                .zip(app.destination_capabilities.as_ref()),
+        );
+        if identity_ack_required && !acknowledge_ambiguous_mailbox_identity {
+            return Err(HeadlessFailure::from(
+                "live run refused: account identity evidence is ambiguous; review the source and destination mailboxes and rerun with --acknowledge-ambiguous-mailbox-identity",
+            ));
+        }
         // The command line is the confirmation for unattended runs; a plan
         // that may remove destination state needs its own explicit flag,
         // checked before any preflight work.
@@ -834,6 +849,7 @@ pub(crate) fn headless_execute_with_credentials(
     // start() still revalidates both before launching an engine.
     app.form.dry_run = false;
     app.live_confirmed = true;
+    app.mailbox_identity_acknowledged = acknowledge_ambiguous_mailbox_identity;
     app.live_confirmation_plan = Some(plan_fingerprint_digest(&app.form.plan_fingerprint()));
     app.start();
     wait_for_headless_controller(&mut app)?;
@@ -876,6 +892,8 @@ pub(crate) fn headless_batch_execute_selected(
     live: bool,
     requested_ids: Option<&HashSet<String>>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     diagnostic_log: Option<&std::path::Path>,
 ) -> Result<String, String> {
     headless_batch_execute_selected_inner(
@@ -883,7 +901,11 @@ pub(crate) fn headless_batch_execute_selected(
         live,
         requested_ids,
         acknowledge_destination_loss,
+        acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         diagnostic_log,
+        None,
+        None,
         None,
         None,
         None,
@@ -894,11 +916,18 @@ pub(crate) fn headless_batch_execute_selected(
 /// Run one durable batch mailbox of `project_id` for the control-plane
 /// worker agent. Raising `stop` (the agent lost its lease) cancels the run;
 /// the call then drains the controller and returns an error.
+// Keep the independent, plan-bound operator acknowledgements explicit at this
+// execution boundary; combining them would allow one risk decision to satisfy another.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn headless_worker_execute(
     state_path: &std::path::Path,
     project_id: &str,
     job_id: &str,
+    expected_plan_sha256: &str,
+    safe_deadline: std::time::Instant,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     stop: &AtomicBool,
 ) -> Result<String, String> {
     let requested = HashSet::from([job_id.to_owned()]);
@@ -907,11 +936,15 @@ pub(crate) fn headless_worker_execute(
         true,
         Some(&requested),
         acknowledge_destination_loss,
+        acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         None,
         Some(project_id),
         None,
         None,
         Some(stop),
+        Some(expected_plan_sha256),
+        Some(safe_deadline),
     )
 }
 
@@ -919,6 +952,8 @@ fn headless_batch_execute_project(
     state_path: &std::path::Path,
     project_id: &str,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
 ) -> Result<String, HeadlessBatchError> {
     let mut instance_owned = false;
     match headless_batch_execute_selected_inner(
@@ -926,10 +961,14 @@ fn headless_batch_execute_project(
         true,
         None,
         acknowledge_destination_loss,
+        acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         None,
         Some(project_id),
         None,
         Some(&mut instance_owned),
+        None,
+        None,
         None,
     ) {
         Err(_message) if instance_owned => Err(HeadlessBatchError::InstanceOwned),
@@ -961,6 +1000,8 @@ impl std::fmt::Display for HeadlessBatchError {
 pub(crate) fn headless_cutover_batch_execute(
     state_path: &std::path::Path,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     project_id: &str,
     expected_stage: core::CutoverStage,
 ) -> Result<String, String> {
@@ -969,9 +1010,13 @@ pub(crate) fn headless_cutover_batch_execute(
         true,
         None,
         acknowledge_destination_loss,
+        acknowledge_ambiguous_mailbox_identity,
+        acknowledge_ambiguous_destination_case,
         None,
         None,
         Some((project_id, expected_stage)),
+        None,
+        None,
         None,
         None,
     )
@@ -1022,20 +1067,68 @@ pub(crate) fn validate_cutover_run_admission(
     Ok(())
 }
 
+fn ensure_worker_execution_window(
+    stop: Option<&AtomicBool>,
+    deadline: Option<std::time::Instant>,
+) -> Result<(), String> {
+    if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        return Err(STOPPED_BEFORE_COMPLETION.into());
+    }
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err("the worker lease safe execution window expired before engine startup".into());
+    }
+    Ok(())
+}
+
+/// Verify the approved digest against the durable row while the caller owns
+/// the ledger's exclusive instance lock.
+pub(crate) fn verify_worker_plan_digest(
+    store: &core::StateStore,
+    project_id: &str,
+    job_id: &str,
+    expected_digest: &str,
+) -> Result<(), String> {
+    let rows = store
+        .queue_plans(project_id, &[job_id.to_owned()])
+        .map_err(|error| {
+            format!("could not re-read the worker plan under the ledger lock: {error}")
+        })?;
+    let row = rows.first().ok_or_else(|| {
+        format!("the worker ledger has no mailbox {job_id} in project {project_id}")
+    })?;
+    let actual_digest = crate::controller::batch_admission::row_plan_sha256(
+        row.config.as_deref(),
+        row.row_overrides.as_deref(),
+    );
+    if actual_digest != expected_digest {
+        return Err(
+            "the local plan for this mailbox differs from the approved plan; no migration was started"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // Keeps the supervisor's typed ownership signal local.
 fn headless_batch_execute_selected_inner(
     state_path: &std::path::Path,
     live: bool,
     requested_ids: Option<&HashSet<String>>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
     diagnostic_log: Option<&std::path::Path>,
     queue_project_override: Option<&str>,
     cutover_guard: Option<(&str, core::CutoverStage)>,
     instance_owned: Option<&mut bool>,
     stop: Option<&AtomicBool>,
+    expected_plan_sha256: Option<&str>,
+    execution_deadline: Option<std::time::Instant>,
 ) -> Result<String, String> {
     let mut app = App::try_from_state_path_for_project(Some(state_path), queue_project_override)
         .map_err(|failure| failure.to_string())?;
+    app.bulk_destination_case_acknowledged = acknowledge_ambiguous_destination_case;
+    app.bulk_mailbox_identity_acknowledged = acknowledge_ambiguous_mailbox_identity;
     if app.instance_lock_busy {
         if let Some(instance_owned) = instance_owned {
             *instance_owned = true;
@@ -1095,6 +1188,16 @@ fn headless_batch_execute_selected_inner(
     app.store
         .queue_durable_scan(&project_id, |row| queue_rows.push(row))
         .map_err(|error| error.to_string())?;
+    if let Some(expected_digest) = expected_plan_sha256 {
+        ensure_worker_execution_window(stop, execution_deadline)?;
+        let requested_ids =
+            requested_ids.ok_or("worker execution requires exactly one leased mailbox")?;
+        if requested_ids.len() != 1 {
+            return Err("worker execution requires exactly one leased mailbox".into());
+        }
+        let job_id = requested_ids.iter().next().expect("one requested mailbox");
+        verify_worker_plan_digest(&app.store, &project_id, job_id, expected_digest)?;
+    }
     if let Some(requested_ids) = requested_ids {
         let known = queue_rows
             .iter()
@@ -1165,6 +1268,7 @@ fn headless_batch_execute_selected_inner(
                 .into(),
         );
     }
+    ensure_worker_execution_window(stop, execution_deadline)?;
     app.form.dry_run = true;
     app.bulk_mode = BatchExecutionMode::Preflight;
     app.start_bulk();
@@ -1215,6 +1319,7 @@ fn headless_batch_execute_selected_inner(
     if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
         return Err(STOPPED_BEFORE_COMPLETION.into());
     }
+    ensure_worker_execution_window(stop, execution_deadline)?;
     app.form.dry_run = false;
     app.bulk_mode = BatchExecutionMode::Live;
     app.bulk_live_confirmed = true;
@@ -1336,6 +1441,8 @@ pub(crate) fn headless_supervise(
     max_idle_polls: usize,
     maintenance_window: Option<MaintenanceWindow>,
     acknowledge_destination_loss: bool,
+    acknowledge_ambiguous_mailbox_identity: bool,
+    acknowledge_ambiguous_destination_case: bool,
 ) -> Result<String, String> {
     let mut idle_polls = 0_usize;
     let mut completed_passes = 0_usize;
@@ -1454,8 +1561,13 @@ pub(crate) fn headless_supervise(
         last_served_project = Some(project_id.clone());
         idle_polls = 0;
         drop(poll_store.take());
-        match headless_batch_execute_project(state_path, &project_id, acknowledge_destination_loss)
-        {
+        match headless_batch_execute_project(
+            state_path,
+            &project_id,
+            acknowledge_destination_loss,
+            acknowledge_ambiguous_mailbox_identity,
+            acknowledge_ambiguous_destination_case,
+        ) {
             Ok(message) => {
                 completed_passes = completed_passes.saturating_add(1);
                 backoff.remove(&project_id);
@@ -1594,7 +1706,7 @@ mod tests {
     use super::{
         HEADLESS_RUN_DETAIL_LOOKUP_FAILURE_PREFIX, MAX_HEADLESS_RUN_DETAIL_BYTES,
         last_durability_detail, last_verification_detail, latest_run_detail_suffix,
-        validate_cutover_run_admission,
+        validate_cutover_run_admission, verify_worker_plan_digest,
     };
     use crate::BoundedLineBuffer;
 
@@ -1679,6 +1791,70 @@ mod tests {
                 .unwrap_err()
                 .contains("in the future")
         );
+    }
+
+    #[test]
+    fn worker_plan_changed_after_approval_read_is_rejected_by_locked_recheck() {
+        let directory =
+            std::env::temp_dir().join(format!("mss-worker-plan-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let user = "person@example.test";
+        let config = format!(
+            r#"source_host = "source.example"
+destination_host = "destination.example"
+destination_user = "{user}"
+"#
+        );
+        let row = crate::core::QueueInsert {
+            source_mailbox: user.into(),
+            destination_mailbox: user.into(),
+            destination_identity: crate::core::destination_identity_from_parts(
+                user,
+                user,
+                "destination.example",
+                "",
+                "",
+            ),
+            config: config.clone(),
+            batch_plan_config: None,
+            row_overrides: None,
+            facts: crate::core::QueueRowFacts::default(),
+        };
+        let (project, ids) = store
+            .create_batch_queue(
+                "worker race",
+                "source.example",
+                "destination.example",
+                &[row],
+            )
+            .unwrap();
+        let approved = crate::controller::batch_admission::row_plan_sha256(Some(&config), None);
+
+        // Model a second controller changing the row after the approved
+        // digest was read but before this worker acquires its exclusive lock.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                r#"UPDATE mailbox_jobs SET row_overrides='destination_user = "changed@example.test"
+' WHERE id=?1"#,
+                [&ids[0]],
+            )
+            .unwrap();
+        let _exclusive = crate::process::acquire_instance_lock(&path).unwrap();
+        let error = verify_worker_plan_digest(&store, &project.id, &ids[0], &approved)
+            .expect_err("the lock-held recheck must refuse the changed plan");
+        assert!(error.contains("differs from the approved plan"), "{error}");
+        assert!(crate::process::acquire_instance_lock_classified(&path).is_err());
+        drop(store);
+        drop(_exclusive);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

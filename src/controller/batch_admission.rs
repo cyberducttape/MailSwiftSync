@@ -9,6 +9,32 @@ use crate::{Profile, bulk_import::BulkJob, core, effective_destination_tls, endp
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+/// Digest the durable effective plan for one mailbox. The control-plane
+/// worker approval and the lock-held execution recheck must use the same
+/// length-prefixed encoding of the shared plan plus row overrides.
+pub(crate) fn row_plan_sha256(config: Option<&str>, overrides: Option<&str>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"mailswiftsync-worker-plan-v1\0");
+    for field in [config, overrides] {
+        match field {
+            None => hasher.update([0]),
+            Some(text) => {
+                hasher.update([1]);
+                hasher.update((text.len() as u64).to_be_bytes());
+                hasher.update(text.as_bytes());
+            }
+        }
+    }
+    use std::fmt::Write as _;
+    hasher
+        .finalize()
+        .iter()
+        .fold(String::new(), |mut output, byte| {
+            let _ = write!(output, "{byte:02x}");
+            output
+        })
+}
+
 pub(crate) struct BatchProjectIdentity {
     pub(crate) name: String,
     pub(crate) source_endpoint: String,
@@ -40,6 +66,9 @@ pub(crate) struct BatchLaunchRequest<'a> {
     /// case-folded destination names collide on an endpoint with unknown
     /// account-name case semantics.
     pub(crate) acknowledge_ambiguous_destination_case: bool,
+    /// Separate operator acknowledgement for source/destination mailbox
+    /// identity ambiguity. This must not satisfy the destination case gate.
+    pub(crate) acknowledge_ambiguous_mailbox_identity: bool,
     pub(crate) run_id: &'a str,
 }
 
@@ -81,6 +110,7 @@ pub(crate) fn admit_batch_launch(
         session_secrets,
         expected_action_plan_hash,
         acknowledge_ambiguous_destination_case,
+        acknowledge_ambiguous_mailbox_identity,
         run_id,
     } = request;
     let concurrency =
@@ -159,6 +189,7 @@ pub(crate) fn admit_batch_launch(
     let mut destinations = HashSet::new();
     let mut case_collisions = CaseCollisionDetector::default();
     let mut ambiguous_case_collision = false;
+    let mut ambiguous_mailbox_identity = false;
     for chunk in selected_ids.chunks(500) {
         let plans = store
             .queue_plans(project_id, chunk)
@@ -235,6 +266,17 @@ pub(crate) fn admit_batch_launch(
             organization_policy.check(&form.profile).map_err(|error| {
                 format!("Mailbox {label} is blocked by organization policy: {error}")
             })?;
+            if mode.is_live()
+                && crate::controller::mailbox_identity_acknowledgement_required(
+                    &form.profile.source_host,
+                    &form.profile.source_user,
+                    &form.profile.destination_host,
+                    &form.profile.destination_user,
+                    None,
+                )
+            {
+                ambiguous_mailbox_identity = true;
+            }
             if mode.is_live() && form.requires_insecure_transport_ack() {
                 return Err("Live batch blocked: explicitly acknowledge that plain IMAP exposes credentials and mail in transit for every affected row.".into());
             }
@@ -263,6 +305,11 @@ pub(crate) fn admit_batch_launch(
         ambiguous_case_collision,
         acknowledge_ambiguous_destination_case,
         concurrency,
+    )?;
+    validate_mailbox_identity_acknowledgement(
+        mode,
+        ambiguous_mailbox_identity,
+        acknowledge_ambiguous_mailbox_identity,
     )?;
     validate_batch_throttle_with_policy(fallback_profile, concurrency, &organization_policy)?;
     let prepared = preparation.finish()?;
@@ -490,6 +537,17 @@ fn validate_destination_case_acknowledgement(
     Ok(())
 }
 
+fn validate_mailbox_identity_acknowledgement(
+    mode: BatchExecutionMode,
+    ambiguous: bool,
+    acknowledged: bool,
+) -> Result<(), String> {
+    if mode.is_live() && ambiguous && !acknowledged {
+        return Err("Live batch blocked: one or more selected source and destination identities may refer to the same mailbox. Review the account identities and acknowledge the possible collision before starting.".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct PreparedBatchRun {
     /// Distinct imapsync executables the selected plans use, resolved once
@@ -688,6 +746,7 @@ mod tests {
         BatchExecutionMode, BatchLaunchRequest, admit_batch_launch, batch_project_identity,
         decode_persisted_batch_profile, duplicate_destination,
         has_ambiguous_destination_casefold_collision, validate_destination_case_acknowledgement,
+        validate_mailbox_identity_acknowledgement,
     };
     use crate::controller::queue::{SessionSecrets, persist_imported_queue};
     use crate::controller::{BatchActionRow, BulkRetryScope, SelectionScope};
@@ -737,6 +796,7 @@ mod tests {
             session_secrets: secrets,
             expected_action_plan_hash: expected_hash,
             acknowledge_ambiguous_destination_case: false,
+            acknowledge_ambiguous_mailbox_identity: false,
             run_id,
         })
     }
@@ -1037,6 +1097,27 @@ mod tests {
         );
         validate_destination_case_acknowledgement(BatchExecutionMode::Preflight, true, false, 4)
             .unwrap();
+    }
+
+    #[test]
+    fn destination_case_ack_is_not_a_source_destination_identity_ack() {
+        let case_acknowledged = true;
+        assert!(
+            validate_mailbox_identity_acknowledgement(BatchExecutionMode::Live, true, false,)
+                .unwrap_err()
+                .contains("source and destination identities")
+        );
+        assert!(
+            validate_destination_case_acknowledgement(BatchExecutionMode::Live, true, false, 1,)
+                .unwrap_err()
+                .contains("destination mailbox names differ only by case")
+        );
+        validate_mailbox_identity_acknowledgement(
+            BatchExecutionMode::Live,
+            true,
+            case_acknowledged,
+        )
+        .unwrap();
     }
 
     #[test]

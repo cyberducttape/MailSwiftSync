@@ -111,35 +111,129 @@ if ( load --dir "$newline_dir" ) 2>/dev/null; then
   fail "an install directory containing a newline was accepted"
 fi
 
-# --- release selection -----------------------------------------------------
+# --- release selection and failure classification --------------------------
 cat >"$work/releases.json" <<'JSON'
 [{"tag_name":"v9.9.9","draft":true,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/untagged-1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
- {"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]
+ {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
+ {"tag_name":"v1.1.0-beta.1","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.1.0-beta.1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}] }]
 JSON
-selected="$( load; published_asset_urls <"$work/releases.json" | head -n 1 )"
+selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "stable release selection picked '$selected'"
+selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.1.0-beta.1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "prerelease opt-in picked '$selected'"
+selected="$( load; select_default_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "default selection did not prefer a published stable release"
+printf '[{"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$work/previews-only.json"
+selected="$( load; select_default_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
-  fail "release selection picked '$selected' instead of the published prerelease"
-# Pretty-printed responses select the same way.
-python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), indent=2))' "$work/releases.json" >"$work/pretty.json"
-selected="$( load; published_asset_urls <"$work/pretty.json" | head -n 1 )"
-case "$selected" in */v1.0.0-alpha.3/*) ;; *) fail "pretty-printed selection picked '$selected'" ;; esac
-# Without a draft field nothing is trusted.
-printf '[{"assets":[{"browser_download_url":"https://x/y.tar.gz"}]}]' >"$work/nodraft.json"
-[ -z "$( load; published_asset_urls <"$work/nodraft.json" )" ] ||
-  fail "an asset without a draft field was selected"
-
-# The newest release wins regardless of archive format (macOS moved from
-# .tar.gz to .zip), and names are matched exactly.
-cat >"$work/formats.json" <<'JSON'
-[{"draft":false,"assets":[{"browser_download_url":"https://github.com/o/r/releases/download/v3/mailswiftsync-aarch64-apple-darwin.zip"},{"browser_download_url":"https://github.com/o/r/releases/download/v3/mailswiftsync-aarch64-apple-darwin.zip.sha256"}]},
- {"draft":false,"assets":[{"browser_download_url":"https://github.com/o/r/releases/download/v1/mailswiftsync-aarch64-apple-darwin.tar.gz"}]}]
+  fail "default selection did not fall back to preview-only inventory"
+selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ -z "$selected" ] || fail "stable-only selection unexpectedly chose a preview from preview-only inventory"
+selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "the documented prerelease opt-in did not select the preview-only inventory"
+cat >"$work/stable-without-platform.json" <<'JSON'
+[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[]},{"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]
 JSON
-selected="$( load; published_asset_urls <"$work/formats.json" | select_archive mailswiftsync-aarch64-apple-darwin )"
-[ "$selected" = "https://github.com/o/r/releases/download/v3/mailswiftsync-aarch64-apple-darwin.zip" ] ||
-  fail "archive selection picked '$selected' instead of the newest release's .zip"
-if ( load; printf 'https://x/v1/mailswiftsync-x86_64-apple-darwinXzip\n' | select_archive mailswiftsync-x86_64-apple-darwin ) >/dev/null; then
-  fail "archive names are not matched literally"
+selected="$( load; select_default_release_asset "$work/stable-without-platform.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ -z "$selected" ] || fail "preview fallback masked a stable release missing this platform asset"
+selected="$( load; select_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0-alpha.3 1 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "explicit preview tag did not select its release"
+python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), indent=2))' "$work/releases.json" >"$work/pretty.json"
+selected="$( load; select_release_asset "$work/pretty.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0 0 )"
+case "$selected" in */v1.0.0/*) ;; *) fail "pretty-printed selection picked '$selected'" ;; esac
+printf '[{"assets":[{"browser_download_url":"https://x/y.tar.gz"}]}]' >"$work/nodraft.json"
+if ( load; select_release_asset "$work/nodraft.json" asset '' 0 ) >/dev/null; then
+  fail "an asset without a draft field was selected"
 fi
+selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-aarch64-apple-darwin '' 0 )"
+[ -z "$selected" ] ||
+  fail "an asset for another architecture was selected"
+
+# Failed GitHub requests are not reported as absent platform binaries and
+# never enable source compilation implicitly.
+for failure in network rate_limit authentication release_not_found invalid_metadata missing_curl; do
+  message="$( load; release_lookup_failure="$failure"; release_lookup_message )"
+  case "$message" in *"--from-source"*|*"no source build was started"*) ;;
+    *) fail "$failure did not produce actionable no-build guidance: $message" ;;
+  esac
+done
+http_failure() (
+  local status="$1" tag="$2" expected="$3"
+  load
+  work="$work/http-${status}-${tag:-latest}"
+  mkdir -p "$work"
+  version="$tag"
+  need() { return 0; }
+  curl() {
+    local output=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -o) output="$2"; shift 2 ;;
+        -w) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [ -z "$output" ] || printf '[]' >"$output"
+    printf '%s' "$status"
+  }
+  if [ "$status" = network ]; then
+    curl() { return 6; }
+  fi
+  find_asset_url mailswiftsync-x86_64-unknown-linux-gnu && exit 1
+  [ "$release_lookup_failure" = "$expected" ]
+)
+http_failure network '' network || fail "DNS/network failure was not classified as network"
+http_failure 401 '' authentication || fail "HTTP 401 was not classified as authentication failure"
+http_failure 403 '' rate_limit || fail "HTTP 403 was not classified as rate limiting"
+http_failure 429 '' rate_limit || fail "HTTP 429 was not classified as rate limiting"
+http_failure 404 v9.9.9 release_not_found || fail "a missing explicit release was not classified as not found"
+http_failure 404 '' invalid_metadata || fail "a failed release inventory lookup was not classified distinctly"
+(
+  load
+  find_asset_url() { release_lookup_failure=network; return 1; }
+  find_published x86_64-test-target && exit 1
+  [ "$release_lookup_failure" = network ]
+) || fail "find_published lost the release lookup failure reason in a command-substitution subshell"
+message="$( load; release_lookup_failure=asset_missing; release_lookup_message )"
+case "$message" in *"release inventory"*) ;; *) fail "missing asset did not point users to the release inventory" ;; esac
+(
+  load --from-source
+  [ "$from_source" -eq 1 ]
+) || fail "--from-source was not an explicit installer option"
+
+# Release-channel failures preserve useful context rather than recommending
+# source builds for missing tags or platforms.
+classify() {
+  load
+  classify_missing_release_asset "$1" "$2" "$3" "$4"
+}
+classification="$(classify "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu v1.0.0-alpha.3 0)"
+[ "$classification" = preview_opt_in_required ] || fail "explicit preview tag was classified as '$classification'"
+message="$( load; version=v1.0.0-alpha.3; release_lookup_failure=preview_opt_in_required; release_lookup_message )"
+case "$message" in *"--version v1.0.0-alpha.3 --prerelease"*) ;; *) fail "preview-version recovery command was not explicit: $message" ;; esac
+printf '[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[]}]' >"$work/empty-release.json"
+classification="$(classify "$work/empty-release.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0)"
+[ "$classification" = release_no_assets ] || fail "empty release was classified as '$classification'"
+printf '[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-aarch64-unknown-linux-gnu.tar.gz"}]}]' >"$work/other-arch.json"
+classification="$(classify "$work/other-arch.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0)"
+[ "$classification" = unsupported_architecture ] || fail "wrong architecture was classified as '$classification'"
+printf '[{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-pc-windows-msvc.zip"}]}]' >"$work/other-platform.json"
+classification="$(classify "$work/other-platform.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0)"
+[ "$classification" = no_compatible_assets ] || fail "wrong platform was classified as '$classification'"
+printf '[{"tag_name":"1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.invalid/app.tar.gz"}]}]' >"$work/no-v-stable.json"
+selected="$( load; select_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ -z "$selected" ] || fail "a no-v tag bypassed stable-release signature policy"
+if ( load; is_stable_tag 1.0.0 ); then
+  fail "an unprefixed numeric tag was considered stable for signature enforcement"
+fi
+selected="$( load; select_default_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
+[ "$selected" = "https://example.invalid/app.tar.gz" ] ||
+  fail "an unprefixed numeric tag was not treated as preview in default selection"
 
 # --- token handling --------------------------------------------------------
 # shellcheck disable=SC2034 # read by github_token_usable
@@ -186,12 +280,13 @@ if command -v gpg >/dev/null 2>&1; then
   signed v1.0.0-alpha.1 "$work/sum" "$work/sum.other.asc" && fail "a foreign signature was accepted on a preview"
   signed v1.0.0 "$work/sum" "" && fail "a stable release without a signature was accepted"
   signed v1.0.0-alpha.1 "$work/sum" "" || fail "an unsigned preview was rejected"
-  # No trust anchor yet (the shipped state): nothing is enforced, and a
-  # stable release says so.
-  ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) >/dev/null 2>&1 ||
-    fail "the unconfigured installer refused a release"
-  ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) 2>&1 >/dev/null | grep -q "no release signing key" ||
-    fail "the unconfigured installer did not warn on a stable release"
+  # Empty trust anchors fail closed for stable releases.
+  if ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) >/dev/null 2>&1; then
+    fail "the unconfigured installer accepted a stable release"
+  fi
+  message="$( ( load; verify_checksum_signature v1.0.0 "$work/sum" "" ) 2>&1 || true )"
+  printf '%s' "$message" | grep -q "no pinned release signing key" ||
+    fail "the unconfigured installer did not explain the stable-release block"
 else
   echo "skipping publisher signature tests: gpg is not installed" >&2
 fi

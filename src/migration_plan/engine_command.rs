@@ -395,7 +395,7 @@ fn shell_quote(value: &str) -> String {
 fn require_oauth_refresh_shell_support(is_windows: bool) -> Result<(), String> {
     if is_windows {
         Err(
-            "automatic OAuth refresh is not enabled on Windows until imapsync refresh-command quoting is qualified for the Windows command shell".to_owned(),
+            "Automatic OAuth refresh is not supported for Windows imapsync migrations yet. Browser authorization and account testing may succeed, but rehearsal cannot run with a saved OAuth refresh credential. Use an app password where the provider supports it, or run the migration from a supported Linux or macOS host.".to_owned(),
         )
     } else {
         Ok(())
@@ -713,8 +713,8 @@ mod oauth_refresh_command_tests {
     #[test]
     fn windows_oauth_refresh_remains_fail_closed() {
         let error = require_oauth_refresh_shell_support(true).unwrap_err();
-        assert!(error.contains("not enabled on Windows"));
-        assert!(error.contains("command shell"));
+        assert!(error.contains("not supported for Windows"));
+        assert!(error.contains("rehearsal cannot run"));
     }
 
     #[test]

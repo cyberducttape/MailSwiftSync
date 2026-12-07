@@ -379,8 +379,12 @@ impl App {
         let accounts_current = crate::controller::capability_observation_matches(
             self.capability_observation_fingerprint.as_deref(),
             &plan_digest,
+            self.capability_observation_credential_fingerprint
+                .as_deref(),
+            &self.account_test_credential_fingerprint(),
         ) && self.source_capabilities.is_some()
-            && self.destination_capabilities.is_some();
+            && self.destination_capabilities.is_some()
+            && crate::controller::configuration_readiness_errors(&self.form).is_empty();
         let selected = self.bulk_selection_view.selected_loaded;
         let live_eligible = self.bulk_selection_view.live_eligible;
         let delta_eligible = self.bulk_selection_view.delta_eligible;
@@ -592,8 +596,12 @@ impl App {
         let accounts_current = crate::controller::capability_observation_matches(
             self.capability_observation_fingerprint.as_deref(),
             &plan_digest,
+            self.capability_observation_credential_fingerprint
+                .as_deref(),
+            &self.account_test_credential_fingerprint(),
         ) && self.source_capabilities.is_some()
-            && self.destination_capabilities.is_some();
+            && self.destination_capabilities.is_some()
+            && crate::controller::configuration_readiness_errors(&self.form).is_empty();
         let (preflight, preflight_scope, preflight_label, preflight_action, requires_preflight) =
             if has_bulk_jobs {
                 if batch_summary.total > 0
@@ -1094,7 +1102,15 @@ impl App {
                     && self.form.engine() != core::Engine::Dovecot
                     && !self.running()
                     && !self.workspace_read_only;
-                if ui
+                if self.capability_receiver.is_some() {
+                    if ui
+                        .button(self.language.text("Cancel account test"))
+                        .clicked()
+                        && let Some(cancel) = &self.capability_probe_cancel
+                    {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                } else if ui
                     .add_enabled(
                         probe_enabled,
                         egui::Button::new(self.language.message("ui.test-both-accounts")),
@@ -1286,6 +1302,8 @@ impl App {
                 )
                 .color(colors.text_secondary),
             );
+            ui.label(self.language.text("Tests and rehearsal do not copy messages. Live migration requires your confirmation."));
+            ui.label(self.language.text("After copying, MailSwiftSync compares the destination with the source and shows what needs review."));
         }
         ui.add_space(6.0);
         if first_run {

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The first-run Overview links to the step-by-step mailbox guide.
+- Each account card now says what is known about its sign-in: entered or
+  saved but not tested, testing, verified, or failed. Green is used only
+  after the account signed in to the configured mailbox (Test both
+  accounts, or a browser sign-in whose token refresh and IMAP sign-in
+  succeeded). A saved keyring ID alone no longer looks like a working
+  connection.
+- Credentials belong to one account. Choosing another provider or server,
+  or switching between password and OAuth sign-in, clears that account's
+  session password, saved keyring references, browser sign-in result and
+  earlier test outcome. The keyring entries themselves are kept.
+- The browser sign-in hint is filled from the account being connected, so
+  connecting the destination no longer suggests the source account. A
+  sign-in that finishes after the account, provider, tenant or client was
+  changed is discarded with a warning instead of reporting success.
+- A mail settings lookup is applied only to the account it was started for.
+  If the address or provider changed meanwhile, the result is discarded.
+- Test both accounts asks for review when the INBOX counters match or the
+  accounts share a server address. Separate mailboxes can share both.
 - Pressing **Assess configuration** (or **Refresh assessment**) now says
   what it found: what the plan still needs, or "The plan is complete. Next:
   Test both accounts". Before, the status line just read "Idle".
@@ -20,6 +39,11 @@
   still refused.
 - German and Indonesian: the rehearsal is named the same way everywhere
   ("Probelauf", "Uji coba") instead of mixing it with other words.
+- Windows now warns that saved OAuth refresh is not supported before starting
+  browser authorization. OAuth results are persisted under a fresh keyring ID
+  only after refresh and IMAP authentication succeed for the current account.
+- Account testing loads keyring credentials and refreshes OAuth in its
+  cancellable worker instead of blocking the UI thread.
 
 ## [0.1.0-alpha.5] - 2026-12-05
 

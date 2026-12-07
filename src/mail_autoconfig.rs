@@ -20,8 +20,31 @@ pub(crate) struct DiscoveredImap {
     pub(crate) port: String,
     /// `imaps` or `starttls`; plaintext servers are never offered.
     pub(crate) tls: &'static str,
-    /// `password` or `oauth2`.
+    /// `password`, `oauth2`, or `unsupported` when the provider published a
+    /// mechanism MailSwiftSync cannot use.
     pub(crate) auth: &'static str,
+    /// Provider's locally expanded login suggestion, if published.
+    pub(crate) username: Option<String>,
+    /// Mechanisms from the provider for an actionable unsupported-auth error.
+    pub(crate) unsupported_auth: Vec<String>,
+}
+
+#[derive(Default)]
+struct DiscoveryCandidates {
+    unsupported_fallback: Option<DiscoveredImap>,
+}
+
+impl DiscoveryCandidates {
+    fn consider(&mut self, candidate: DiscoveredImap) -> Option<DiscoveredImap> {
+        if candidate.auth == "unsupported" {
+            if self.unsupported_fallback.is_none() {
+                self.unsupported_fallback = Some(candidate);
+            }
+            None
+        } else {
+            Some(candidate)
+        }
+    }
 }
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
@@ -34,7 +57,7 @@ pub(crate) fn autoconfig_urls(domain: &str) -> [String; 2] {
 }
 
 /// Ask the domain's autoconfig endpoints, in order, for its IMAP server.
-pub(crate) fn discover(domain: &str) -> Result<DiscoveredImap, String> {
+pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, String> {
     let redirect_domain = domain.trim_end_matches('.').to_ascii_lowercase();
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
@@ -57,6 +80,7 @@ pub(crate) fn discover(domain: &str) -> Result<DiscoveredImap, String> {
         .build()
         .map_err(|error| format!("could not prepare the lookup: {error}"))?;
     let mut last_error = String::new();
+    let mut candidates = DiscoveryCandidates::default();
     for url in autoconfig_urls(domain) {
         let response = match client
             .get(&url)
@@ -78,10 +102,17 @@ pub(crate) fn discover(domain: &str) -> Result<DiscoveredImap, String> {
             last_error = "the published configuration is too large".into();
             continue;
         }
-        if let Some(found) = parse_autoconfig(&String::from_utf8_lossy(&body), domain) {
-            return Ok(found);
+        if let Some(found) = parse_autoconfig(&String::from_utf8_lossy(&body), domain, email) {
+            if let Some(supported) = candidates.consider(found) {
+                return Ok(supported);
+            }
+            last_error = "one endpoint published an unsupported authentication method".into();
+            continue;
         }
         last_error = "the published configuration lists no encrypted IMAP server".into();
+    }
+    if let Some(unsupported) = candidates.unsupported_fallback {
+        return Ok(unsupported);
     }
     Err(format!(
         "{domain} publishes no mail settings MailSwiftSync could use ({last_error}). Enter the server from your provider's documentation."
@@ -106,10 +137,11 @@ struct Candidate {
     port: String,
     socket: String,
     auth: Vec<String>,
+    username: Option<String>,
 }
 
 /// Pick the first IMAP server over implicit TLS, else over STARTTLS.
-pub(crate) fn parse_autoconfig(xml: &str, domain: &str) -> Option<DiscoveredImap> {
+pub(crate) fn parse_autoconfig(xml: &str, domain: &str, email: &str) -> Option<DiscoveredImap> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut candidates = Vec::new();
@@ -137,6 +169,7 @@ pub(crate) fn parse_autoconfig(xml: &str, domain: &str) -> Option<DiscoveredImap
                         "port" => candidate.port = value,
                         "socketType" => candidate.socket = value,
                         "authentication" => candidate.auth.push(value),
+                        "username" => candidate.username = Some(value),
                         _ => {}
                     }
                 }
@@ -151,15 +184,24 @@ pub(crate) fn parse_autoconfig(xml: &str, domain: &str) -> Option<DiscoveredImap
             _ => {}
         }
     }
-    ["SSL", "STARTTLS"].into_iter().find_map(|socket| {
-        candidates
+    let mut unsupported = None;
+    for socket in ["SSL", "STARTTLS"] {
+        for candidate in candidates
             .iter()
             .filter(|candidate| candidate.socket.eq_ignore_ascii_case(socket))
-            .find_map(|candidate| usable(candidate, domain))
-    })
+        {
+            if let Some(found) = usable(candidate, domain, email) {
+                if found.auth != "unsupported" {
+                    return Some(found);
+                }
+                unsupported.get_or_insert(found);
+            }
+        }
+    }
+    unsupported
 }
 
-fn usable(candidate: &Candidate, domain: &str) -> Option<DiscoveredImap> {
+fn usable(candidate: &Candidate, domain: &str, email: &str) -> Option<DiscoveredImap> {
     let host = candidate
         .host
         .replace("%EMAILDOMAIN%", domain)
@@ -189,33 +231,52 @@ fn usable(candidate: &Candidate, domain: &str) -> Option<DiscoveredImap> {
     } else {
         "starttls"
     };
-    let auth = if candidate
+    let has_password = candidate
         .auth
         .iter()
-        .any(|method| method.eq_ignore_ascii_case("password-cleartext"))
-        || candidate.auth.is_empty()
-    {
-        "password"
-    } else if candidate
+        .any(|method| method.eq_ignore_ascii_case("password-cleartext"));
+    let has_oauth = candidate
         .auth
         .iter()
-        .any(|method| method.eq_ignore_ascii_case("OAuth2"))
-    {
-        "oauth2"
+        .any(|method| method.eq_ignore_ascii_case("OAuth2"));
+    let (auth, unsupported_auth) = if has_password {
+        ("password", Vec::new())
+    } else if has_oauth {
+        ("oauth2", Vec::new())
     } else {
-        "password"
+        ("unsupported", candidate.auth.clone())
     };
+    let username = candidate.username.as_deref().map(|template| {
+        let email = email.trim();
+        let email_domain = email
+            .rsplit_once('@')
+            .map(|(_, domain)| domain)
+            .unwrap_or(domain);
+        let local = email
+            .rsplit_once('@')
+            .map(|(local, _)| local)
+            .unwrap_or(email);
+        template
+            .replace("%EMAILADDRESS%", email)
+            .replace("%EMAILLOCALPART%", local)
+            .replace("%EMAILDOMAIN%", email_domain)
+    });
     Some(DiscoveredImap {
         host,
         port: port.to_string(),
         tls,
         auth,
+        username,
+        unsupported_auth,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DiscoveredImap, autoconfig_urls, parse_autoconfig, redirect_host_is_in_domain};
+    use super::{
+        DiscoveredImap, DiscoveryCandidates, autoconfig_urls, parse_autoconfig,
+        redirect_host_is_in_domain,
+    };
 
     const CONFIG: &str = r#"<?xml version="1.0"?>
 <clientConfig version="1.1">
@@ -249,12 +310,14 @@ mod tests {
     #[test]
     fn implicit_tls_imap_is_preferred_and_placeholders_are_filled() {
         assert_eq!(
-            parse_autoconfig(CONFIG, "example.org"),
+            parse_autoconfig(CONFIG, "example.org", "alice@example.org"),
             Some(DiscoveredImap {
                 host: "imap.example.org".into(),
                 port: "993".into(),
                 tls: "imaps",
                 auth: "password",
+                username: Some("alice@example.org".into()),
+                unsupported_auth: Vec::new(),
             })
         );
     }
@@ -266,13 +329,17 @@ mod tests {
             "<socketType>plain</socketType>\n      <username>",
         );
         assert_eq!(
-            parse_autoconfig(&starttls_only, "example.org").map(|found| (found.host, found.tls)),
+            parse_autoconfig(&starttls_only, "example.org", "alice@example.org")
+                .map(|found| (found.host, found.tls)),
             Some(("starttls.example.org".into(), "starttls"))
         );
         let plaintext_only = r#"<clientConfig><emailProvider><incomingServer type="imap">
             <hostname>imap.example.org</hostname><port>143</port><socketType>plain</socketType>
             </incomingServer></emailProvider></clientConfig>"#;
-        assert_eq!(parse_autoconfig(plaintext_only, "example.org"), None);
+        assert_eq!(
+            parse_autoconfig(plaintext_only, "example.org", "alice@example.org"),
+            None
+        );
     }
 
     #[test]
@@ -283,11 +350,74 @@ mod tests {
             <incomingServer type="imap"><hostname>mail.example.org</hostname><port>993</port><socketType>SSL</socketType><authentication>OAuth2</authentication></incomingServer>
             </emailProvider></clientConfig>"#;
         assert_eq!(
-            parse_autoconfig(oauth, "example.org").map(|found| (found.host, found.auth)),
+            parse_autoconfig(oauth, "example.org", "alice@example.org")
+                .map(|found| (found.host, found.auth)),
             Some(("mail.example.org".into(), "oauth2"))
         );
-        assert_eq!(parse_autoconfig("not xml <<<", "example.org"), None);
-        assert_eq!(parse_autoconfig("", "example.org"), None);
+        assert_eq!(
+            parse_autoconfig("not xml <<<", "example.org", "alice@example.org"),
+            None
+        );
+        assert_eq!(
+            parse_autoconfig("", "example.org", "alice@example.org"),
+            None
+        );
+    }
+
+    #[test]
+    fn username_templates_expand_locally_and_unknown_auth_is_not_guessed() {
+        let config = r#"<clientConfig><emailProvider><incomingServer type="imap">
+            <hostname>mail.example.org</hostname><port>993</port><socketType>SSL</socketType>
+            <username>%EMAILLOCALPART%@%EMAILDOMAIN%</username><authentication>SCRAM-SHA-256</authentication>
+            </incomingServer></emailProvider></clientConfig>"#;
+        let found = parse_autoconfig(config, "example.org", "alice@example.org").unwrap();
+        assert_eq!(found.username.as_deref(), Some("alice@example.org"));
+        assert_eq!(found.auth, "unsupported");
+        assert_eq!(found.unsupported_auth, ["SCRAM-SHA-256"]);
+
+        let address = config.replace("%EMAILLOCALPART%@%EMAILDOMAIN%", "%EMAILADDRESS%");
+        assert_eq!(
+            parse_autoconfig(&address, "example.org", "alice@example.org")
+                .unwrap()
+                .username
+                .as_deref(),
+            Some("alice@example.org")
+        );
+        let absent_auth = config.replace("<authentication>SCRAM-SHA-256</authentication>", "");
+        assert_eq!(
+            parse_autoconfig(&absent_auth, "example.org", "alice@example.org")
+                .unwrap()
+                .auth,
+            "unsupported"
+        );
+    }
+
+    #[test]
+    fn discovery_prefers_second_supported_endpoint_over_first_unsupported_one() {
+        let unsupported = DiscoveredImap {
+            host: "first.example.org".into(),
+            port: "993".into(),
+            tls: "imaps",
+            auth: "unsupported",
+            username: Some("alice".into()),
+            unsupported_auth: vec!["SCRAM-SHA-256".into()],
+        };
+        let supported = DiscoveredImap {
+            host: "second.example.org".into(),
+            port: "993".into(),
+            tls: "imaps",
+            auth: "password",
+            username: None,
+            unsupported_auth: Vec::new(),
+        };
+        let mut candidates = DiscoveryCandidates::default();
+        assert!(candidates.consider(unsupported.clone()).is_none());
+        assert_eq!(candidates.consider(supported.clone()), Some(supported));
+        assert_eq!(candidates.unsupported_fallback, Some(unsupported.clone()));
+
+        let mut only_unsupported = DiscoveryCandidates::default();
+        assert!(only_unsupported.consider(unsupported.clone()).is_none());
+        assert_eq!(only_unsupported.unsupported_fallback, Some(unsupported));
     }
 
     #[test]
@@ -339,11 +469,11 @@ mod network_tests {
             return;
         }
         for domain in ["posteo.de", "mailbox.org"] {
-            let found = super::discover(domain).unwrap();
+            let found = super::discover(domain, &format!("person@{domain}")).unwrap();
             assert!(found.host.ends_with(domain), "{domain}: {found:?}");
             assert!(matches!(found.tls, "imaps" | "starttls"), "{found:?}");
             eprintln!("{domain}: {found:?}");
         }
-        assert!(super::discover("example.invalid").is_err());
+        assert!(super::discover("example.invalid", "person@example.invalid").is_err());
     }
 }

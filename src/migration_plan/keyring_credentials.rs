@@ -197,6 +197,16 @@ impl Form {
                     "Could not store the OAuth refresh configuration in the OS keyring: {error}"
                 )
             })?;
+        let id = if source {
+            self.profile.source_oauth_refresh_credential_id.trim()
+        } else {
+            self.profile.destination_oauth_refresh_credential_id.trim()
+        };
+        super::credential_identity::remember_oauth_identity(
+            id,
+            &config.token_endpoint,
+            &config.client_id,
+        );
         if let Some(key) = self.oauth_refresh_recovery_key(source) {
             crate::oauth_refresh::clear_refresh_recovery(&key)?;
         }
@@ -213,7 +223,18 @@ impl Form {
         let stored = Zeroizing::new(entry.get_password().map_err(|error| {
             format!("Could not load the OAuth refresh configuration from the OS keyring: {error}")
         })?);
-        crate::oauth_refresh::decode_refresh_config(&stored).map(Some)
+        let config = crate::oauth_refresh::decode_refresh_config(&stored)?;
+        let id = if source {
+            self.profile.source_oauth_refresh_credential_id.trim()
+        } else {
+            self.profile.destination_oauth_refresh_credential_id.trim()
+        };
+        super::credential_identity::remember_oauth_identity(
+            id,
+            &config.token_endpoint,
+            &config.client_id,
+        );
+        Ok(Some(config))
     }
 
     #[allow(dead_code)]
@@ -224,6 +245,12 @@ impl Form {
         entry.delete_credential().map_err(|error| {
             format!("Could not delete the OS keyring OAuth refresh configuration: {error}")
         })?;
+        let id = if source {
+            self.profile.source_oauth_refresh_credential_id.trim()
+        } else {
+            self.profile.destination_oauth_refresh_credential_id.trim()
+        };
+        super::credential_identity::forget_oauth_identity(id);
         if let Some(key) = self.oauth_refresh_recovery_key(source) {
             crate::oauth_refresh::clear_refresh_recovery(&key)?;
         }
