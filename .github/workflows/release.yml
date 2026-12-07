@@ -62,6 +62,13 @@ jobs:
           git diff --exit-code -- CAPABILITY_MANIFEST.md PRODUCTION_STATUS.md README.md
       - name: Test documentation claim detection
         run: python3 tests/verify_capability_claims_test.py
+      - name: Qualify the Unix installer and preview installation guide
+        env:
+          RELEASE_CHANNEL: ${{ steps.release-channel.outputs.value }}
+        run: |
+          shellcheck install.sh
+          bash tests/install-sh.sh
+          python3 scripts/test-install-docs.py --channel "$RELEASE_CHANNEL"
       - name: Lint shell scripts
         run: shellcheck scripts/*.sh
       - run: bash -n scripts/*.sh
@@ -224,6 +231,12 @@ jobs:
           path: target/${{ matrix.target }}/release/mailswiftsync
           if-no-files-found: error
           retention-days: 1
+
+  engine-compatibility:
+    name: Engine installation and distribution compatibility
+    permissions:
+      contents: read
+    uses: ./.github/workflows/engine-install-smoke.yml
 
   build:
     needs: build-linux
@@ -724,11 +737,11 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    needs: [build-linux, build, sbom, verify, packaged-integration, native-runtime-tests, windows-privileged-qualification]
+    needs: [build-linux, build, sbom, verify, packaged-integration, native-runtime-tests, engine-compatibility, windows-privileged-qualification]
     if: >-
       always() && needs.build-linux.result == 'success' && needs.build.result == 'success' && needs.sbom.result == 'success' &&
       needs.verify.result == 'success' && needs.packaged-integration.result == 'success' &&
-      needs.native-runtime-tests.result == 'success' &&
+      needs.native-runtime-tests.result == 'success' && needs.engine-compatibility.result == 'success' &&
       (needs.windows-privileged-qualification.result == 'success' ||
       (needs.windows-privileged-qualification.result == 'skipped' &&
       needs.verify.outputs.release-channel == 'preview'))

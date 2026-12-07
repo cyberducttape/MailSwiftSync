@@ -6,6 +6,7 @@ name: Engine install smoke
 # the official imapsync distribution, so this also catches a moved or
 # changed upstream artifact (the pinned SHA-256 would refuse it).
 on:
+  workflow_call:
   pull_request:
     paths:
       - "src/engine_install.rs"
