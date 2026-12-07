@@ -60,6 +60,7 @@ install -d -m 0755 "$payload/usr/share/doc/mailswiftsync/docs/distribution"
 install -m 0644 docs/container.md \
   "$payload/usr/share/doc/mailswiftsync/docs/container.md"
 install -m 0644 docs/distribution/INSTALL.md docs/distribution/SERVICE.md \
+  docs/distribution/release-manifest-preview.txt \
   docs/distribution/CREDENTIAL-LIFECYCLE.md \
   "$payload/usr/share/doc/mailswiftsync/docs/distribution/"
 install -m 0644 docs/distribution/mailswiftsync-supervise.service \

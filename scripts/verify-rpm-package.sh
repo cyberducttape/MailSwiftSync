@@ -11,6 +11,7 @@ for required in \
   "/usr/share/doc/mailswiftsync/README.md" \
   "/usr/share/doc/mailswiftsync/docs/container.md" \
   "/usr/share/doc/mailswiftsync/docs/distribution/INSTALL.md" \
+  "/usr/share/doc/mailswiftsync/docs/distribution/release-manifest-preview.txt" \
   "/usr/share/doc/mailswiftsync/docs/distribution/SERVICE.md" \
   "/usr/share/doc/mailswiftsync/docs/distribution/CREDENTIAL-LIFECYCLE.md" \
   "/usr/share/doc/mailswiftsync/docs/distribution/mailswiftsync-supervise.service" \
