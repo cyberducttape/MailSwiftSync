@@ -117,6 +117,7 @@ cp -a "$payload/." %{buildroot}/
 %doc /usr/share/doc/mailswiftsync/docs/container.md
 %doc /usr/share/doc/mailswiftsync/docs/distribution/INSTALL.md
 %doc /usr/share/doc/mailswiftsync/docs/distribution/SERVICE.md
+%doc /usr/share/doc/mailswiftsync/docs/distribution/release-manifest-preview.txt
 %doc /usr/share/doc/mailswiftsync/docs/distribution/CREDENTIAL-LIFECYCLE.md
 %doc /usr/share/doc/mailswiftsync/docs/distribution/mailswiftsync-supervise.service
 %doc /usr/share/doc/mailswiftsync/docs/distribution/mailswiftsync-control.service
