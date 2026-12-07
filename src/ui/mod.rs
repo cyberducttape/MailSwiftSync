@@ -47,6 +47,10 @@ mod workspace;
 #[cfg(test)]
 pub(crate) use account::password_reveal_allowed;
 pub(crate) use app_state::{App, OAuthAuthorizationMessage};
+#[cfg(test)]
+pub(crate) use app_state::{
+    OAuthAuthorizationPersisted, OAuthAuthorizationResult, OAuthAuthorizationStage,
+};
 pub(crate) use batch_queue::mailbox_import_available;
 pub(crate) use bootstrap_failure::BootstrapFailureScreen;
 pub(crate) use language::UiLanguage;

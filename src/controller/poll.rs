@@ -794,6 +794,62 @@ mod tests {
         );
     }
 
+    fn oauth_result(app: &App, cancelled: bool) -> crate::ui::OAuthAuthorizationResult {
+        crate::ui::OAuthAuthorizationResult {
+            request_id: "oauth-request".into(),
+            source: true,
+            marker: app.current_oauth_marker(true),
+            provider: "google".into(),
+            tenant: String::new(),
+            mailbox: "source@example.test".into(),
+            checked_at: "test-time".into(),
+            stored: false,
+            refresh_tested: false,
+            imap_authenticated: false,
+            cancelled,
+            detail: None,
+            pending_config: None,
+            stored_credential_id: None,
+        }
+    }
+
+    fn bind_capability_result(
+        app: &mut App,
+        result: crate::controller::CapabilityProbeResult,
+        cancelled: bool,
+    ) {
+        let request_id = result.request_id.clone();
+        let plan_fingerprint = crate::plan_fingerprint_digest(&app.form.plan_fingerprint());
+        app.capability_probe_request_id = Some(request_id);
+        app.capability_probe_fingerprint = Some(plan_fingerprint);
+        app.capability_probe_credential_fingerprint =
+            Some(app.account_test_credential_fingerprint());
+        app.account_check_pending = Some([
+            app.account_identity_key(true),
+            app.account_identity_key(false),
+        ]);
+        app.capability_probe_cancel = Some(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(cancelled),
+        ));
+        let (sender, receiver) = channel();
+        app.capability_receiver = Some(receiver);
+        sender.send(result).unwrap();
+    }
+
+    fn account_capabilities() -> crate::core::ServerCapabilities {
+        crate::core::ServerCapabilities::from_inventory_summary("* CAPABILITY IMAP4rev1\r\n", 2, 0)
+    }
+
+    fn auth_error(source: bool) -> crate::controller::AccountProbeError {
+        crate::controller::AccountProbeError {
+            side: Some(source),
+            provider: crate::ProviderPreset::GenericImap,
+            auth_method: "password".into(),
+            classification: crate::controller::failure::FailureClass::Authentication,
+            detail: "AUTHENTICATIONFAILED".into(),
+        }
+    }
+
     #[test]
     fn stopped_credential_loader_releases_start_and_reports() {
         for panic in [false, true] {
@@ -911,6 +967,158 @@ mod tests {
             assert_eq!(app.status.text, "Working on another account");
             assert_eq!(app.status.severity, crate::StatusSeverity::Info);
             assert!(app.oauth_authorization_active_request.is_none());
+        });
+    }
+
+    #[test]
+    fn oauth_progress_then_cancelled_completion_updates_only_the_current_request() {
+        with_app(|app| {
+            app.set_status("Authorizing account", crate::StatusSeverity::Info);
+            let result = oauth_result(app, false);
+            let marker = result.marker.clone();
+            app.oauth_authorization_active_request =
+                Some((result.request_id.clone(), true, marker));
+            app.oauth_authorization_cancel = Some(std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(true),
+            ));
+            let (sender, receiver) = channel();
+            app.oauth_authorization_receiver = Some(receiver);
+            sender
+                .send(crate::ui::OAuthAuthorizationMessage::Progress(
+                    crate::ui::OAuthAuthorizationStage::TestingRefresh,
+                ))
+                .unwrap();
+
+            app.poll();
+
+            assert_eq!(
+                app.oauth_authorization_stage,
+                Some(crate::ui::OAuthAuthorizationStage::TestingRefresh)
+            );
+            sender
+                .send(crate::ui::OAuthAuthorizationMessage::Finished(result))
+                .unwrap();
+            app.poll();
+
+            assert!(app.oauth_authorization_receiver.is_none());
+            assert!(app.oauth_authorization_active_request.is_none());
+            assert!(app.oauth_authorization_result.as_ref().unwrap().cancelled);
+            assert!(app.status.text.contains("cancelled"));
+            assert_eq!(app.status.severity, crate::StatusSeverity::Info);
+        });
+    }
+
+    #[test]
+    fn current_oauth_persistence_failure_is_reported_without_attaching_a_credential() {
+        with_app(|app| {
+            let result = oauth_result(app, false);
+            app.oauth_authorization_active_request =
+                Some((result.request_id.clone(), true, result.marker.clone()));
+            let (sender, receiver) = channel();
+            app.oauth_authorization_receiver = Some(receiver);
+            sender
+                .send(crate::ui::OAuthAuthorizationMessage::Persisted(
+                    crate::ui::OAuthAuthorizationPersisted {
+                        result,
+                        credential_id: "test-unattached-oauth-reference".into(),
+                        cleanup_if_unattached: false,
+                        keyring_result: Err("simulated keyring failure".into()),
+                        registrations: Default::default(),
+                    },
+                ))
+                .unwrap();
+
+            app.poll();
+
+            assert!(
+                app.form
+                    .profile
+                    .source_oauth_refresh_credential_id
+                    .is_empty()
+            );
+            assert!(app.oauth_authorization_result.is_some());
+            assert!(app.status.text.contains("could not be saved"));
+            assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+        });
+    }
+
+    #[test]
+    fn current_capability_result_preserves_independent_account_outcomes() {
+        with_app(|app| {
+            let plan_fingerprint = crate::plan_fingerprint_digest(&app.form.plan_fingerprint());
+            let result = crate::controller::CapabilityProbeResult {
+                request_id: "capability-request".into(),
+                plan_fingerprint,
+                source: Ok(account_capabilities()),
+                destination: Err(auth_error(false)),
+            };
+            bind_capability_result(app, result, false);
+
+            app.poll();
+
+            assert!(app.source_capabilities.is_some());
+            assert!(app.destination_capabilities.is_none());
+            assert!(app.capability_observation_fingerprint.is_none());
+            assert!(
+                app.status
+                    .text
+                    .contains("Destination account: AUTHENTICATIONFAILED")
+            );
+            assert_eq!(app.status.severity, crate::StatusSeverity::Error);
+            assert!(app.account_checks[0].as_ref().unwrap().verified);
+            assert!(!app.account_checks[1].as_ref().unwrap().verified);
+        });
+    }
+
+    #[test]
+    fn cancelled_capability_result_is_discarded_and_clears_pending_identity() {
+        with_app(|app| {
+            let plan_fingerprint = crate::plan_fingerprint_digest(&app.form.plan_fingerprint());
+            let result = crate::controller::CapabilityProbeResult {
+                request_id: "capability-request".into(),
+                plan_fingerprint,
+                source: Ok(account_capabilities()),
+                destination: Ok(account_capabilities()),
+            };
+            bind_capability_result(app, result, true);
+
+            app.poll();
+
+            assert!(app.source_capabilities.is_none());
+            assert!(app.destination_capabilities.is_none());
+            assert!(app.account_check_pending.is_none());
+            assert!(app.capability_observation_fingerprint.is_none());
+            assert!(app.status.text.contains("Account test cancelled"));
+            assert_eq!(app.status.severity, crate::StatusSeverity::Info);
+        });
+    }
+
+    #[test]
+    fn matching_capability_result_records_both_verified_accounts() {
+        with_app(|app| {
+            let plan_fingerprint = crate::plan_fingerprint_digest(&app.form.plan_fingerprint());
+            let result = crate::controller::CapabilityProbeResult {
+                request_id: "capability-request".into(),
+                plan_fingerprint: plan_fingerprint.clone(),
+                source: Ok(account_capabilities()),
+                destination: Ok(account_capabilities()),
+            };
+            bind_capability_result(app, result, false);
+
+            app.poll();
+
+            assert!(app.source_capabilities.is_some());
+            assert!(app.destination_capabilities.is_some());
+            assert_eq!(
+                app.capability_observation_fingerprint.as_deref(),
+                Some(plan_fingerprint.as_str())
+            );
+            assert_eq!(
+                app.capability_observation_credential_fingerprint.as_deref(),
+                Some(app.account_test_credential_fingerprint().as_str())
+            );
+            assert!(app.account_checks.iter().all(Option::is_some));
+            assert_eq!(app.status.severity, crate::StatusSeverity::Success);
         });
     }
 

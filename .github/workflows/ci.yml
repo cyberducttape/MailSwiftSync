@@ -25,10 +25,27 @@ concurrency:
 
 jobs:
   verify:
+    # `verify` is a required branch-protection context. Keep the safety
+    # floors underneath that required context so they cannot be skipped by
+    # an otherwise successful build.
+    needs: [critical-coverage]
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Require critical-module coverage to pass
+        env:
+          COVERAGE_RESULT: ${{ needs.critical-coverage.result }}
+        run: |
+          if [ "$COVERAGE_RESULT" != success ]; then
+            echo "Critical-module coverage did not pass: $COVERAGE_RESULT" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned action-lock tooling
+        run: gh extension install github/gh-actions-lock --pin v0.4.0
+      - name: Require workflow action lock to pass
+        run: gh actions-lock --verify
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
