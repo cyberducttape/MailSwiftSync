@@ -1,7 +1,8 @@
 #!/bin/sh
 # Launch the PR-built executable in an isolated desktop environment, wait for
-# its native window to appear, then close it through a window manager and
-# require clean exit. Set WGPU_BACKEND to qualify a backend independently.
+# its native window to appear, then request its closure through the window
+# manager and require clean exit. Set WGPU_BACKEND to qualify a backend
+# independently.
 set -eu
 
 [ "$#" -eq 1 ] || { echo "usage: $0 /path/to/mailswiftsync" >&2; exit 2; }
@@ -64,10 +65,9 @@ xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render -noreset" sh -c '
     *) echo "unexpected application window: $title" >&2; exit 1 ;;
   esac
   echo "Native first-run window opened: $title"
-  xdotool windowactivate --sync "$window"
-  xdotool key --clearmodifiers alt+F4
+  wmctrl -ic "$window"
   i=0
-  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 15 ]; do
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
   done

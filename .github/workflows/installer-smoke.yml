@@ -69,7 +69,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes \
-            xvfb xdotool openbox libxkbcommon-x11-0 \
+            xvfb xdotool wmctrl openbox libxkbcommon-x11-0 \
             libgl1-mesa-dri libegl1 libvulkan1 mesa-vulkan-drivers \
             mesa-utils vulkan-tools
       - name: Install into a fresh home through stdin, as curl | sh does
