@@ -6,6 +6,8 @@
 #
 # Runs on a disposable CI host with passwordless sudo; Dovecot runs as root
 # and the mail belongs to the invoking user so the test can count it.
+# LAB_DIRECTORY and every directory above it must be searchable by Dovecot's
+# unprivileged auth user: not, for example, under a 0750 home directory.
 set -eu
 
 lab=${1:?usage: $0 LAB_DIRECTORY [PORT]}
@@ -16,6 +18,10 @@ password="journey-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 
 mkdir -p "$lab/run" "$lab/log"
 chmod 0755 "$lab"
+if ! sudo -u dovecot test -x "$lab"; then
+  echo "Dovecot's auth user cannot reach $lab; choose a directory outside private home folders" >&2
+  exit 1
+fi
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
   -keyout "$lab/ca.key" -out "$lab/ca.crt" \

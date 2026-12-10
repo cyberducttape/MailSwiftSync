@@ -62,7 +62,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes dovecot-imapd
           sudo systemctl stop dovecot || true
-          lab="$RUNNER_TEMP/journey-lab"
+          # Dovecot's unprivileged auth process reads the lab's passwd file,
+          # so the lab must not live under the runner's 0750 home directory.
+          lab=/var/tmp/mailswiftsync-journey-lab
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 "$lab"
           scripts/first-user-journey-lab.sh "$lab" > "$RUNNER_TEMP/journey.env"
           password=$(sed -n 's/^MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=//p' "$RUNNER_TEMP/journey.env")
           echo "::add-mask::$password"
@@ -83,4 +86,4 @@ jobs:
           cargo test --locked --bin mailswiftsync live_first_user_journey -- --ignored --exact ui::accessibility_audit::live_first_user_journey_from_setup_to_incremental_sync --nocapture
       - name: Dovecot log on failure
         if: failure()
-        run: sudo tail -n 200 "$RUNNER_TEMP/journey-lab/log/dovecot.log" || true
+        run: sudo tail -n 200 /var/tmp/mailswiftsync-journey-lab/log/dovecot.log || true
