@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The installer smoke now opens the installed release's desktop window on
+  every platform: through the installed desktop entry on Linux (OpenGL and
+  Vulkan), through the Start menu shortcut on Windows (closed through its
+  window, clean exit required), and as an on-screen window on macOS.
+  Previously only Linux launched a window, and that window came from a
+  source build.
 - The first-run Overview links to the step-by-step mailbox guide.
 - Each account card now says what is known about its sign-in: entered or
   saved but not tested, testing, verified, or failed. Green is used only
