@@ -12,6 +12,8 @@ on:
       - "docs/distribution/release-manifest-preview.txt"
       - "scripts/test-install-docs.py"
       - "scripts/smoke-installed-gui.sh"
+      - "scripts/smoke-installed-gui.ps1"
+      - "scripts/smoke-installed-gui-macos.sh"
       - "src/ui/accessibility_audit.rs"
       - ".github/workflows/installer-smoke.yml"
   push:
@@ -23,6 +25,8 @@ on:
       - "docs/distribution/release-manifest-preview.txt"
       - "scripts/test-install-docs.py"
       - "scripts/smoke-installed-gui.sh"
+      - "scripts/smoke-installed-gui.ps1"
+      - "scripts/smoke-installed-gui-macos.sh"
       - "src/ui/accessibility_audit.rs"
       - ".github/workflows/installer-smoke.yml"
   # A release published by the release workflow's GITHUB_TOKEN does not
@@ -87,6 +91,25 @@ jobs:
             test -f "$home/.local/share/applications/mailswiftsync.desktop"
             test -f "$home/.local/share/icons/hicolor/scalable/apps/mailswiftsync.svg"
           fi
+      - name: Launch the installed release through its desktop entry under Xvfb
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          home="$RUNNER_TEMP/home"
+          entry="$home/.local/share/applications/mailswiftsync.desktop"
+          # Launch what the applications menu launches: the Exec target of
+          # the installed entry, which must be the downloaded release binary.
+          exec_line=$(sed -n 's/^Exec=//p' "$entry" | head -n 1)
+          app=${exec_line%% *}
+          app=${app#\"}
+          app=${app%\"}
+          test "$app" = "$home/.local/bin/mailswiftsync" ||
+            { echo "desktop entry launches '$app', not the installed binary"; exit 1; }
+          WGPU_BACKEND=gl scripts/smoke-installed-gui.sh "$app"
+          WGPU_BACKEND=vulkan scripts/smoke-installed-gui.sh "$app"
+      - name: Launch the installed release on the macOS desktop
+        if: runner.os == 'macOS'
+        run: scripts/smoke-installed-gui-macos.sh "$RUNNER_TEMP/home/.local/bin/mailswiftsync"
       - name: Reinstalling is safe and does not duplicate the PATH line
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -144,12 +167,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'MailSwiftSync'
-          & ./install.ps1 -InstallDir $dir -NoEngine -NoShortcut -Yes
+          & ./install.ps1 -InstallDir $dir -NoEngine -Yes
           if (-not (Test-Path (Join-Path $dir 'mailswiftsync.exe'))) { throw 'mailswiftsync.exe was not installed' }
           $version = (& (Join-Path $dir 'mailswiftsync.exe') --version | Out-String).Trim()
           if (-not $version.StartsWith('MailSwiftSync ')) { throw "installed executable did not launch: $version" }
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (($userPath -split ';') -notcontains $dir) { throw 'install directory was not added to the user PATH' }
+      - name: Launch the installed release from its Start menu shortcut
+        shell: pwsh
+        run: ./scripts/smoke-installed-gui.ps1 -Executable (Join-Path $env:RUNNER_TEMP 'MailSwiftSync\mailswiftsync.exe')
       - name: The installed build is the release that just published
         if: github.event_name == 'workflow_run'
         shell: pwsh

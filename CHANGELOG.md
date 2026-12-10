@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The installer smoke now opens the installed release's desktop window on
+  every platform: through the installed desktop entry on Linux (OpenGL and
+  Vulkan), through the Start menu shortcut on Windows (closed through its
+  window, clean exit required), and as an on-screen window on macOS.
+  Previously only Linux launched a window, and that window came from a
+  source build.
 - Overview keeps the guided first-migration steps until a mailbox has been
   verified, instead of switching to the operator overview as soon as an
   assessment or project exists. The steps end with **Check the result**,
