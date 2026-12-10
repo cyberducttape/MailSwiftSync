@@ -191,11 +191,12 @@ reconnects, and before independent verification. A refresh token obtained
 through other tooling can be stored instead under **OS keyring credentials →
 Automatic OAuth refresh**.
 
-**Windows limitation:** MailSwiftSync currently refuses saved OAuth refresh
-for Windows migration commands because their refresh-command quoting is not
-qualified. The Windows app shows this before Microsoft 365 sign-in. A current
-manually supplied access token is only suitable for a short migration; use
-Linux or macOS for long-running Microsoft 365 migrations.
+**Windows:** saved OAuth refresh works on Windows as on Linux and macOS:
+imapsync calls MailSwiftSync's refresh helper before each sign-in, including
+reconnects. If MailSwiftSync or your temporary folder lives under a path that
+contains `%` or `"`, the run stops with an explanation instead; move the
+folder or use a path without that character. No live Windows Microsoft 365
+pilot has run yet.
 
 ### Step 4: Verify Connection
 

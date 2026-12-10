@@ -367,6 +367,9 @@ jobs:
         env:
           RUST_BACKTRACE: full
           MAILSWIFTSYNC_REQUIRE_WINDOWS_RESOURCES: "1"
+          # The OAuth refresh command line must survive imapsync's Perl
+          # IPC::Open3 spawn; windows-latest ships Strawberry Perl.
+          MAILSWIFTSYNC_REQUIRE_STRAWBERRY_PERL: "1"
         shell: bash
         run: |
           set +e
