@@ -259,14 +259,14 @@ fn production_status_discloses_plaintext_oauth_rotation_recovery_boundary() {
 }
 
 #[test]
-fn oauth_refresh_docs_disclose_the_windows_callback_boundary() {
+fn oauth_refresh_docs_describe_the_windows_callback_boundary() {
     let readme = fs::read_to_string("README.md").expect("README should exist");
     let release = fs::read_to_string("docs/release-readiness.md")
-        .expect("release readiness guide should exist");
-    let alpha = fs::read_to_string("docs/release-0.1.0-alpha.md")
-        .expect("alpha release notes should exist");
-    let service =
-        fs::read_to_string("docs/distribution/SERVICE.md").expect("service guide should exist");
+        .expect("release readiness guide should exist")
+        .replace("\n  ", " ");
+    let service = fs::read_to_string("docs/distribution/SERVICE.md")
+        .expect("service guide should exist")
+        .replace('\n', " ");
     let bulk = fs::read_to_string("docs/wiki/Bulk-migrations.md")
         .expect("bulk migration guide should exist");
     let security = fs::read_to_string("docs/wiki/Security-and-profiles.md")
@@ -275,13 +275,18 @@ fn oauth_refresh_docs_disclose_the_windows_callback_boundary() {
         .expect("production runbook should exist")
         .replace('\n', " ");
 
-    for document in [
-        &readme, &release, &alpha, &service, &bulk, &security, &runbook,
-    ] {
-        assert!(document.contains("Unix"), "platform boundary missing");
+    for document in [&readme, &release, &service, &bulk, &security, &runbook] {
         assert!(
             document.contains("Windows") && document.contains("--oauthrefreshcmd1/2"),
-            "Windows refresh-callback limitation missing"
+            "Windows refresh-callback support missing"
+        );
+        assert!(
+            document.contains("`%`"),
+            "the refused Windows path characters are not disclosed"
+        );
+        assert!(
+            !document.contains("Windows refuses plans requesting"),
+            "a stale Windows refusal remains"
         );
     }
 }

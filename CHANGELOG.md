@@ -7,6 +7,36 @@
   assessment or project exists. The steps end with **Check the result**,
   which opens Verification. **Hide this guide** turns them off (saved
   separately from appearance settings); an imported batch never shows them.
+- When MailSwiftSync cannot open its workspace, the startup screen and the
+  temporary-workspace warning offer **Try again**, **Use another folder…**
+  (a new workspace in a `MailSwiftSync` folder inside the chosen folder),
+  **Open workspace folder** and **Copy diagnostic report** (version,
+  platform, ledger path and errors; no credentials). Recovery never resets,
+  moves or deletes the existing ledger, and restarting waits until no
+  migration runs.
+- Each account card has its own mail settings lookup, so a slow lookup for
+  one account no longer blocks the other. A pending lookup shows what it is
+  looking up and a Cancel button.
+- Password and access-token entry pause while that account's lookup runs.
+  When a lookup changes the server and clears a password entered earlier,
+  the status says to enter it again instead of only reporting success. The
+  credential reset itself is unchanged.
+- A server name derived from the address (`imap.<domain>`) is labelled as a
+  guess, separately from settings the provider published.
+- **Remember this password securely** under an account's password field
+  saves it in the OS keychain under a new keyring ID, without opening the
+  advanced credential manager. If the keychain refuses, the reference is
+  removed again and the status says the password is kept only until
+  MailSwiftSync closes.
+- Windows migrations can use a saved OAuth refresh credential, so a
+  Microsoft 365 or Google account connected in the browser keeps working
+  through a long transfer. imapsync 2.314 on Windows starts the refresh
+  helper through Perl's `IPC::Open3` without `cmd.exe`; MailSwiftSync
+  double-quotes each path and refuses one containing `%`, `"`, a control
+  character or a trailing backslash. The Windows warnings and the disabled
+  Connect button are gone. Windows CI runs the command line through
+  Strawberry Perl's `IPC::Open3` with spaces, parentheses, an apostrophe and
+  `&` in every path.
 - Update `serde`, `serde_core` and `serde_derive` 1.0.229 → 1.0.230 in both
   lockfiles; 1.0.229 was yanked, which failed the `cargo deny` dependency
   policy on every pull request.
