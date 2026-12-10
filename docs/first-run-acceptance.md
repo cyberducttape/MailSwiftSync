@@ -49,9 +49,23 @@ and [`Live provider smoke`](../.github/workflows/provider-smoke.yml); record the
 fixture image, engine version, run IDs, recovery result, verification result,
 and incremental delta.
 
-The ignored `live_first_migration_runs_from_the_plan_button_to_a_verified_copy`
-test currently seeds its account configuration directly. Treat it as a
-workflow execution check, not as evidence for Gate 2.
+## Combined first-user journey
+
+The [`First-user journey`](../.github/workflows/first-user-journey.yml)
+workflow runs the three gates as one path on every pull request that changes
+the application, on `main`, and daily. It installs the published application
+with the one-line installer, has that installed application install and
+qualify the engine, starts a disposable Dovecot IMAPS server, and then runs
+`live_first_user_journey_from_setup_to_incremental_sync`. That test starts
+from an empty configuration, enters both accounts through the visible
+controls, tests a wrong password and then the correct one, rehearses, copies,
+checks that every source message arrived, restarts on the same workspace,
+adds a message to the source and runs an incremental pass that must copy
+exactly that message. The job also runs the Gate 2 account test.
+
+The UI journey drives the source build through the egui test harness; the
+installation steps use the published build. A real desktop launch of the
+published binary is covered by the installer smoke, not by this job.
 
 ## Release record
 
