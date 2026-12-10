@@ -1275,8 +1275,12 @@ fn live_account_test_explains_a_refused_sign_in() {
     assert!(harness.app.destination_capabilities.is_some());
 
     harness.type_into_input("Password", &correct_login, true);
-    let (status, severity) = test_accounts(&mut harness);
-    assert_eq!(severity, crate::StatusSeverity::Success, "{status}");
+    let (_status, severity) = test_accounts(&mut harness);
+    assert_eq!(
+        severity,
+        crate::StatusSeverity::Success,
+        "account test should succeed"
+    );
     assert!(harness.app.source_capabilities.is_some());
     assert!(harness.app.destination_capabilities.is_some());
 }
