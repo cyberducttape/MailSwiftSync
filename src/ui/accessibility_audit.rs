@@ -1487,7 +1487,10 @@ fn confirm_live_copy(harness: &mut Harness) {
     harness.click(&confirm);
     assert!(
         harness.app.running(),
-        "the confirmed live copy did not start"
+        "the confirmed live copy did not start; dialog open: {}, status ({:?}): {}",
+        harness.app.live_confirm_open,
+        harness.app.status.severity,
+        harness.app.status.text
     );
     harness.wait_until("the live copy", Duration::from_secs(300), journey_idle);
     assert_eq!(
