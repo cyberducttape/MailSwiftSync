@@ -1485,6 +1485,11 @@ fn confirm_live_copy(harness: &mut Harness) {
         assert!(harness.app.mailbox_identity_acknowledged);
     }
     harness.click(&confirm);
+    // Live execution first signs in to both encrypted endpoints again, in
+    // the background; the copy starts once that succeeds.
+    harness.wait_until("the live sign-in check", Duration::from_secs(60), |app| {
+        app.running() || !app.background_work_pending()
+    });
     assert!(
         harness.app.running(),
         "the confirmed live copy did not start; dialog open: {}, status ({:?}): {}",
