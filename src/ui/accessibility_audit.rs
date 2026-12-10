@@ -1490,6 +1490,23 @@ fn confirm_live_copy(harness: &mut Harness) {
     harness.wait_until("the live sign-in check", Duration::from_secs(60), |app| {
         app.running() || !app.background_work_pending()
     });
+    if !harness.app.running() && !harness.app.mailbox_identity_acknowledged {
+        // The fresh sign-in can reveal that both accounts share one server;
+        // the copy is then refused until the person reviews that in the
+        // dialog, as the status says. Do what it asks.
+        harness.click(&start);
+        assert!(harness.app.live_confirm_open, "{}", harness.app.status.text);
+        let identity_ack = harness
+            .app
+            .language
+            .message("ui.mailbox-identity-confirm-different")
+            .to_owned();
+        harness.click_checkbox(&identity_ack);
+        harness.click(&confirm);
+        harness.wait_until("the live sign-in check", Duration::from_secs(60), |app| {
+            app.running() || !app.background_work_pending()
+        });
+    }
     assert!(
         harness.app.running(),
         "the confirmed live copy did not start; dialog open: {}, status ({:?}): {}",
