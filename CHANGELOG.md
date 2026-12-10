@@ -8,6 +8,13 @@
   window, clean exit required), and as an on-screen window on macOS.
   Previously only Linux launched a window, and that window came from a
   source build.
+- Update `serde`, `serde_core` and `serde_derive` 1.0.229 → 1.0.230 in both
+  lockfiles; 1.0.229 was yanked, which failed the `cargo deny` dependency
+  policy on every pull request.
+- Move the container's Debian snapshot to 20261209T120000Z for util-linux
+  2.38.1-5+deb12u4 (CVE-2026-53613) and glibc 2.36-9+deb12u15
+  (CVE-2026-136270), both HIGH, which failed the runtime image scan.
+  Dovecot stays at `deb12u7`.
 - The first-run Overview links to the step-by-step mailbox guide.
 - Each account card now says what is known about its sign-in: entered or
   saved but not tested, testing, verified, or failed. Green is used only
