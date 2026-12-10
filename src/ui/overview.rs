@@ -13,6 +13,18 @@ use crate::ui::{customer_proof_ready, recommended_workspace_action};
 use eframe::egui::{self, RichText};
 
 impl App {
+    fn set_first_migration_guide_hidden(&mut self, hidden: bool) {
+        self.first_migration_guide_hidden = hidden;
+        if let Err(error) = crate::ui::guide_preference::save_guide_hidden(hidden) {
+            self.set_status(
+                self.language
+                    .message("ui.first-run-guide-not-saved")
+                    .replace("{error}", &error),
+                StatusSeverity::Warning,
+            );
+        }
+    }
+
     /// Recovery actions for a session that fell back to temporary state.
     /// Nothing here resets or deletes the ledger that failed to open.
     fn temporary_workspace_recovery(&mut self, ui: &mut egui::Ui) {
@@ -158,6 +170,11 @@ impl App {
         );
 
         let first_run = is_first_run(project.is_some(), has_mailboxes, !self.preflight.is_empty());
+        let guided = guided_first_migration(
+            mailbox_counts.verified,
+            has_bulk_jobs,
+            self.first_migration_guide_hidden,
+        );
         let (configured, total) = plan_completeness(&self.form.profile);
         let primary = overview_primary(OverviewPrimaryInputs {
             running: self.running(),
@@ -179,7 +196,7 @@ impl App {
                 ui,
                 &next_action,
                 primary,
-                first_run,
+                guided,
                 workspace_attention_count,
                 batch_summary.total,
             );
@@ -1315,7 +1332,7 @@ impl App {
         ui: &mut egui::Ui,
         next_action: &RecommendedAction,
         primary: OverviewPrimary,
-        first_run: bool,
+        guided: bool,
         attention_count: usize,
         imported_count: usize,
     ) {
@@ -1345,7 +1362,7 @@ impl App {
                 crate::ui::pill(ui, self.language.message(title_key), colors.info);
             }
         });
-        if first_run {
+        if guided {
             ui.label(
                 RichText::new(self.language.message("ui.start-your-first-migration"))
                     .size(18.0)
@@ -1363,11 +1380,20 @@ impl App {
             ui.label(self.language.text("After copying, MailSwiftSync compares the destination with the source and shows what needs review."));
         }
         ui.add_space(6.0);
-        if first_run {
-            // Someone setting up their first mailbox sees the four steps the
-            // Plan button walks through; the full lifecycle stays available.
+        if guided {
+            // Someone moving their first mailbox sees the steps the Plan
+            // button walks through, through checking the result, until a
+            // mailbox is verified or they hide the guide.
             let (configured, total) = plan_completeness(&self.form.profile);
-            let current = first_run_step(configured == total, self.current_plan_workflow_step());
+            let phase = self
+                .active_project_id()
+                .and(self.ui_snapshot.project.as_ref())
+                .map(|project| project.phase);
+            let current = first_run_step(
+                configured == total,
+                self.current_plan_workflow_step(),
+                phase,
+            );
             let steps = FIRST_RUN_STEPS
                 .iter()
                 .enumerate()
@@ -1380,9 +1406,26 @@ impl App {
                 })
                 .collect::<Vec<_>>();
             crate::ui::stepper(ui, &steps, colors.success, colors.info);
+            ui.horizontal_wrapped(|ui| {
+                if current == FIRST_RUN_VERIFY_STEP
+                    && crate::ui::primary_button(
+                        ui,
+                        self.language.message("ui.first-run-open-verification"),
+                    )
+                    .clicked()
+                {
+                    self.active_view = WorkspaceView::Verification;
+                }
+                if ui
+                    .link(self.language.message("ui.first-run-hide-guide"))
+                    .clicked()
+                {
+                    self.set_first_migration_guide_hidden(true);
+                }
+            });
             ui.add_space(6.0);
         }
-        if !first_run {
+        if !guided {
             let steps = LIFECYCLE
                 .iter()
                 .enumerate()
@@ -1400,6 +1443,14 @@ impl App {
                 .show(ui, |ui| {
                     crate::ui::stepper(ui, &steps, colors.success, colors.info)
                 });
+            if self.first_migration_guide_hidden
+                && self.ui_snapshot.mailbox_counts.verified == 0
+                && ui
+                    .link(self.language.message("ui.first-run-show-guide"))
+                    .clicked()
+            {
+                self.set_first_migration_guide_hidden(false);
+            }
         }
         ui.add_space(10.0);
         ui.label(
@@ -1564,18 +1615,32 @@ fn overview_primary(inputs: OverviewPrimaryInputs) -> OverviewPrimary {
 /// Map a step position to its stepper state; `usize::MAX` means no step is
 /// current (for example, while the project is in Attention).
 /// The first migration, in the order the Plan page's primary button walks
-/// through it. Shown until a project exists.
-pub(crate) const FIRST_RUN_STEPS: [(&str, &str); 4] = [
+/// through it. Shown until a mailbox is verified or the guide is hidden.
+pub(crate) const FIRST_RUN_STEPS: [(&str, &str); 5] = [
     ("ui.first-run-step-accounts", "ui.first-run-detail-accounts"),
     ("ui.first-run-step-test", "ui.first-run-detail-test"),
     ("ui.first-run-step-rehearse", "ui.first-run-detail-rehearse"),
     ("ui.first-run-step-copy", "ui.first-run-detail-copy"),
+    ("ui.first-run-step-verify", "ui.first-run-detail-verify"),
 ];
 
+/// Index of the "Check the result" step in [`FIRST_RUN_STEPS`].
+const FIRST_RUN_VERIFY_STEP: usize = 4;
+
 /// Which first-run step is current: entering accounts until the plan is
-/// complete, then the step the Plan button offers.
-fn first_run_step(plan_complete: bool, workflow: crate::ui::app::PlanWorkflowStep) -> usize {
+/// complete, then the step the Plan button offers, then checking the result
+/// once the copy has reached verification.
+fn first_run_step(
+    plan_complete: bool,
+    workflow: crate::ui::app::PlanWorkflowStep,
+    phase: Option<core::Phase>,
+) -> usize {
     use crate::ui::app::PlanWorkflowStep;
+    match phase {
+        Some(core::Phase::Verification | core::Phase::Complete) => return FIRST_RUN_VERIFY_STEP,
+        Some(core::Phase::Seed | core::Phase::CatchUp | core::Phase::FinalDelta) => return 3,
+        _ => {}
+    }
     if !plan_complete {
         return 0;
     }
@@ -1588,6 +1653,14 @@ fn first_run_step(plan_complete: bool, workflow: crate::ui::app::PlanWorkflowSte
 
 fn is_first_run(has_project: bool, has_mailboxes: bool, has_preflight: bool) -> bool {
     !has_project && !has_mailboxes && !has_preflight
+}
+
+/// Whether Overview keeps the guided first-migration steps: until a mailbox
+/// has been verified, unless the person hid the guide or works on an
+/// imported batch. Unlike [`is_first_run`], assessment or a created project
+/// does not end it.
+fn guided_first_migration(verified_mailboxes: usize, has_bulk_jobs: bool, hidden: bool) -> bool {
+    !hidden && !has_bulk_jobs && verified_mailboxes == 0
 }
 
 fn step_state(index: usize, current: usize) -> crate::ui::StepState {
@@ -1619,24 +1692,52 @@ fn workspace_attention_count(
 #[cfg(test)]
 mod tests {
     use super::{
-        FIRST_RUN_STEPS, LIFECYCLE, OverviewPrimary, OverviewPrimaryInputs, first_run_step,
-        is_first_run, overview_primary,
+        FIRST_RUN_STEPS, FIRST_RUN_VERIFY_STEP, LIFECYCLE, OverviewPrimary, OverviewPrimaryInputs,
+        first_run_step, guided_first_migration, is_first_run, overview_primary,
     };
+    use crate::core::Phase;
 
     #[test]
     fn first_run_steps_follow_the_plan_button() {
         use crate::ui::app::PlanWorkflowStep::*;
-        assert_eq!(first_run_step(false, StartLive), 0);
-        assert_eq!(first_run_step(true, Assess), 1);
-        assert_eq!(first_run_step(true, TestAccounts), 1);
-        assert_eq!(first_run_step(true, DryPreflight), 2);
-        assert_eq!(first_run_step(true, StartLive), 3);
+        assert_eq!(first_run_step(false, StartLive, None), 0);
+        assert_eq!(first_run_step(true, Assess, None), 1);
+        assert_eq!(
+            first_run_step(true, TestAccounts, Some(Phase::Discovery)),
+            1
+        );
+        assert_eq!(
+            first_run_step(true, DryPreflight, Some(Phase::Preflight)),
+            2
+        );
+        assert_eq!(first_run_step(true, StartLive, Some(Phase::Pilot)), 3);
+        assert_eq!(first_run_step(true, StartLive, Some(Phase::Seed)), 3);
+        // Once the copy reaches verification the guide moves on to checking
+        // the result instead of ending.
+        assert_eq!(
+            first_run_step(true, StartLive, Some(Phase::Verification)),
+            FIRST_RUN_VERIFY_STEP
+        );
+        assert_eq!(
+            first_run_step(true, StartLive, Some(Phase::Complete)),
+            FIRST_RUN_VERIFY_STEP
+        );
         for (title, detail) in FIRST_RUN_STEPS {
             for language in crate::ui::language::UiLanguage::all() {
                 assert_ne!(language.message(title), title);
                 assert_ne!(language.message(detail), detail);
             }
         }
+    }
+
+    #[test]
+    fn the_guide_lasts_until_a_mailbox_is_verified_or_it_is_hidden() {
+        // Assessment and a created project no longer end the guide.
+        assert!(guided_first_migration(0, false, false));
+        assert!(!guided_first_migration(1, false, false));
+        assert!(!guided_first_migration(0, false, true));
+        // An imported batch is operator work, not a first migration.
+        assert!(!guided_first_migration(0, true, false));
     }
 
     #[test]
@@ -1697,7 +1798,6 @@ mod tests {
             "Add accounts"
         );
     }
-    use crate::core::Phase;
 
     fn inputs() -> OverviewPrimaryInputs {
         OverviewPrimaryInputs {

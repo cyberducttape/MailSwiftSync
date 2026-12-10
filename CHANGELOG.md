@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Overview keeps the guided first-migration steps until a mailbox has been
+  verified, instead of switching to the operator overview as soon as an
+  assessment or project exists. The steps end with **Check the result**,
+  which opens Verification. **Hide this guide** turns them off (saved
+  separately from appearance settings); an imported batch never shows them.
 - When MailSwiftSync cannot open its workspace, the startup screen and the
   temporary-workspace warning offer **Try again**, **Use another folder…**
   (a new workspace in a `MailSwiftSync` folder inside the chosen folder),
