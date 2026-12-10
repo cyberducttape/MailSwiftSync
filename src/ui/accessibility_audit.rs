@@ -785,7 +785,7 @@ fn autoconfig_username_suggestion_is_accessible_after_server_discovery() {
     let request = harness
         .app
         .autoconfig_identity(true, "example.org", "username-ui-test");
-    harness.app.autoconfig_request = Some(request);
+    harness.app.autoconfig_requests[0] = Some(request);
     harness.app.complete_autoconfig_lookup(
         "username-ui-test",
         true,
@@ -992,7 +992,15 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
         shown.contains("Use Gmail / Google Workspace settings"),
         "{shown}"
     );
-    assert!(shown.contains("Use server imap.example.org"), "{shown}");
+    assert!(
+        shown.contains("Try the usual server name imap.example.org"),
+        "{shown}"
+    );
+    // A derived server name is labelled as a guess, not published settings.
+    assert!(
+        shown.contains("This server name is a guess from the address"),
+        "{shown}"
+    );
     // Custom domains also get the opt-in lookup; known providers do not.
     assert!(
         shown.contains("Look up settings for example.org"),
@@ -1003,7 +1011,10 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
     // A filled-in server wins: the hint never second-guesses it.
     harness.app.form.profile.destination_host = "mail.example.org".into();
     let shown = text(&mut harness);
-    assert!(!shown.contains("Use server imap.example.org"), "{shown}");
+    assert!(
+        !shown.contains("Try the usual server name imap.example.org"),
+        "{shown}"
+    );
 }
 
 #[test]

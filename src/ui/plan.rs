@@ -322,26 +322,6 @@ impl App {
     }
 
     pub(crate) fn start_capability_probe(&mut self) {
-        if cfg!(windows)
-            && (!self
-                .form
-                .profile
-                .source_oauth_refresh_credential_id
-                .trim()
-                .is_empty()
-                || !self
-                    .form
-                    .profile
-                    .destination_oauth_refresh_credential_id
-                    .trim()
-                    .is_empty())
-        {
-            self.set_status(
-                "Windows migrations cannot yet use saved OAuth refresh credentials. Use a provider-supported app password or run this migration from Linux or macOS.",
-                StatusSeverity::Warning,
-            );
-            return;
-        }
         if let Err(error) = self.form.validate() {
             self.set_status(
                 self.language

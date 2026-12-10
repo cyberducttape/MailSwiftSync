@@ -240,15 +240,18 @@ pub(crate) struct App {
     /// The first-run action should land the operator in the first field they
     /// need to fill, rather than making them locate it on the Plan page.
     pub(crate) focus_source_user_after_navigation: bool,
-    /// Opt-in lookup of a domain's published IMAP settings: which account
-    /// (source?), the domain, and the result.
-    pub(crate) autoconfig_receiver: Option<Receiver<AutoconfigLookup>>,
-    /// Which account a pending lookup is for, so its card shows progress.
-    pub(crate) autoconfig_pending: Option<bool>,
-    /// The account identity a pending lookup was started for, including its
-    /// normalized mail domains and generation. Results from an earlier edit
-    /// are stale even when the account is later changed back.
-    pub(crate) autoconfig_request: Option<AutoconfigRequest>,
+    /// Opt-in lookup of a domain's published IMAP settings, one per account
+    /// (0 = source), so one slow domain never blocks the other account.
+    pub(crate) autoconfig_receivers: [Option<Receiver<AutoconfigLookup>>; 2],
+    /// The account identity each pending lookup was started for, including
+    /// its normalized mail domains and generation. Results from an earlier
+    /// edit are stale even when the account is later changed back. A lookup
+    /// is pending exactly while its request is set.
+    pub(crate) autoconfig_requests: [Option<AutoconfigRequest>; 2],
+    /// Keyring IDs created by the account card's "Remember" button (0 =
+    /// source) while their store is pending, so a failed store can remove
+    /// the reference again and say the password is kept for this session.
+    pub(crate) remember_credential_ids: [Option<String>; 2],
     /// Published login names awaiting explicit confirmation, scoped to the
     /// account identity and project for which discovery completed.
     pub(crate) autoconfig_username_suggestions: [Option<UsernameSuggestion>; 2],
@@ -918,7 +921,7 @@ impl App {
                 .is_some_and(crate::ui::queue_read_worker::QueueReadWorker::in_flight)
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
-            || self.autoconfig_receiver.is_some()
+            || self.autoconfig_receivers.iter().any(Option::is_some)
             || self
                 .run_telemetry
                 .has_live_countdowns(std::time::Instant::now())

@@ -302,11 +302,14 @@ impl App {
             "destination-account"
         };
         self.credential_state_label(ui, state, oauth, &refresh_id, &credential_id);
-        if cfg!(windows) && preset == crate::ProviderPreset::Microsoft365 {
+        // Discovery fills the server, and a new server clears the password,
+        // so pause secret entry until the lookup finishes or is cancelled.
+        let lookup_pending = self.autoconfig_lookup_pending(source);
+        if lookup_pending {
             ui.label(
-                RichText::new(language.message("ui.windows-microsoft-oauth-limitation"))
+                RichText::new(language.message("ui.autoconfig-password-after-lookup"))
                     .size(12.0)
-                    .color(colors.warning),
+                    .color(colors.text_secondary),
             );
         }
         if oauth {
@@ -368,13 +371,15 @@ impl App {
                     } else {
                         &mut self.form.destination_password
                     };
-                    secret_row(
-                        ui,
-                        language,
-                        language.message("ui.access-token"),
-                        password,
-                        visibility_title,
-                    );
+                    ui.add_enabled_ui(!lookup_pending, |ui| {
+                        secret_row(
+                            ui,
+                            language,
+                            language.message("ui.access-token"),
+                            password,
+                            visibility_title,
+                        );
+                    });
                 });
         } else {
             let google = preset == crate::ProviderPreset::GoogleWorkspace;
@@ -396,17 +401,20 @@ impl App {
             } else {
                 &mut self.form.destination_password
             };
-            secret_row(
-                ui,
-                language,
-                language.message(if google {
-                    "ui.app-password"
-                } else {
-                    "ui.password"
-                }),
-                password,
-                visibility_title,
-            );
+            ui.add_enabled_ui(!lookup_pending, |ui| {
+                secret_row(
+                    ui,
+                    language,
+                    language.message(if google {
+                        "ui.app-password"
+                    } else {
+                        "ui.password"
+                    }),
+                    password,
+                    visibility_title,
+                );
+            });
+            self.remember_sign_in_control(ui, source);
             if google
                 && ui
                     .link(language.text("Sign in with OAuth instead"))
@@ -552,6 +560,90 @@ impl App {
     /// saved keyring references (the keyring entries themselves stay), the
     /// OAuth sign-in result and any earlier account test. Called whenever
     /// the account's provider, mailbox, server or sign-in method changes.
+    /// Offer to keep a typed password in the OS keyring without opening the
+    /// advanced credential manager or choosing a keyring ID.
+    fn remember_sign_in_control(&mut self, ui: &mut egui::Ui, source: bool) {
+        let index = usize::from(!source);
+        let (password_entered, saved) = if source {
+            (
+                !self.form.source_password.is_empty(),
+                !self.form.profile.source_credential_id.trim().is_empty(),
+            )
+        } else {
+            (
+                !self.form.destination_password.is_empty(),
+                !self
+                    .form
+                    .profile
+                    .destination_credential_id
+                    .trim()
+                    .is_empty(),
+            )
+        };
+        if self.remember_credential_ids[index].is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(self.language.message("ui.remember-sign-in-saving"));
+            });
+            return;
+        }
+        if !password_entered || saved {
+            return;
+        }
+        let clicked = ui
+            .add_enabled(
+                !self.keyring_operation_pending(),
+                egui::Button::new(self.language.message("ui.remember-sign-in")),
+            )
+            .on_hover_text(self.language.message("ui.remember-sign-in-hint"))
+            .clicked();
+        ui.label(
+            RichText::new(self.language.message("ui.remember-sign-in-session-only"))
+                .size(12.0)
+                .color(self.theme_colors().text_secondary),
+        );
+        if clicked {
+            self.remember_sign_in(source);
+        }
+    }
+
+    /// Store this account's session password under a new keyring ID.
+    pub(crate) fn remember_sign_in(&mut self, source: bool) {
+        if self.keyring_operation_pending() {
+            return;
+        }
+        let id = format!(
+            "mailswiftsync-{}-{}",
+            if source { "source" } else { "destination" },
+            uuid::Uuid::new_v4().simple()
+        );
+        if source {
+            self.form.profile.source_credential_id = id.clone();
+        } else {
+            self.form.profile.destination_credential_id = id.clone();
+        }
+        self.remember_credential_ids[usize::from(!source)] = Some(id);
+        self.begin_keyring_operation(KeyringOperation::StorePassword { source });
+    }
+
+    /// Whether the account has a session secret or a saved credential that
+    /// [`Self::forget_account_credentials`] would clear.
+    pub(crate) fn account_has_credentials(&self, source: bool) -> bool {
+        let profile = &self.form.profile;
+        if source {
+            !self.form.source_password.is_empty()
+                || !profile.source_credential_id.trim().is_empty()
+                || !profile.source_oauth_refresh_credential_id.trim().is_empty()
+        } else {
+            !self.form.destination_password.is_empty()
+                || !profile.destination_credential_id.trim().is_empty()
+                || !profile
+                    .destination_oauth_refresh_credential_id
+                    .trim()
+                    .is_empty()
+        }
+    }
+
     pub(crate) fn forget_account_credentials(&mut self, source: bool) {
         let profile = &mut self.form.profile;
         let generation = &mut self.account_generations[usize::from(!source)];
@@ -567,6 +659,7 @@ impl App {
             profile.destination_oauth_refresh_credential_id.clear();
         }
         self.oauth_keyring_draft[usize::from(!source)] = None;
+        self.remember_credential_ids[usize::from(!source)] = None;
         if self.oauth_authorization_source == source
             && let Some(cancel) = &self.oauth_authorization_cancel
         {
@@ -1011,6 +1104,9 @@ impl App {
                 .message("ui.suggest-server")
                 .replace("{}", host),
         };
+        // `imap.<domain>` is a naming convention, not something the provider
+        // published; say so, unlike a lookup result or a known provider.
+        let guessed_host = matches!(suggestion, EndpointSuggestion::Host(_));
         ui.horizontal_wrapped(|ui| {
             if ui.button(label).clicked() {
                 match suggestion {
@@ -1033,29 +1129,43 @@ impl App {
                 }
             }
             if let Some(domain) = lookup_domain {
-                let pending = self.autoconfig_pending == Some(source);
-                let label = self
-                    .language
-                    .message("ui.autoconfig-look-up")
-                    .replace("{}", &domain);
-                let response = ui
-                    .add_enabled(self.autoconfig_receiver.is_none(), egui::Button::new(label))
-                    .on_hover_text(
+                let index = usize::from(!source);
+                if self.autoconfig_requests[index].is_some() {
+                    ui.spinner();
+                    ui.label(
+                        self.language
+                            .message("ui.autoconfig-looking-up")
+                            .replace("{}", &domain),
+                    );
+                    if ui
+                        .button(self.language.message("ui.autoconfig-cancel"))
+                        .clicked()
+                    {
+                        self.cancel_autoconfig_lookup(source);
+                    }
+                } else {
+                    let label = self
+                        .language
+                        .message("ui.autoconfig-look-up")
+                        .replace("{}", &domain);
+                    let response = ui.button(label).on_hover_text(
                         self.language
                             .message("ui.autoconfig-look-up-hint")
                             .replace("{}", &domain),
                     );
-                if response.clicked() {
-                    self.start_autoconfig_lookup(source, domain);
-                }
-                if pending {
-                    ui.spinner();
+                    if response.clicked() {
+                        self.start_autoconfig_lookup(source, domain);
+                    }
                 }
             }
             ui.label(
-                RichText::new(self.language.message("ui.suggested-from-address"))
-                    .size(12.0)
-                    .color(self.theme_colors().text_secondary),
+                RichText::new(self.language.message(if guessed_host {
+                    "ui.guessed-server-from-address"
+                } else {
+                    "ui.suggested-from-address"
+                }))
+                .size(12.0)
+                .color(self.theme_colors().text_secondary),
             );
         });
     }
@@ -1107,18 +1217,35 @@ impl App {
     /// Ask the domain's own autoconfig endpoints for its IMAP settings on a
     /// worker thread. Runs only on the operator's click.
     fn start_autoconfig_lookup(&mut self, source: bool, domain: String) {
-        self.autoconfig_username_suggestions[usize::from(!source)] = None;
+        let index = usize::from(!source);
+        self.autoconfig_username_suggestions[index] = None;
         let (tx, rx) = std::sync::mpsc::channel();
         let request_id = uuid::Uuid::new_v4().to_string();
         let request = self.autoconfig_identity(source, &domain, &request_id);
         let email = request.user.clone();
-        self.autoconfig_receiver = Some(rx);
-        self.autoconfig_pending = Some(source);
-        self.autoconfig_request = Some(request);
+        self.autoconfig_receivers[index] = Some(rx);
+        self.autoconfig_requests[index] = Some(request);
         std::thread::spawn(move || {
             let result = crate::mail_autoconfig::discover(&domain, &email);
             let _ = tx.send((request_id, source, domain, result));
         });
+    }
+
+    /// Stop waiting for this account's lookup. The worker may still finish
+    /// its HTTPS requests, but its result has nowhere to go.
+    pub(crate) fn cancel_autoconfig_lookup(&mut self, source: bool) {
+        let index = usize::from(!source);
+        if self.autoconfig_requests[index].take().is_some() {
+            self.autoconfig_receivers[index] = None;
+            self.set_status(
+                self.language.message("ui.autoconfig-cancelled"),
+                StatusSeverity::Info,
+            );
+        }
+    }
+
+    pub(crate) fn autoconfig_lookup_pending(&self, source: bool) -> bool {
+        self.autoconfig_requests[usize::from(!source)].is_some()
     }
 
     pub(crate) fn autoconfig_identity(
@@ -1208,7 +1335,8 @@ impl App {
         // Apply a lookup only to the account it was made for: an address or
         // provider edited meanwhile must never receive another domain's
         // server, and with it the credentials typed later.
-        let Some(requested) = self.autoconfig_request.clone() else {
+        let index = usize::from(!source);
+        let Some(requested) = self.autoconfig_requests[index].clone() else {
             return;
         };
         // A stale worker must not clear or overwrite the state of a newer
@@ -1216,8 +1344,7 @@ impl App {
         if requested.request_id != request_id {
             return;
         }
-        self.autoconfig_request = None;
-        self.autoconfig_pending = None;
+        self.autoconfig_requests[index] = None;
         if requested != self.autoconfig_identity(source, domain, request_id) {
             return;
         }
@@ -1274,10 +1401,13 @@ impl App {
                 *port = found.port.clone();
                 *tls = found.tls.into();
                 *auth = new_auth;
+                // Credentials stay bound to the server they were entered for,
+                // so a new server clears them. Say so: a success message alone
+                // would read as if the password were still there.
+                let cleared_credentials = identity_changed && self.account_has_credentials(source);
                 if identity_changed {
                     self.forget_account_credentials(source);
                 }
-                let index = usize::from(!source);
                 let username_suggestion =
                     username_suggestion.map(|name| crate::ui::app_state::UsernameSuggestion {
                         account_generation: self.account_generations[index],
@@ -1289,10 +1419,21 @@ impl App {
                 self.autoconfig_username_suggestions[index] = username_suggestion;
                 let text = self
                     .language
-                    .message("ui.autoconfig-found")
+                    .message(if cleared_credentials {
+                        "ui.autoconfig-found-reenter-credentials"
+                    } else {
+                        "ui.autoconfig-found"
+                    })
                     .replace("{domain}", domain)
                     .replace("{server}", &format!("{}:{}", found.host, found.port));
-                self.set_status(text, StatusSeverity::Success);
+                self.set_status(
+                    text,
+                    if cleared_credentials {
+                        StatusSeverity::Warning
+                    } else {
+                        StatusSeverity::Success
+                    },
+                );
             }
             Err(error) => self.set_status(error, StatusSeverity::Warning),
         }
@@ -1579,20 +1720,15 @@ impl App {
                 && (self.oauth_authorization_provider != "microsoft"
                     || crate::oauth_onboarding::tenant_problem(&self.oauth_authorization_tenant)
                         .is_none());
-            if cfg!(windows) {
-                ui.label(RichText::new(self.language.text(
-                    "Saved OAuth refresh is not supported for Windows migrations yet. Use another supported sign-in method or run this migration from Linux or macOS.",
-                )).color(self.theme_colors().warning));
-            }
             start = if fixed_side.is_some() && !pending {
-                ui.add_enabled_ui(registration_valid && !cfg!(windows), |ui| {
+                ui.add_enabled_ui(registration_valid, |ui| {
                     crate::ui::primary_button(ui, &start_label)
                 })
                 .inner
                 .clicked()
             } else {
                 ui.add_enabled(
-                    !pending && registration_valid && !cfg!(windows),
+                    !pending && registration_valid,
                     egui::Button::new(start_label),
                 )
                 .clicked()
@@ -1722,13 +1858,6 @@ impl App {
     }
 
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
-        if cfg!(windows) {
-            self.set_status(
-                "Saved OAuth refresh cannot be used by Windows imapsync migrations yet. No browser authorization was started.",
-                StatusSeverity::Warning,
-            );
-            return;
-        }
         let source = self.oauth_authorization_source;
         let provider = self.oauth_authorization_provider.clone();
         let tenant = if provider == "microsoft" {

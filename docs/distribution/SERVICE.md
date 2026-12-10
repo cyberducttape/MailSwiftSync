@@ -9,13 +9,13 @@ been imported, reviewed, and provisioned with the approved credential
 references. Keep Attention and verification-difference rows for operator
 review.
 
-Automatic OAuth refresh is currently qualified only on the Unix shell path.
-Windows refuses to launch a plan that requests `--oauthrefreshcmd1/2` until
-the packaged imapsync callback contract and native command-shell quoting have
-been qualified. On Windows, use a manually refreshed access token or run the
-automated migration under a qualified Unix service host; do not treat a saved
-refresh-credential reference as proof that a Windows unattended run can
-refresh tokens.
+Automatic OAuth refresh uses imapsync's `--oauthrefreshcmd1/2` callback on
+Linux, macOS and Windows. On Windows the helper is started through Perl's
+`IPC::Open3` without `cmd.exe`; MailSwiftSync double-quotes each path and
+refuses a path containing `%`, `"`, a control character or a trailing
+backslash. CI runs that command line through Strawberry Perl, but no live
+Windows provider pilot has run, so qualify an unattended Windows service host
+with a disposable mailbox before relying on it.
 
 ## Linux systemd
 
