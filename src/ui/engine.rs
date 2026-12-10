@@ -67,6 +67,7 @@ fn engine_check_identity(configured_path: &str, generation: u64) -> EngineCheckI
     let file_identity = canonical_path.as_ref().and_then(|path| {
         let metadata = std::fs::metadata(path).ok()?;
         let modified = metadata.modified().ok();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut identity = format!("size={};modified={modified:?}", metadata.len());
         #[cfg(unix)]
         {

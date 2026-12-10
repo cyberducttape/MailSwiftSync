@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Each account card has its own mail settings lookup, so a slow lookup for
+  one account no longer blocks the other. A pending lookup shows what it is
+  looking up and a Cancel button.
+- Password and access-token entry pause while that account's lookup runs.
+  When a lookup changes the server and clears a password entered earlier,
+  the status says to enter it again instead of only reporting success. The
+  credential reset itself is unchanged.
+- A server name derived from the address (`imap.<domain>`) is labelled as a
+  guess, separately from settings the provider published.
+- **Remember this password securely** under an account's password field
+  saves it in the OS keychain under a new keyring ID, without opening the
+  advanced credential manager. If the keychain refuses, the reference is
+  removed again and the status says the password is kept only until
+  MailSwiftSync closes.
 - The first-run Overview links to the step-by-step mailbox guide.
 - Each account card now says what is known about its sign-in: entered or
   saved but not tested, testing, verified, or failed. Green is used only
