@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Windows migrations can use a saved OAuth refresh credential, so a
+  Microsoft 365 or Google account connected in the browser keeps working
+  through a long transfer. imapsync 2.314 on Windows starts the refresh
+  helper through Perl's `IPC::Open3` without `cmd.exe`; MailSwiftSync
+  double-quotes each path and refuses one containing `%`, `"`, a control
+  character or a trailing backslash. The Windows warnings and the disabled
+  Connect button are gone. Windows CI runs the command line through
+  Strawberry Perl's `IPC::Open3` with spaces, parentheses, an apostrophe and
+  `&` in every path.
 - The first-run Overview links to the step-by-step mailbox guide.
 - Each account card now says what is known about its sign-in: entered or
   saved but not tested, testing, verified, or failed. Green is used only
