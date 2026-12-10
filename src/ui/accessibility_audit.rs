@@ -374,7 +374,9 @@ fn label_of(nodes: &HashMap<accesskit::NodeId, accesskit::Node>, id: accesskit::
             node.labelled_by()
                 .iter()
                 .chain(node.children())
-                .filter_map(|child| nodes.get(child).and_then(accesskit::Node::label))
+                .filter_map(|child| nodes.get(child))
+                // A label widget carries its text as its value.
+                .filter_map(|label| label.label().or_else(|| label.value()))
                 .next()
                 .map(str::to_owned)
         })
