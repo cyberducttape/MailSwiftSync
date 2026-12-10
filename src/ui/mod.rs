@@ -10,7 +10,7 @@ mod batch_confirmations;
 mod batch_filter;
 mod batch_queue;
 mod batch_sheet;
-mod bootstrap_failure;
+pub(crate) mod bootstrap_failure;
 mod command_center;
 mod confidence;
 mod folder_roles;
@@ -23,6 +23,7 @@ pub(crate) mod waves;
 pub(crate) mod debug_scene;
 pub(crate) mod engine;
 pub(crate) mod fonts;
+pub(crate) mod guide_preference;
 mod keyring_ops;
 mod language;
 mod mailbox_evidence;
@@ -52,7 +53,7 @@ pub(crate) use app_state::{
     OAuthAuthorizationPersisted, OAuthAuthorizationResult, OAuthAuthorizationStage,
 };
 pub(crate) use batch_queue::mailbox_import_available;
-pub(crate) use bootstrap_failure::BootstrapFailureScreen;
+pub(crate) use bootstrap_failure::StartupShell;
 pub(crate) use language::UiLanguage;
 pub(crate) use output::{
     contains_case_insensitive, fold_search_text, markdown_escape, push_visible_output,

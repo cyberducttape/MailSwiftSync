@@ -157,6 +157,12 @@ pub(crate) struct App {
     /// the operator confirms the host has been checked.
     pub(crate) process_review_required: bool,
     pub(crate) persistence_available: bool,
+    /// Set from the temporary-workspace warning: reopen the workspace at this
+    /// ledger (`None` = the default) once nothing is running.
+    pub(crate) workspace_restart_request: Option<Option<PathBuf>>,
+    /// Why durable state was unavailable at startup, for the diagnostic
+    /// report; the status line is overwritten by later messages.
+    pub(crate) persistence_detail: Option<String>,
     /// True only when the durable ledger is owned by another process. Kept
     /// typed so supervisors do not infer retry policy from diagnostics text.
     pub(crate) instance_lock_busy: bool,
@@ -234,15 +240,18 @@ pub(crate) struct App {
     /// The first-run action should land the operator in the first field they
     /// need to fill, rather than making them locate it on the Plan page.
     pub(crate) focus_source_user_after_navigation: bool,
-    /// Opt-in lookup of a domain's published IMAP settings: which account
-    /// (source?), the domain, and the result.
-    pub(crate) autoconfig_receiver: Option<Receiver<AutoconfigLookup>>,
-    /// Which account a pending lookup is for, so its card shows progress.
-    pub(crate) autoconfig_pending: Option<bool>,
-    /// The account identity a pending lookup was started for, including its
-    /// normalized mail domains and generation. Results from an earlier edit
-    /// are stale even when the account is later changed back.
-    pub(crate) autoconfig_request: Option<AutoconfigRequest>,
+    /// Opt-in lookup of a domain's published IMAP settings, one per account
+    /// (0 = source), so one slow domain never blocks the other account.
+    pub(crate) autoconfig_receivers: [Option<Receiver<AutoconfigLookup>>; 2],
+    /// The account identity each pending lookup was started for, including
+    /// its normalized mail domains and generation. Results from an earlier
+    /// edit are stale even when the account is later changed back. A lookup
+    /// is pending exactly while its request is set.
+    pub(crate) autoconfig_requests: [Option<AutoconfigRequest>; 2],
+    /// Keyring IDs created by the account card's "Remember" button (0 =
+    /// source) while their store is pending, so a failed store can remove
+    /// the reference again and say the password is kept for this session.
+    pub(crate) remember_credential_ids: [Option<String>; 2],
     /// Published login names awaiting explicit confirmation, scoped to the
     /// account identity and project for which discovery completed.
     pub(crate) autoconfig_username_suggestions: [Option<UsernameSuggestion>; 2],
@@ -356,6 +365,8 @@ pub(crate) struct App {
     pub(crate) theme: ThemeKind,
     pub(crate) ui_scale: f32,
     pub(crate) language: UiLanguage,
+    /// The person hid the guided first-migration steps on Overview.
+    pub(crate) first_migration_guide_hidden: bool,
     /// Operator/agency name and contact line applied to customer-proof
     /// exports. Independent of the migration plan/profile; see
     /// `branding::OperatorBranding`.
@@ -885,6 +896,15 @@ impl App {
         self.receiver.is_some()
     }
 
+    /// A pending request to reopen the workspace, honoured only while no
+    /// migration runs.
+    pub(crate) fn take_workspace_restart_request(&mut self) -> Option<Option<PathBuf>> {
+        if self.running() {
+            return None;
+        }
+        self.workspace_restart_request.take()
+    }
+
     /// Any background channel that `poll` must keep draining.
     pub(crate) fn background_work_pending(&self) -> bool {
         self.running()
@@ -903,7 +923,7 @@ impl App {
                 .is_some_and(crate::ui::queue_read_worker::QueueReadWorker::in_flight)
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
-            || self.autoconfig_receiver.is_some()
+            || self.autoconfig_receivers.iter().any(Option::is_some)
             || self
                 .run_telemetry
                 .has_live_countdowns(std::time::Instant::now())

@@ -332,15 +332,15 @@ fn discovery_result_for_an_edited_address_is_discarded() {
     let mut test = TestApp::new();
     let app = &mut test.app;
     app.form.profile.source_user = "person@first.example".into();
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-1"));
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "lookup-1"));
     app.form.profile.source_user = "person@second.example".into();
     app.complete_autoconfig_lookup("lookup-1", true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
-    assert!(app.autoconfig_request.is_none());
+    assert!(app.autoconfig_requests[0].is_none());
 
     // A changed provider choice also discards it.
     app.form.profile.source_user = "person@first.example".into();
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-2"));
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "lookup-2"));
     app.source_provider = ProviderPreset::Fastmail;
     app.complete_autoconfig_lookup("lookup-2", true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
@@ -348,10 +348,10 @@ fn discovery_result_for_an_edited_address_is_discarded() {
     // A result for the account as it still is applies, to that side only.
     app.form.source_password = "typed-before-discovery".to_owned().into();
     app.form.profile.source_credential_id = "saved-before-discovery".into();
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-3"));
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "lookup-3"));
     app.complete_autoconfig_lookup("lookup-3", false, "first.example", discovered());
     assert!(app.form.profile.destination_host.is_empty());
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-4"));
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "lookup-4"));
     app.complete_autoconfig_lookup("lookup-4", true, "first.example", discovered());
     assert_eq!(app.form.profile.source_host, "mail.first.example");
     assert!(app.form.source_password.is_empty());
@@ -364,25 +364,25 @@ fn discovery_result_requires_the_same_request_and_project() {
     let app = &mut test.app;
     app.selected_project_id = Some("project-a".into());
     app.form.profile.source_user = "person@first.example".into();
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "first.example", "lookup-current"));
-    app.autoconfig_pending = Some(true);
+    app.autoconfig_requests[0] =
+        Some(app.autoconfig_identity(true, "first.example", "lookup-current"));
 
     // A late response from a replaced request cannot clear the newer request.
     app.complete_autoconfig_lookup("lookup-old", true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
     assert_eq!(
-        app.autoconfig_request.as_ref().unwrap().request_id,
+        app.autoconfig_requests[0].as_ref().unwrap().request_id,
         "lookup-current"
     );
-    assert_eq!(app.autoconfig_pending, Some(true));
+    assert!(app.autoconfig_lookup_pending(true));
 
     // A project switch invalidates the request even when its mailbox fields
     // happen to be identical in both projects.
     app.selected_project_id = Some("project-b".into());
     app.complete_autoconfig_lookup("lookup-current", true, "first.example", discovered());
     assert!(app.form.profile.source_host.is_empty());
-    assert!(app.autoconfig_request.is_none());
-    assert_eq!(app.autoconfig_pending, None);
+    assert!(app.autoconfig_requests[0].is_none());
+    assert!(!app.autoconfig_lookup_pending(true));
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn discovered_username_is_presented_for_confirmation_and_unknown_auth_is_rejecte
     let mut test = TestApp::new();
     let app = &mut test.app;
     app.form.profile.source_user = "alice@example.org".into();
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "example.org", "username-1"));
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "example.org", "username-1"));
     let mut suggestion = discovered().unwrap();
     suggestion.username = Some("alice".into());
     app.complete_autoconfig_lookup("username-1", true, "example.org", Ok(suggestion));
@@ -402,7 +402,8 @@ fn discovered_username_is_presented_for_confirmation_and_unknown_auth_is_rejecte
         Some("alice")
     );
 
-    app.autoconfig_request = Some(app.autoconfig_identity(true, "example.org", "unsupported-1"));
+    app.autoconfig_requests[0] =
+        Some(app.autoconfig_identity(true, "example.org", "unsupported-1"));
     let original_host = app.form.profile.source_host.clone();
     let mut unsupported = discovered().unwrap();
     unsupported.auth = "unsupported";
@@ -470,4 +471,117 @@ fn stale_oauth_persistence_does_not_remember_registration_or_attach_credential()
             .is_empty()
     );
     assert!(app.oauth_registrations.google.is_none());
+}
+
+#[test]
+fn each_account_has_its_own_discovery_and_cancel() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.form.profile.destination_user = "person@second.example".into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "src-1"));
+    app.autoconfig_requests[1] = Some(app.autoconfig_identity(false, "second.example", "dst-1"));
+    assert!(app.autoconfig_lookup_pending(true));
+    assert!(app.autoconfig_lookup_pending(false));
+
+    // Cancelling the source lookup leaves the destination lookup running,
+    // and a late source result is ignored.
+    app.cancel_autoconfig_lookup(true);
+    assert!(!app.autoconfig_lookup_pending(true));
+    assert!(app.autoconfig_lookup_pending(false));
+    app.complete_autoconfig_lookup("src-1", true, "first.example", discovered());
+    assert!(app.form.profile.source_host.is_empty());
+
+    let mut destination = discovered().unwrap();
+    destination.host = "mail.second.example".into();
+    app.complete_autoconfig_lookup("dst-1", false, "second.example", Ok(destination));
+    assert_eq!(app.form.profile.destination_host, "mail.second.example");
+    assert!(!app.autoconfig_lookup_pending(false));
+}
+
+#[test]
+fn discovery_that_clears_a_typed_password_says_to_enter_it_again() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.form.source_password = "typed-before-lookup".to_owned().into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "pw-1"));
+    app.complete_autoconfig_lookup("pw-1", true, "first.example", discovered());
+
+    // The security boundary stays: a new server clears the secret.
+    assert_eq!(app.form.profile.source_host, "mail.first.example");
+    assert!(app.form.source_password.is_empty());
+    let (message, severity) = (app.status.text.clone(), app.status.severity);
+    assert!(
+        message.contains("enter"),
+        "status must ask for the password again"
+    );
+    assert_eq!(severity, crate::ui::StatusSeverity::Warning);
+
+    // Without a secret to clear, the plain success message is kept.
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "pw-2"));
+    app.complete_autoconfig_lookup("pw-2", true, "first.example", discovered());
+    assert_eq!(app.status.severity, crate::ui::StatusSeverity::Success);
+}
+
+#[test]
+fn a_refused_remember_keeps_the_session_password_and_drops_the_reference() {
+    use crate::ui::keyring_ops::{KeyringOperation, KeyringOperationResult};
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.source_password = "session-only".to_owned().into();
+    app.form.profile.source_credential_id = "mailswiftsync-source-abc".into();
+    app.remember_credential_ids[0] = Some("mailswiftsync-source-abc".into());
+    app.complete_keyring_operation(KeyringOperationResult {
+        operation: KeyringOperation::StorePassword { source: true },
+        credential_id: "mailswiftsync-source-abc".into(),
+        identity: None,
+        outcome: Err("no secret service".into()),
+    });
+    assert!(app.form.profile.source_credential_id.is_empty());
+    assert_eq!(app.form.source_password.as_str(), "session-only");
+    assert!(app.remember_credential_ids[0].is_none());
+    assert_eq!(app.status.severity, crate::ui::StatusSeverity::Warning);
+    assert!(app.status.text.contains("until MailSwiftSync closes"));
+
+    // A successful store keeps the new reference.
+    app.form.profile.source_credential_id = "mailswiftsync-source-def".into();
+    app.remember_credential_ids[0] = Some("mailswiftsync-source-def".into());
+    app.complete_keyring_operation(KeyringOperationResult {
+        operation: KeyringOperation::StorePassword { source: true },
+        credential_id: "mailswiftsync-source-def".into(),
+        identity: None,
+        outcome: Ok(None),
+    });
+    assert_eq!(
+        app.form.profile.source_credential_id,
+        "mailswiftsync-source-def"
+    );
+    assert!(app.remember_credential_ids[0].is_none());
+    assert_eq!(app.status.severity, crate::ui::StatusSeverity::Success);
+}
+
+#[test]
+fn a_remember_result_for_a_changed_keyring_id_still_ends_the_pending_state() {
+    use crate::ui::keyring_ops::{KeyringOperation, KeyringOperationResult};
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_credential_id = "edited-meanwhile".into();
+    app.remember_credential_ids[0] = Some("mailswiftsync-source-old".into());
+    app.complete_keyring_operation(KeyringOperationResult {
+        operation: KeyringOperation::StorePassword { source: true },
+        credential_id: "mailswiftsync-source-other".into(),
+        identity: None,
+        outcome: Err("no secret service".into()),
+    });
+    assert!(app.remember_credential_ids[0].is_none());
+    assert_eq!(app.form.profile.source_credential_id, "edited-meanwhile");
+
+    // Resetting the account's credentials also ends a pending Remember.
+    app.remember_credential_ids[0] = Some("mailswiftsync-source-new".into());
+    app.forget_account_credentials(true);
+    assert!(app.remember_credential_ids[0].is_none());
 }

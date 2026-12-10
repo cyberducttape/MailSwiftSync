@@ -128,19 +128,20 @@ impl App {
             WorkerPoll::Pending => {}
         }
         self.poll_engine_setup();
-        match poll_worker(&mut self.autoconfig_receiver) {
-            WorkerPoll::Ready((request_id, source, domain, result)) => {
-                self.complete_autoconfig_lookup(&request_id, source, &domain, result);
+        for index in 0..2 {
+            match poll_worker(&mut self.autoconfig_receivers[index]) {
+                WorkerPoll::Ready((request_id, source, domain, result)) => {
+                    self.complete_autoconfig_lookup(&request_id, source, &domain, result);
+                }
+                WorkerPoll::Stopped => {
+                    self.autoconfig_requests[index] = None;
+                    self.set_status(
+                        format!("Mail settings lookup {WORKER_STOPPED_UNEXPECTEDLY}."),
+                        StatusSeverity::Error,
+                    );
+                }
+                WorkerPoll::Pending => {}
             }
-            WorkerPoll::Stopped => {
-                self.autoconfig_pending = None;
-                self.autoconfig_request = None;
-                self.set_status(
-                    format!("Mail settings lookup {WORKER_STOPPED_UNEXPECTEDLY}."),
-                    StatusSeverity::Error,
-                );
-            }
-            WorkerPoll::Pending => {}
         }
         match poll_worker(&mut self.keyring_operation_receiver) {
             WorkerPoll::Ready(result) => self.complete_keyring_operation(result),

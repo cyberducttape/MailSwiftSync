@@ -55,10 +55,15 @@ If you chose the IMAP-to-IMAP route and skipped installation, click the
    click **Look up settings for …** under the server field when it appears.
    The lookup asks the domain's mail-setup servers for an IMAP address; it sends the domain,
    not your full email address. If no settings are found, enter the server your
-   provider documents. A suggested `imap.example.com` address is only a guess.
+   provider documents. A suggested `imap.example.com` address is only a guess,
+   and the card labels it as one. Each account looks up on its own, and
+   **Cancel lookup** stops a slow lookup. Enter the password after the lookup
+   finishes: a lookup that fills in a new server clears a password typed
+   earlier, and the status bar asks you to enter it again.
 4. Complete the sign-in method shown for that provider: connect in the browser
    when offered, or enter the password or app password for password-based
-   sign-in.
+   sign-in. Click **Remember this password securely** to keep it in your
+   computer's keychain; otherwise it is kept only until MailSwiftSync closes.
 5. For an IMAP destination, repeat these steps in **Destination account** (the
    new mailbox). For a local Dovecot destination, the card says **Local
    Dovecot destination**; you do not enter a destination server, password, or
