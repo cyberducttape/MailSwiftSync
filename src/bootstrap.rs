@@ -454,6 +454,8 @@ impl App {
             _instance_lock: instance_lock.and_then(Result::ok),
             process_review_required: unverified_process_count > 0,
             persistence_available: persistence_warning.is_none(),
+            workspace_restart_request: None,
+            persistence_detail: persistence_warning.clone(),
             instance_lock_busy,
             profile_available: profile_warning.is_none(),
             selected_project_id: restored_bulk_project_id

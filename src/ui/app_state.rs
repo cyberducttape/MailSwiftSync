@@ -157,6 +157,12 @@ pub(crate) struct App {
     /// the operator confirms the host has been checked.
     pub(crate) process_review_required: bool,
     pub(crate) persistence_available: bool,
+    /// Set from the temporary-workspace warning: reopen the workspace at this
+    /// ledger (`None` = the default) once nothing is running.
+    pub(crate) workspace_restart_request: Option<Option<PathBuf>>,
+    /// Why durable state was unavailable at startup, for the diagnostic
+    /// report; the status line is overwritten by later messages.
+    pub(crate) persistence_detail: Option<String>,
     /// True only when the durable ledger is owned by another process. Kept
     /// typed so supervisors do not infer retry policy from diagnostics text.
     pub(crate) instance_lock_busy: bool,
@@ -883,6 +889,15 @@ impl App {
 
     pub(crate) fn running(&self) -> bool {
         self.receiver.is_some()
+    }
+
+    /// A pending request to reopen the workspace, honoured only while no
+    /// migration runs.
+    pub(crate) fn take_workspace_restart_request(&mut self) -> Option<Option<PathBuf>> {
+        if self.running() {
+            return None;
+        }
+        self.workspace_restart_request.take()
     }
 
     /// Any background channel that `poll` must keep draining.

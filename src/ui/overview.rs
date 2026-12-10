@@ -13,6 +13,62 @@ use crate::ui::{customer_proof_ready, recommended_workspace_action};
 use eframe::egui::{self, RichText};
 
 impl App {
+    /// Recovery actions for a session that fell back to temporary state.
+    /// Nothing here resets or deletes the ledger that failed to open.
+    fn temporary_workspace_recovery(&mut self, ui: &mut egui::Ui) {
+        let idle = !self.running();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    idle,
+                    egui::Button::new(self.language.message("ui.workspace-retry")),
+                )
+                .clicked()
+            {
+                self.workspace_restart_request = Some(self.state_path.clone());
+            }
+            if ui
+                .add_enabled(
+                    idle,
+                    egui::Button::new(self.language.message("ui.workspace-choose-folder")),
+                )
+                .on_hover_text(self.language.message("ui.workspace-choose-folder-hint"))
+                .clicked()
+                && let Some(path) = crate::ui::bootstrap_failure::choose_workspace_folder()
+            {
+                self.workspace_restart_request = Some(Some(path));
+            }
+            if let Some(path) = self.state_path.clone()
+                && ui
+                    .button(self.language.message("ui.workspace-open-folder"))
+                    .clicked()
+            {
+                crate::ui::bootstrap_failure::open_containing_folder(ui.ctx(), &path);
+            }
+            if ui
+                .button(self.language.message("ui.copy-diagnostic-report"))
+                .clicked()
+            {
+                let report = crate::ui::bootstrap_failure::startup_diagnostic_report(
+                    self.state_path.as_deref(),
+                    &[
+                        self.language.message("ui.durable-workspace-unavailable"),
+                        self.persistence_detail.as_deref().unwrap_or_default(),
+                    ],
+                );
+                ui.ctx().copy_text(report);
+            }
+        });
+        ui.label(
+            RichText::new(
+                self.language
+                    .message("ui.workspace-retry-discards-temporary"),
+            )
+            .size(12.0)
+            .color(self.theme_colors().text_secondary),
+        );
+    }
+
     pub(crate) fn overview_view(&mut self, ui: &mut egui::Ui) {
         let colors = self.theme_colors();
         crate::ui::page_header(
@@ -52,6 +108,7 @@ impl App {
                         self.active_view = WorkspaceView::Activity;
                     }
                 });
+                self.temporary_workspace_recovery(ui);
             });
             ui.add_space(8.0);
         }
