@@ -9,7 +9,12 @@ Download the published preview, install it on a clean supported OS, launch the
 installed executable, install the qualified engine, and confirm the engine
 reports the qualified version. The [`Installer smoke`](../.github/workflows/installer-smoke.yml)
 workflow covers fresh Linux, macOS, and Windows user directories, opts into
-the preview channel, and launches the installed application. The
+the preview channel, and launches the installed application's desktop window:
+on Linux through the installed desktop entry under Xvfb with OpenGL and
+Vulkan, on Windows through the Start menu shortcut (closed through its window,
+clean exit required), and on macOS as an on-screen window of the installed
+binary (quit with SIGTERM, because a bare executable has no bundle for
+AppleScript to address). Wayland-native launch is not covered. The
 [`Engine install smoke`](../.github/workflows/engine-install-smoke.yml)
 workflow checks engine installation and launch compatibility on its supported
 OS and Linux distribution matrix.

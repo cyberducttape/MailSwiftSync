@@ -192,6 +192,29 @@ impl App {
             identity,
             outcome,
         } = result;
+        if let KeyringOperation::StorePassword { source } = operation
+            && let Some(remembered) = self.remember_credential_ids[usize::from(!source)].take()
+            && remembered == credential_id
+            && let Err(error) = &outcome
+        {
+            // Keep the password for this session, but do not leave the
+            // profile pointing at a keyring entry that was never written.
+            let reference = if source {
+                &mut self.form.profile.source_credential_id
+            } else {
+                &mut self.form.profile.destination_credential_id
+            };
+            if reference.trim() == credential_id {
+                reference.clear();
+            }
+            self.set_status(
+                self.language
+                    .message("ui.remember-sign-in-failed")
+                    .replace("{error}", error),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if let KeyringOperation::CheckCredential { source } = operation {
             let index = usize::from(!source);
             let identity = identity.unwrap_or_default();
