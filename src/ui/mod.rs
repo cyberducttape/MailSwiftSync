@@ -23,6 +23,7 @@ pub(crate) mod waves;
 pub(crate) mod debug_scene;
 pub(crate) mod engine;
 pub(crate) mod fonts;
+pub(crate) mod guide_preference;
 mod keyring_ops;
 mod language;
 mod mailbox_evidence;

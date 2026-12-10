@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Overview keeps the guided first-migration steps until a mailbox has been
+  verified, instead of switching to the operator overview as soon as an
+  assessment or project exists. The steps end with **Check the result**,
+  which opens Verification. **Hide this guide** turns them off (saved
+  separately from appearance settings); an imported batch never shows them.
 - The first-run Overview links to the step-by-step mailbox guide.
 - Each account card now says what is known about its sign-in: entered or
   saved but not tested, testing, verified, or failed. Green is used only

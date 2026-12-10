@@ -568,6 +568,7 @@ impl App {
             dark_mode: appearance.dark_mode,
             theme: appearance.theme,
             ui_scale: appearance.ui_scale,
+            first_migration_guide_hidden: crate::ui::guide_preference::load_guide_hidden(),
             language: appearance.language,
             branding: crate::branding::OperatorBranding::load(),
             bulk_live_confirm_open: false,
