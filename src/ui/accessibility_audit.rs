@@ -79,6 +79,10 @@ impl Harness {
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         let app = &mut self.app;
         let frame = &mut self.frame;
+        let kinds = events
+            .iter()
+            .map(|event| format!("{event:?}").chars().take(40).collect::<String>())
+            .collect::<Vec<_>>();
         self.context.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
@@ -86,8 +90,19 @@ impl Harness {
                 ..Default::default()
             },
             |ui| {
+                // Trace view changes: the journey on CI once found the
+                // Overview again right after opening the account setup.
+                let before = app.active_view;
                 EframeApp::logic(app, ui.ctx(), frame);
+                let after_logic = app.active_view;
                 EframeApp::ui(app, ui, frame);
+                if before != app.active_view || before != after_logic {
+                    eprintln!(
+                        "view {before:?} -> {after_logic:?} (logic) -> {:?} (ui); pass {}; events {kinds:?}",
+                        app.active_view,
+                        ui.ctx().current_pass_index()
+                    );
+                }
             },
         )
     }
