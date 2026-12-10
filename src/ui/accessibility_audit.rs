@@ -1592,12 +1592,23 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
     // 1. An empty configuration, then the Overview's first action.
     let mut harness = Harness::new(1.0, false);
     assert!(harness.app.form.profile.source_host.is_empty());
+    // Startup checks finish in the background and can add lines above the
+    // first action, which moves it; a click aimed at the moved button does
+    // nothing. Click once the window has settled, as a person would.
+    harness.wait_until("startup", Duration::from_secs(60), |app| {
+        !app.background_work_pending()
+    });
     let configure = harness
         .app
         .language
         .message("ui.configure-first-mailbox")
         .to_owned();
     harness.click(&configure);
+    assert_eq!(
+        harness.app.active_view,
+        WorkspaceView::Plan,
+        "Configure first mailbox should open the account setup"
+    );
 
     // 2. Both accounts through the UI, with a wrong source password first.
     let wrong = format!("{}-not-it", fixture.login.len());
@@ -1674,6 +1685,9 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
 
     // 6. Restart on the same workspace and copy again.
     let mut harness = Harness::reopen(state_directory.clone());
+    harness.wait_until("startup", Duration::from_secs(60), |app| {
+        !app.background_work_pending()
+    });
     let _typed = enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
     eprintln!("after restart, credentials were re-entered");
     harness.app.active_view = WorkspaceView::Plan;
