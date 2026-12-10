@@ -202,7 +202,8 @@ impl Harness {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::CTRL,
+                // Select all: egui reads the platform command key, not raw Ctrl.
+                modifiers: Modifiers::COMMAND,
             },
             Event::Text(value.into()),
         ]);
@@ -993,6 +994,19 @@ fn live_batch_confirmation_shows_cutover_readiness() {
 }
 
 #[test]
+fn typing_into_a_field_replaces_what_it_held() {
+    // The live tests retype a refused password; appending would send the
+    // old and new text together.
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Plan;
+    harness.app.source_provider = crate::provider::ProviderPreset::GenericImap;
+    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
+    harness.type_into_input("Server", "first.example.org", true);
+    harness.type_into_input("Server", "second.example.org", true);
+    assert_eq!(harness.app.form.profile.source_host, "second.example.org");
+}
+
+#[test]
 fn account_address_offers_server_settings_while_the_server_is_empty() {
     let mut harness = Harness::new(1.0, false);
     harness.app.active_view = WorkspaceView::Plan;
@@ -1261,8 +1275,8 @@ fn live_account_test_explains_a_refused_sign_in() {
     assert!(harness.app.destination_capabilities.is_some());
 
     harness.type_into_input("Password", &correct_login, true);
-    let (_, severity) = test_accounts(&mut harness);
-    assert_eq!(severity, crate::StatusSeverity::Success);
+    let (status, severity) = test_accounts(&mut harness);
+    assert_eq!(severity, crate::StatusSeverity::Success, "{status}");
     assert!(harness.app.source_capabilities.is_some());
     assert!(harness.app.destination_capabilities.is_some());
 }
