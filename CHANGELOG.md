@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- When MailSwiftSync cannot open its workspace, the startup screen and the
+  temporary-workspace warning offer **Try again**, **Use another folder…**
+  (a new workspace in a `MailSwiftSync` folder inside the chosen folder),
+  **Open workspace folder** and **Copy diagnostic report** (version,
+  platform, ledger path and errors; no credentials). Recovery never resets,
+  moves or deletes the existing ledger, and restarting waits until no
+  migration runs.
 - Each account card has its own mail settings lookup, so a slow lookup for
   one account no longer blocks the other. A pending lookup shows what it is
   looking up and a Cancel button.
