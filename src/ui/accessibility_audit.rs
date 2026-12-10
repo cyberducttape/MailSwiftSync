@@ -186,7 +186,22 @@ impl Harness {
                 })
                 .map(|node| (node.role(), node.label(), node.value(), node.placeholder()))
                 .collect::<Vec<_>>();
-            panic!("no accessible text input named {label:?}; available: {available:?}");
+            let mut visible = nodes
+                .values()
+                .filter_map(|node| node.label().or_else(|| node.value()))
+                .map(|text| text.chars().take(80).collect::<String>())
+                .collect::<Vec<_>>();
+            visible.truncate(60);
+            panic!(
+                "no accessible text input named {label:?}; available: {available:?}; \
+                 view: {:?}, profile available: {}, read-only workspace: {}, status ({:?}): {}; \
+                 visible text: {visible:?}",
+                self.app.active_view,
+                self.app.profile_available,
+                self.app.workspace_read_only,
+                self.app.status.severity,
+                self.app.status.text
+            );
         };
         self.frame(vec![Event::AccessKitActionRequest(
             accesskit::ActionRequest {
