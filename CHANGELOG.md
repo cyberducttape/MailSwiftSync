@@ -7,6 +7,15 @@
   through the GUI against a disposable Dovecot IMAPS server: wrong
   password, account test, rehearsal, live copy with matching counts, a
   restart, and an incremental pass that copies exactly the new message.
+- Windows migrations can use a saved OAuth refresh credential, so a
+  Microsoft 365 or Google account connected in the browser keeps working
+  through a long transfer. imapsync 2.314 on Windows starts the refresh
+  helper through Perl's `IPC::Open3` without `cmd.exe`; MailSwiftSync
+  double-quotes each path and refuses one containing `%`, `"`, a control
+  character or a trailing backslash. The Windows warnings and the disabled
+  Connect button are gone. Windows CI runs the command line through
+  Strawberry Perl's `IPC::Open3` with spaces, parentheses, an apostrophe and
+  `&` in every path.
 - Update `serde`, `serde_core` and `serde_derive` 1.0.229 → 1.0.230 in both
   lockfiles; 1.0.229 was yanked, which failed the `cargo deny` dependency
   policy on every pull request.
