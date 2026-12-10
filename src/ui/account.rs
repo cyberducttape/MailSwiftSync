@@ -312,13 +312,6 @@ impl App {
                     .color(colors.text_secondary),
             );
         }
-        if cfg!(windows) && preset == crate::ProviderPreset::Microsoft365 {
-            ui.label(
-                RichText::new(language.message("ui.windows-microsoft-oauth-limitation"))
-                    .size(12.0)
-                    .color(colors.warning),
-            );
-        }
         if oauth {
             if let Some((provider, provider_label)) = browser_oauth_provider(preset) {
                 let label = language
@@ -1727,20 +1720,15 @@ impl App {
                 && (self.oauth_authorization_provider != "microsoft"
                     || crate::oauth_onboarding::tenant_problem(&self.oauth_authorization_tenant)
                         .is_none());
-            if cfg!(windows) {
-                ui.label(RichText::new(self.language.text(
-                    "Saved OAuth refresh is not supported for Windows migrations yet. Use another supported sign-in method or run this migration from Linux or macOS.",
-                )).color(self.theme_colors().warning));
-            }
             start = if fixed_side.is_some() && !pending {
-                ui.add_enabled_ui(registration_valid && !cfg!(windows), |ui| {
+                ui.add_enabled_ui(registration_valid, |ui| {
                     crate::ui::primary_button(ui, &start_label)
                 })
                 .inner
                 .clicked()
             } else {
                 ui.add_enabled(
-                    !pending && registration_valid && !cfg!(windows),
+                    !pending && registration_valid,
                     egui::Button::new(start_label),
                 )
                 .clicked()
@@ -1870,13 +1858,6 @@ impl App {
     }
 
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
-        if cfg!(windows) {
-            self.set_status(
-                "Saved OAuth refresh cannot be used by Windows imapsync migrations yet. No browser authorization was started.",
-                StatusSeverity::Warning,
-            );
-            return;
-        }
         let source = self.oauth_authorization_source;
         let provider = self.oauth_authorization_provider.clone();
         let tenant = if provider == "microsoft" {

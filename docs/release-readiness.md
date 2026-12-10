@@ -367,10 +367,12 @@ reconciliation as successful.
   process memory for keyring persistence recovery, without attempting another
   provider exchange.
 
-  Automatic refresh callbacks are currently supported only on the Unix shell
-  path. Windows refuses plans requesting `--oauthrefreshcmd1/2` until native
-  command-shell quoting is qualified; on Windows, use a manually refreshed
-  access token or a qualified Unix host.
+  Automatic refresh callbacks (`--oauthrefreshcmd1/2`) run on Linux, macOS and
+  Windows. On Windows the
+  helper is started through Perl's `IPC::Open3` without `cmd.exe`; each path is
+  double-quoted and a path containing `%`, `"`, a control character or a
+  trailing backslash is refused. CI checks the command line through
+  Strawberry Perl; a live Windows provider pilot has not run.
 
 ## Available in 0.1
 
@@ -835,9 +837,9 @@ separately; do not claim adaptive useful-throughput optimization today.
   token is stored) automatic access-token refresh before each live launch,
   during qualified imapsync reconnects, and before independent verification.
   Rotated refresh tokens are persisted to the configured keyring or the run
-  fails closed. Automatic callback refresh is currently Unix-only; Windows
-  refuses `--oauthrefreshcmd1/2` until native command-shell quoting is
-  qualified.
+  fails closed. Automatic callback refresh runs on Linux, macOS and
+  Windows; the Windows command line is checked through Strawberry Perl in CI,
+  without a live Windows provider pilot.
   Remote Dovecot execution is deliberately disabled until the application has
   a delivery mechanism that cannot expose credentials through
   destination-host process inspection.

@@ -361,7 +361,6 @@ fn append_oauth_refresh_command(
     if refresh_id.is_empty() {
         return Ok(());
     }
-    require_oauth_refresh_shell_support(cfg!(windows))?;
     let config = form
         .load_oauth_refresh_config(side == 1)?
         .ok_or_else(|| {
@@ -377,13 +376,20 @@ fn append_oauth_refresh_command(
     .map_err(|error| format!("could not prepare OAuth refresh configuration: {error}"))?;
     let executable = std::env::current_exe()
         .map_err(|error| format!("could not locate MailSwiftSync OAuth refresh helper: {error}"))?;
-    let command = format!(
-        "{} oauth-access-token {} {} --persist-keyring-id {}",
-        shell_quote(&executable.to_string_lossy()),
-        shell_quote(&config_file.to_string_lossy()),
-        shell_quote(&token_file.to_string_lossy()),
-        shell_quote(refresh_id),
-    );
+    let executable = executable.to_string_lossy();
+    let config = config_file.to_string_lossy();
+    let token = token_file.to_string_lossy();
+    let command = oauth_refresh_command_line(
+        cfg!(windows),
+        &[
+            &executable,
+            "oauth-access-token",
+            &config,
+            &token,
+            "--persist-keyring-id",
+            refresh_id,
+        ],
+    )?;
     args.extend([format!("--oauthrefreshcmd{side}"), command]);
     Ok(())
 }
@@ -392,14 +398,51 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn require_oauth_refresh_shell_support(is_windows: bool) -> Result<(), String> {
-    if is_windows {
-        Err(
-            "Automatic OAuth refresh is not supported for Windows imapsync migrations yet. Browser authorization and account testing may succeed, but rehearsal cannot run with a saved OAuth refresh credential. Use an app password where the provider supports it, or run the migration from a supported Linux or macOS host.".to_owned(),
-        )
+/// Build the `--oauthrefreshcmd` string for the host imapsync.
+///
+/// On Unix imapsync runs the string through `/bin/sh`. On Windows imapsync
+/// 2.314 passes it to Perl's `IPC::Open3`, which spawns the program directly
+/// when the string has no `%`, `<`, `>` or `|` outside double quotes: it
+/// splits at spaces outside double quotes, keeps already-quoted arguments
+/// unchanged, and hands the joined line to `CreateProcess`. Every argument is
+/// therefore double-quoted, and anything that would send the line through
+/// `cmd.exe` or change how it splits is refused instead of escaped.
+fn oauth_refresh_command_line(windows: bool, args: &[&str]) -> Result<String, String> {
+    if windows {
+        windows_direct_spawn_command_line(args)
     } else {
-        Ok(())
+        Ok(args
+            .iter()
+            .map(|arg| shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" "))
     }
+}
+
+fn windows_direct_spawn_command_line(args: &[&str]) -> Result<String, String> {
+    let mut quoted = Vec::with_capacity(args.len());
+    for arg in args {
+        let refused = if arg.is_empty() {
+            Some("is empty")
+        } else if arg.contains('"') {
+            Some("contains a double quote")
+        } else if arg.contains('%') {
+            Some("contains %, which Windows would expand")
+        } else if arg.chars().any(|c| c.is_control()) {
+            Some("contains a control character")
+        } else if arg.ends_with('\\') {
+            Some("ends with a backslash")
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            return Err(format!(
+                "Automatic OAuth refresh cannot run on this Windows computer because a MailSwiftSync file path {reason}. Move MailSwiftSync or its temporary folder to a path without that character, or use an app password where the provider supports it."
+            ));
+        }
+        quoted.push(format!("\"{arg}\""));
+    }
+    Ok(quoted.join(" "))
 }
 
 pub(crate) struct PreparedCommand {
@@ -708,22 +751,7 @@ mod dovecot_runtime_config_tests {
 
 #[cfg(test)]
 mod oauth_refresh_command_tests {
-    use super::{require_oauth_refresh_shell_support, shell_quote};
-
-    #[test]
-    fn windows_oauth_refresh_remains_fail_closed() {
-        let error = require_oauth_refresh_shell_support(true).unwrap_err();
-        assert!(error.contains("not supported for Windows"));
-        assert!(error.contains("rehearsal cannot run"));
-    }
-
-    #[test]
-    fn native_oauth_refresh_guard_matches_the_host_platform() {
-        assert_eq!(
-            require_oauth_refresh_shell_support(cfg!(windows)).is_ok(),
-            !cfg!(windows)
-        );
-    }
+    use super::{oauth_refresh_command_line, shell_quote};
 
     #[test]
     fn posix_refresh_command_quotes_spaces_unicode_and_shell_metacharacters() {
@@ -731,5 +759,119 @@ mod oauth_refresh_command_tests {
             shell_quote("/tmp/Mail Swift/配置'sync;$()"),
             "'/tmp/Mail Swift/配置'\\''sync;$()'"
         );
+        assert_eq!(
+            oauth_refresh_command_line(false, &["/opt/Mail Swift/mss", "oauth-access-token"])
+                .unwrap(),
+            "'/opt/Mail Swift/mss' 'oauth-access-token'"
+        );
+    }
+
+    #[test]
+    fn windows_refresh_command_quotes_every_argument_for_direct_spawn() {
+        let line = oauth_refresh_command_line(
+            true,
+            &[
+                r"C:\Users\Ana O'Brien (Work)\AppData\Local\MailSwiftSync\mailswiftsync.exe",
+                "oauth-access-token",
+                r"C:\Users\Ana O'Brien (Work)\AppData\Local\Temp\run-1\oauth-refresh-1.json",
+                r"\\server\share\配置 & co\source.secret",
+                "--persist-keyring-id",
+                "mailswiftsync-oauth-ms365",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            r#""C:\Users\Ana O'Brien (Work)\AppData\Local\MailSwiftSync\mailswiftsync.exe" "oauth-access-token" "C:\Users\Ana O'Brien (Work)\AppData\Local\Temp\run-1\oauth-refresh-1.json" "\\server\share\配置 & co\source.secret" "--persist-keyring-id" "mailswiftsync-oauth-ms365""#
+        );
+    }
+
+    #[test]
+    fn windows_refresh_command_refuses_what_would_reach_cmd_or_resplit() {
+        for bad in [
+            r"C:\Users\100%\mss.exe",
+            "C:\\Users\\a\"b\\mss.exe",
+            "C:\\Users\\a\nb\\mss.exe",
+            r"C:\Users\a\",
+            "",
+        ] {
+            let error = oauth_refresh_command_line(true, &[bad, "oauth-access-token"]).unwrap_err();
+            assert!(error.contains("Automatic OAuth refresh cannot run"));
+            assert!(!error.contains(bad) || bad.is_empty());
+        }
+    }
+
+    /// Runs the generated line through Strawberry Perl's `IPC::Open3`, the
+    /// call imapsync 2.314 makes for `--oauthrefreshcmd`, with spaces,
+    /// parentheses, an apostrophe and `&` in every path (Perl sees the ANSI code page, so the paths stay ASCII). CI sets
+    /// `MAILSWIFTSYNC_REQUIRE_STRAWBERRY_PERL` so a missing Perl fails.
+    #[cfg(windows)]
+    #[test]
+    fn windows_refresh_command_reaches_the_helper_through_perl_open3() {
+        use std::process::Command;
+        let required = std::env::var_os("MAILSWIFTSYNC_REQUIRE_STRAWBERRY_PERL").is_some();
+        let perl_bin = std::env::var_os("MAILSWIFTSYNC_STRAWBERRY_PERL_BIN")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Strawberry\perl\bin"));
+        if !perl_bin.join("perl.exe").is_file() {
+            assert!(!required, "Strawberry Perl is required for this check");
+            eprintln!("skipping: Strawberry Perl not found");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "mailswiftsync-refresh-cmd-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let spaced = root.join("Ana O'Brien (Work) & Co");
+        std::fs::create_dir_all(&spaced).unwrap();
+        // A junction puts perl.exe itself under the awkward path while its
+        // DLLs still load from the same directory.
+        let junction = spaced.join("perl bin");
+        let status = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&perl_bin)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let script = spaced.join("echo args.pl");
+        std::fs::write(
+            &script,
+            "binmode STDOUT, ':raw'; print join(qq(\\n), @ARGV), qq(\\n);\n",
+        )
+        .unwrap();
+        let config = spaced.join("oauth-refresh-1.json");
+        let token = spaced.join("source.secret");
+        let executable = junction.join("perl.exe");
+        let args = [
+            executable.to_str().unwrap(),
+            script.to_str().unwrap(),
+            "oauth-access-token",
+            config.to_str().unwrap(),
+            token.to_str().unwrap(),
+            "--persist-keyring-id",
+            "mailswiftsync-oauth-ms365",
+        ];
+        let line = oauth_refresh_command_line(true, &args).unwrap();
+        let output = Command::new(perl_bin.join("perl.exe"))
+            .args([
+                "-MIPC::Open3",
+                "-e",
+                "my $c = shift; my ($w, $r, $e); my $pid = IPC::Open3::open3($w, $r, $e, $c); \
+                 waitpid($pid, 0); binmode $r, ':raw'; print <$r>; exit($? >> 8);",
+            ])
+            .arg(&line)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "the helper did not run through Perl"
+        );
+        let printed = String::from_utf8(output.stdout).unwrap();
+        let received: Vec<&str> = printed.lines().collect();
+        // Remove the junction itself, never what it points to.
+        let _ = std::fs::remove_dir(&junction);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(received, args[2..].to_vec());
     }
 }
