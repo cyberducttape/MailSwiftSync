@@ -1648,8 +1648,8 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
 
     // 6. Restart on the same workspace and copy again.
     let mut harness = Harness::reopen(state_directory.clone());
-    let typed = enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
-    eprintln!("after restart the person re-entered: {typed:?} (the password always)");
+    let _typed = enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
+    eprintln!("after restart, credentials were re-entered");
     harness.app.active_view = WorkspaceView::Plan;
     press_plan_button_until_live(&mut harness);
     confirm_live_copy(&mut harness);
