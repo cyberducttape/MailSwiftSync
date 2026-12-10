@@ -835,6 +835,51 @@ fn editing_the_focused_source_address_clears_only_its_sign_in() {
 }
 
 #[test]
+fn a_ticked_identity_review_survives_until_the_confirmed_start_resumes() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.form.dry_run = false;
+    harness.app.form.profile.source_host = "imap.example.test".into();
+    harness.app.form.profile.source_user = "first@example.test".into();
+    harness.app.form.profile.destination_host = "imap.example.test".into();
+    harness.app.form.profile.destination_user = "second@example.test".into();
+    harness.app.live_confirm_open = true;
+    let identity_ack = harness
+        .app
+        .language
+        .message("ui.mailbox-identity-confirm-different")
+        .to_owned();
+    harness.click_checkbox(&identity_ack);
+    assert!(harness.app.mailbox_identity_acknowledged);
+    let confirm = harness
+        .app
+        .language
+        .message("ui.i-understand-start-migration")
+        .to_owned();
+    harness.click(&confirm);
+    assert!(!harness.app.live_confirm_open);
+    // A live start continues after the keyring load and the fresh sign-in,
+    // which finish after the dialog closed; they call start() again.
+    harness.app.start();
+    assert!(
+        !harness.app.status.text.contains("same-mailbox identity"),
+        "the person already reviewed the identity: {}",
+        harness.app.status.text
+    );
+
+    // Opening the dialog again asks again, and cancelling forgets the answer.
+    harness.app.live_confirmed = false;
+    harness.app.start();
+    assert!(harness.app.live_confirm_open, "{}", harness.app.status.text);
+    assert!(!harness.app.mailbox_identity_acknowledged);
+    harness.click_checkbox(&identity_ack);
+    assert!(harness.app.mailbox_identity_acknowledged);
+    let cancel = harness.app.language.message("ui.cancel").to_owned();
+    harness.click(&cancel);
+    assert!(!harness.app.live_confirm_open);
+    assert!(!harness.app.mailbox_identity_acknowledged);
+}
+
+#[test]
 fn live_migration_confirmation_exposes_provider_qualification_boundary() {
     let mut harness = Harness::new(1.0, false);
     harness.app.source_provider = crate::provider::ProviderPreset::CpanelDovecot;

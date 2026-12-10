@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A live start no longer stops with "review the possible same-mailbox
+  identity" right after you ticked **I reviewed the accounts and confirm
+  these are different mailboxes** and confirmed. The dialog forgot the tick
+  when it closed, but the start resumes after the keyring load and the
+  fresh sign-in and checked it again then. The tick now stays with that
+  confirmation; cancelling or reopening the dialog still clears it.
 - The installer smoke now opens the installed release's desktop window on
   every platform: through the installed desktop entry on Linux (OpenGL and
   Vulkan), through the Start menu shortcut on Windows (closed through its
