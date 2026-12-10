@@ -37,6 +37,9 @@ while ((Get-Date) -lt $deadline) {
     $process = Get-Process -Name mailswiftsync -ErrorAction SilentlyContinue |
         Where-Object { $before -notcontains $_.Id } | Select-Object -First 1
     if ($process) {
+        # Open the process handle now: a process found with Get-Process
+        # reports no ExitCode unless its handle was held before it exited.
+        $null = $process.Handle
         $process.Refresh()
         if ($process.HasExited) { throw "MailSwiftSync exited with code $($process.ExitCode) before its first window appeared" }
         if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -like '*MailSwiftSync*') { break }
