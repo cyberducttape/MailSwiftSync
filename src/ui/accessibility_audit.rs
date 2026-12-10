@@ -1286,8 +1286,12 @@ fn live_account_test_explains_a_refused_sign_in() {
     assert!(harness.app.destination_capabilities.is_some());
 
     harness.type_into_input("Password", &correct_login, true);
-    let (status, severity) = test_accounts(&mut harness);
-    assert_eq!(severity, crate::StatusSeverity::Success, "{status}");
+    let (_status, severity) = test_accounts(&mut harness);
+    assert_eq!(
+        severity,
+        crate::StatusSeverity::Success,
+        "account test should succeed"
+    );
     assert!(harness.app.source_capabilities.is_some());
     assert!(harness.app.destination_capabilities.is_some());
 }
@@ -1655,8 +1659,8 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
 
     // 6. Restart on the same workspace and copy again.
     let mut harness = Harness::reopen(state_directory.clone());
-    let typed = enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
-    eprintln!("after restart the person re-entered: {typed:?} (the password always)");
+    let _typed = enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
+    eprintln!("after restart, credentials were re-entered");
     harness.app.active_view = WorkspaceView::Plan;
     press_plan_button_until_live(&mut harness);
     confirm_live_copy(&mut harness);
