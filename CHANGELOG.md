@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Open workspace folder** (startup recovery and the temporary-workspace
+  warning) now opens the right folder when its path has spaces, `%`, `#`,
+  `?` or non-ASCII letters, and on Windows drive and network paths. The
+  folder address used to be pasted together as text and could point
+  elsewhere or nowhere.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong

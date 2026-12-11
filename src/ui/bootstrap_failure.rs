@@ -106,12 +106,21 @@ pub(crate) fn startup_diagnostic_report(state_path: Option<&Path>, errors: &[&st
 
 /// Ask the OS to show `path`'s folder in its file manager.
 pub(crate) fn open_containing_folder(ctx: &egui::Context, path: &Path) {
-    if let Some(folder) = path.parent() {
-        ctx.open_url(egui::OpenUrl::new_tab(format!(
-            "file://{}",
-            folder.display()
-        )));
+    if let Some(url) = path.parent().and_then(folder_url) {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
     }
+}
+
+/// The `file:` URL of a folder. Built by the URL library rather than by
+/// pasting the path into a string: Windows drive letters and separators,
+/// spaces, `%`, `#`, `?` and non-ASCII names are encoded so the file manager
+/// opens exactly this folder. `None` when the path cannot be made absolute
+/// or has no URL form.
+pub(crate) fn folder_url(folder: &Path) -> Option<String> {
+    let folder = std::path::absolute(folder).ok()?;
+    url::Url::from_directory_path(&folder)
+        .ok()
+        .map(String::from)
 }
 
 /// Ask for a folder for a new workspace; `None` when the dialog is cancelled.
@@ -263,6 +272,64 @@ mod tests {
         assert!(report.contains("/home/person/.local/share/mailswiftsync/state.db"));
         assert!(report.contains("disk I/O error"));
         assert!(report.contains("out of memory"));
+    }
+
+    /// Reserved and non-ASCII characters must survive the trip through the
+    /// URL: the file manager has to open this folder, not a truncated one.
+    #[test]
+    fn folder_urls_encode_reserved_and_unicode_names() {
+        let base = std::env::temp_dir();
+        for name in [
+            "with space",
+            "100% done",
+            "a#b",
+            "what?",
+            "Jürgen Übersicht",
+            "Surat ✉ 文件",
+        ] {
+            let folder = base.join(name);
+            let url = folder_url(&folder).expect("absolute folder has a URL");
+            assert!(url.starts_with("file:///"), "{url}");
+            assert!(url.ends_with('/'), "a folder URL ends with a slash: {url}");
+            assert!(
+                !url.contains(' ') && !url[8..].contains('#') && !url.contains('?'),
+                "{url}"
+            );
+            let parsed = url::Url::parse(&url).unwrap();
+            assert_eq!(parsed.to_file_path().unwrap(), folder, "{url}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_folder_urls_are_percent_encoded() {
+        assert_eq!(
+            folder_url(Path::new("/srv/Mail Box/100%/a#b/Jürgen")).as_deref(),
+            Some("file:///srv/Mail%20Box/100%25/a%23b/J%C3%BCrgen/")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_urls_keep_the_drive_and_encode_the_rest() {
+        assert_eq!(
+            folder_url(Path::new(r"C:\Users\Jürgen\Mail Box\100%\a#b")).as_deref(),
+            Some("file:///C:/Users/J%C3%BCrgen/Mail%20Box/100%25/a%23b/")
+        );
+        assert_eq!(
+            folder_url(Path::new(r"\\server\share\Mail Box")).as_deref(),
+            Some("file://server/share/Mail%20Box/")
+        );
+    }
+
+    #[test]
+    fn a_relative_folder_is_opened_from_the_current_directory() {
+        let url = folder_url(Path::new("relative folder")).unwrap();
+        let expected = std::env::current_dir().unwrap().join("relative folder");
+        assert_eq!(
+            url::Url::parse(&url).unwrap().to_file_path().unwrap(),
+            expected
+        );
     }
 
     #[test]
