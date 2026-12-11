@@ -6,6 +6,17 @@ use eframe::egui::{self, RichText};
 pub(crate) enum SettingsAction {
     OpenMigrationPlan,
     OpenProjectBrowser,
+    /// Reopen MailSwiftSync on this workspace ledger.
+    SwitchWorkspace(std::path::PathBuf),
+}
+
+/// The open workspace, for the Settings dialog.
+pub(crate) struct WorkspaceSummary<'a> {
+    pub(crate) ledger: Option<&'a std::path::Path>,
+    pub(crate) source: crate::workspace_location::WorkspaceSource,
+    pub(crate) choices: &'a [std::path::PathBuf],
+    /// Switching waits until no migration runs.
+    pub(crate) can_switch: bool,
 }
 
 pub(crate) struct SettingsResult {
@@ -22,6 +33,7 @@ pub(crate) fn show(
     preferences: &mut crate::ui::AppearancePreferences,
     branding: &mut crate::branding::OperatorBranding,
     engine: core::Engine,
+    workspace: WorkspaceSummary<'_>,
 ) -> SettingsResult {
     let theme = &mut preferences.theme;
     let dark_mode = &mut preferences.dark_mode;
@@ -183,6 +195,22 @@ pub(crate) fn show(
                     action = Some(SettingsAction::OpenProjectBrowser);
                     close_requested = true;
                 }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(language.message("ui.workspace-active"));
+                    ui.monospace(workspace.ledger.map_or_else(
+                        || language.message("ui.workspace-temporary").to_owned(),
+                        |path| path.display().to_string(),
+                    ));
+                });
+                ui.label(RichText::new(language.message(workspace.source.message_key())).size(12.0));
+                if let Some(path) = crate::ui::bootstrap_failure::workspace_choice_buttons(ui, *language, workspace.choices, workspace.can_switch) {
+                    action = Some(SettingsAction::SwitchWorkspace(path));
+                    close_requested = true;
+                }
+                if !workspace.can_switch && !workspace.choices.is_empty() {
+                    ui.label(RichText::new(language.message("ui.workspace-switch-after-run")).size(12.0));
+                }
                 ui.label(RichText::new(format!("{} {}. {}", language.message("ui.current-engine"), language.text(engine.label()), language.message("ui.connection-credentials-advanced-options-and-readiness-are-available-from-th-89dbcd1dd5"))).size(12.0).color(if ui.visuals().dark_mode { crate::ui::ThemeColors::dark().text_secondary } else { crate::ui::ThemeColors::light().text_secondary }));
             });
         })
@@ -199,12 +227,22 @@ impl App {
             dark_mode: self.dark_mode,
             ui_scale: self.ui_scale,
         };
+        let can_switch = !self.running();
         let result = show(
             ctx,
             &mut self.settings_open,
             &mut preferences,
             &mut self.branding,
             self.form.engine(),
+            WorkspaceSummary {
+                ledger: self
+                    .state_path
+                    .as_deref()
+                    .filter(|_| self.persistence_available),
+                source: self.workspace_source,
+                choices: &self.workspace_choices,
+                can_switch,
+            },
         );
         self.theme = preferences.theme;
         self.language = preferences.language;
@@ -219,6 +257,11 @@ impl App {
             }
             Some(SettingsAction::OpenProjectBrowser) => {
                 self.projects_open = true;
+            }
+            Some(SettingsAction::SwitchWorkspace(path)) => {
+                if !self.running() {
+                    self.workspace_restart_request = Some(Some(path));
+                }
             }
             None => {}
         }

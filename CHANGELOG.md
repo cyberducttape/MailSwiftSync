@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A workspace chosen with **Use another folder…** after MailSwiftSync could
+  not open its usual one now opens again at the next normal start, instead
+  of the original location (which made the new workspace's migrations seem
+  to have disappeared). It is remembered only once it opened durably, never
+  for a temporary session. Settings shows the open workspace ledger and
+  where its location came from, and Settings and the recovery screens list
+  other recent workspaces and the default one to switch back to.
+  `MAILSWIFTSYNC_STATE_PATH` still takes precedence, and no ledger is moved,
+  reset or deleted.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong

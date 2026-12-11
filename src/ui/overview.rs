@@ -79,6 +79,14 @@ impl App {
             .size(12.0)
             .color(self.theme_colors().text_secondary),
         );
+        if let Some(path) = crate::ui::bootstrap_failure::workspace_choice_buttons(
+            ui,
+            self.language,
+            &self.workspace_choices,
+            idle,
+        ) {
+            self.workspace_restart_request = Some(Some(path));
+        }
     }
 
     pub(crate) fn overview_view(&mut self, ui: &mut egui::Ui) {

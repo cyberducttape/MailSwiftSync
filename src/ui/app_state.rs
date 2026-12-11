@@ -160,6 +160,11 @@ pub(crate) struct App {
     /// Set from the temporary-workspace warning: reopen the workspace at this
     /// ledger (`None` = the default) once nothing is running.
     pub(crate) workspace_restart_request: Option<Option<PathBuf>>,
+    /// Where this workspace's location came from, for Settings.
+    pub(crate) workspace_source: crate::workspace_location::WorkspaceSource,
+    /// Other workspaces the person can switch to: the remembered recent
+    /// ones and the default location, without the open one.
+    pub(crate) workspace_choices: Vec<PathBuf>,
     /// Why durable state was unavailable at startup, for the diagnostic
     /// report; the status line is overwritten by later messages.
     pub(crate) persistence_detail: Option<String>,

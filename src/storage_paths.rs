@@ -2,33 +2,67 @@
 
 use crate::core;
 use crate::credentials::restrict_file_permissions;
+use crate::workspace_location::WorkspaceSource;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
 
+/// The ledger a normal launch opens: `MAILSWIFTSYNC_STATE_PATH`, else the
+/// workspace the person chose through recovery or Settings, else the
+/// default per-user location.
 pub(crate) fn persistent_state_path() -> Result<PathBuf, String> {
-    persistent_state_path_from(
+    persistent_state_path_with_source().map(|(path, _)| path)
+}
+
+/// [`persistent_state_path`] and where it came from.
+pub(crate) fn persistent_state_path_with_source() -> Result<(PathBuf, WorkspaceSource), String> {
+    let saved = crate::workspace_location::WorkspaceLocationFile::user()
+        .and_then(|file| file.load().current);
+    resolve_state_path(
         std::env::var_os("MAILSWIFTSYNC_STATE_PATH"),
+        saved,
         dirs_next::data_local_dir(),
     )
 }
 
+/// The default per-user ledger, ignoring overrides and remembered choices.
+pub(crate) fn default_state_path() -> Option<PathBuf> {
+    dirs_next::data_local_dir().map(|directory| directory.join("mailswiftsync/state.db"))
+}
+
+#[cfg(test)]
 pub(crate) fn persistent_state_path_from(
     state_override: Option<OsString>,
     data_directory: Option<PathBuf>,
 ) -> Result<PathBuf, String> {
+    resolve_state_path(state_override, None, data_directory).map(|(path, _)| path)
+}
+
+/// Precedence: the explicit environment override, then the remembered
+/// choice, then the default location under `data_directory`.
+pub(crate) fn resolve_state_path(
+    state_override: Option<OsString>,
+    saved: Option<PathBuf>,
+    data_directory: Option<PathBuf>,
+) -> Result<(PathBuf, WorkspaceSource), String> {
     if let Some(path) = state_override {
         let path = PathBuf::from(path);
         if path.as_os_str().is_empty() {
             return Err("MAILSWIFTSYNC_STATE_PATH is set but empty.".into());
         }
-        return Ok(path);
+        return Ok((path, WorkspaceSource::Environment));
+    }
+    if let Some(path) = saved {
+        return Ok((path, WorkspaceSource::Chosen));
     }
     let data_directory = data_directory.ok_or_else(|| {
         "Cannot determine a durable state directory; set MAILSWIFTSYNC_STATE_PATH to an explicit ledger path.".to_owned()
     })?;
-    Ok(data_directory.join("mailswiftsync/state.db"))
+    Ok((
+        data_directory.join("mailswiftsync/state.db"),
+        WorkspaceSource::Default,
+    ))
 }
 
 /// Restore a verified SQLite ledger without ever replacing the destination

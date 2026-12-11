@@ -337,10 +337,12 @@ reconciliation as successful.
 - The publish job emits a deterministic SHA-256 manifest covering every
   release file, verifies its checksum, and attaches GitHub build provenance to
   that manifest; native code-signing and notarization remain separate gates.
-- The default ledger path is resolved only from `MAILSWIFTSYNC_STATE_PATH` or
-  the OS data directory. If neither is available, the controller enters a
-  clearly blocked non-durable mode instead of silently placing the ledger in
-  a temporary directory.
+- The ledger path is resolved from `MAILSWIFTSYNC_STATE_PATH`, then from a
+  workspace the person explicitly chose through startup recovery or Settings
+  (remembered in the OS configuration directory only after it opened
+  durably), then from the OS data directory. If none is available, the
+  controller enters a clearly blocked non-durable mode instead of silently
+  placing the ledger in a temporary directory.
 - Saved migration profiles use the OS configuration directory and fail
   explicitly when it cannot be resolved; endpoint configuration is never
   silently persisted under a temporary path.
