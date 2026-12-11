@@ -157,9 +157,19 @@ pub(crate) struct App {
     /// the operator confirms the host has been checked.
     pub(crate) process_review_required: bool,
     pub(crate) persistence_available: bool,
-    /// Set from the temporary-workspace warning: reopen the workspace at this
-    /// ledger (`None` = the default) once nothing is running.
-    pub(crate) workspace_restart_request: Option<Option<PathBuf>>,
+    /// Set from the temporary-workspace warning or Settings: reopen the
+    /// workspace this way, honoured only when switching is safe.
+    pub(crate) workspace_restart_request: Option<crate::workspace_location::WorkspaceAction>,
+    /// Where chosen workspaces are remembered (`None` in unit tests), so an
+    /// entry can be taken off the list from Settings.
+    pub(crate) workspace_location: Option<crate::workspace_location::WorkspaceLocationFile>,
+    /// Whether the listed workspaces' ledgers are there, for Settings.
+    pub(crate) workspace_availability: crate::workspace_location::AvailabilityProbe,
+    /// Where this workspace's location came from, for Settings.
+    pub(crate) workspace_source: crate::workspace_location::WorkspaceSource,
+    /// Other workspaces the person can switch to: the remembered recent
+    /// ones and the default location, without the open one.
+    pub(crate) workspace_choices: Vec<PathBuf>,
     /// Why durable state was unavailable at startup, for the diagnostic
     /// report; the status line is overwritten by later messages.
     pub(crate) persistence_detail: Option<String>,
@@ -896,13 +906,44 @@ impl App {
         self.receiver.is_some()
     }
 
-    /// A pending request to reopen the workspace, honoured only while no
-    /// migration runs.
-    pub(crate) fn take_workspace_restart_request(&mut self) -> Option<Option<PathBuf>> {
-        if self.running() {
+    /// Whether the workspace can be replaced now without losing work.
+    ///
+    /// Replacing it drops this application state, and with it every result
+    /// channel. Work whose result or side effect matters must have ended:
+    /// a migration, an account sign-in or connection test, a folder check,
+    /// browser sign-in or token refresh, saving or reading credentials in
+    /// the system store, engine setup, a bulk import, or a report export.
+    /// Passive work does not block: the snapshot and queue readers only read
+    /// the ledger and stop once their requests end, retry countdowns are
+    /// display only, and a mail settings lookup is discarded exactly as if
+    /// it had been cancelled.
+    pub(crate) fn workspace_switch_allowed(&self) -> bool {
+        !(self.running()
+            || self.capability_receiver.is_some()
+            || self.live_auth_receiver.is_some()
+            || self.manual_oauth_refresh_receiver.is_some()
+            || self.report_export_receiver.is_some()
+            || self.folder_role_receiver.is_some()
+            || self.keyring_operation_receiver.is_some()
+            || self.engine_setup_receiver.is_some()
+            || self.oauth_authorization_receiver.is_some()
+            || self.start_credentials_receiver.is_some()
+            || self.bulk_import_receiver.is_some())
+    }
+
+    /// A pending request to reopen the workspace. It is consumed either
+    /// way: when switching is not safe it is refused with a status message,
+    /// never kept to fire later when the person no longer expects it.
+    pub(crate) fn take_workspace_restart_request(
+        &mut self,
+    ) -> Option<crate::workspace_location::WorkspaceAction> {
+        let request = self.workspace_restart_request.take()?;
+        if !self.workspace_switch_allowed() {
+            let message = self.language.message("ui.workspace-switch-wait").to_owned();
+            self.set_status(message, crate::StatusSeverity::Warning);
             return None;
         }
-        self.workspace_restart_request.take()
+        Some(request)
     }
 
     /// Any background channel that `poll` must keep draining.

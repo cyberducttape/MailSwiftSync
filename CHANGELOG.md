@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- A workspace chosen with **Use another folder…** after MailSwiftSync could
+  not open its usual one now opens again at the next normal start, instead
+  of the original location (which made the new workspace's migrations seem
+  to have disappeared). It is remembered only once it opened durably, never
+  for a temporary session. Settings shows the open workspace ledger and
+  where its location came from, and Settings and the recovery screens list
+  other recent workspaces and the default one to switch back to.
+  `MAILSWIFTSYNC_STATE_PATH` still takes precedence, and no ledger is moved,
+  reset or deleted.
+- When the remembered workspace's ledger is missing, for example because
+  its external drive or network share is not mounted, MailSwiftSync shows
+  **Workspace not found** and creates nothing there, instead of quietly
+  starting an empty ledger that made the migration history seem lost.
+  **Try again** opens it once the storage is back, and starting a new,
+  empty workspace in its place is a separate, explicit choice. Command-line
+  commands refuse the missing workspace too, and `doctor` reports it as
+  blocked.
+- Switching workspace now waits for every task whose result would be lost
+  (a migration, sign-in, connection test, credential-store operation,
+  engine setup, bulk import or report export), and a refused switch is
+  never carried out later by surprise.
+- While `MAILSWIFTSYNC_STATE_PATH` is set, a workspace opened from the
+  recovery screens or Settings is used for that session only and Settings
+  says so. Retrying the environment's workspace no longer records it as a
+  chosen one.
+- Settings can now open or create a workspace in any folder (**Use another
+  folder…**), shows whether each listed workspace's ledger is available,
+  and can remove an entry from the list without touching its data.
+- The remembered workspace list is rejected, not truncated, when it is
+  larger than 16 KiB, and a list that large is never written.
 - **Open workspace folder** (startup recovery and the temporary-workspace
   warning) now asks the system file manager to open the folder itself:
   Explorer through the Windows shell, Finder through `open` on macOS, and

@@ -28,16 +28,19 @@ impl App {
     /// Recovery actions for a session that fell back to temporary state.
     /// Nothing here resets or deletes the ledger that failed to open.
     fn temporary_workspace_recovery(&mut self, ui: &mut egui::Ui) {
-        let idle = !self.running();
+        let idle = self.workspace_switch_allowed();
+        let wait = self.language.message("ui.workspace-switch-wait");
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     idle,
                     egui::Button::new(self.language.message("ui.workspace-retry")),
                 )
+                .on_disabled_hover_text(wait)
                 .clicked()
             {
-                self.workspace_restart_request = Some(self.state_path.clone());
+                self.workspace_restart_request =
+                    Some(crate::workspace_location::WorkspaceAction::RetryCurrent);
             }
             if ui
                 .add_enabled(
@@ -45,10 +48,12 @@ impl App {
                     egui::Button::new(self.language.message("ui.workspace-choose-folder")),
                 )
                 .on_hover_text(self.language.message("ui.workspace-choose-folder-hint"))
+                .on_disabled_hover_text(wait)
                 .clicked()
                 && let Some(path) = crate::ui::bootstrap_failure::choose_workspace_folder()
             {
-                self.workspace_restart_request = Some(Some(path));
+                self.workspace_restart_request =
+                    Some(crate::workspace_location::WorkspaceAction::CreateNew(path));
             }
             if let Some(path) = self.state_path.clone()
                 && ui
@@ -82,6 +87,16 @@ impl App {
             .size(12.0)
             .color(self.theme_colors().text_secondary),
         );
+        if let Some(path) = crate::ui::bootstrap_failure::workspace_choice_buttons(
+            ui,
+            self.language,
+            &self.workspace_choices,
+            idle,
+        ) {
+            self.workspace_restart_request = Some(
+                crate::workspace_location::WorkspaceAction::for_choice(&path),
+            );
+        }
     }
 
     pub(crate) fn overview_view(&mut self, ui: &mut egui::Ui) {
