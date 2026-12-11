@@ -6,6 +6,100 @@ use eframe::egui::{self, RichText};
 pub(crate) enum SettingsAction {
     OpenMigrationPlan,
     OpenProjectBrowser,
+    /// Reopen MailSwiftSync on this workspace ledger.
+    SwitchWorkspace(std::path::PathBuf),
+    /// Pick a folder for another workspace (opened, or created when empty).
+    ChooseWorkspaceFolder,
+    /// Take this workspace off the list; its data is left alone.
+    ForgetWorkspace(std::path::PathBuf),
+}
+
+/// The open workspace, for the Settings dialog.
+pub(crate) struct WorkspaceSummary<'a> {
+    pub(crate) ledger: Option<&'a std::path::Path>,
+    pub(crate) source: crate::workspace_location::WorkspaceSource,
+    /// Other workspaces with whether their ledger was found (`None`: not
+    /// checked yet).
+    pub(crate) choices: Vec<(&'a std::path::Path, Option<bool>)>,
+    /// Switching waits until no consequential background work is pending.
+    pub(crate) can_switch: bool,
+}
+
+/// The other workspaces, each with its availability, an open button and
+/// Remove from list, then Choose another folder.
+fn workspace_rows(
+    ui: &mut egui::Ui,
+    language: crate::ui::UiLanguage,
+    workspace: &WorkspaceSummary<'_>,
+) -> Option<SettingsAction> {
+    let default = crate::storage_paths::default_state_path();
+    let mut action = None;
+    if !workspace.choices.is_empty() {
+        ui.label(
+            RichText::new(language.message("ui.workspace-recent"))
+                .strong()
+                .family(crate::ui::fonts::medium()),
+        );
+    }
+    for (path, available) in &workspace.choices {
+        let is_default = default.as_deref() == Some(*path);
+        let label = if is_default {
+            language
+                .message("ui.workspace-default-named")
+                .replace("{path}", &path.display().to_string())
+        } else {
+            path.display().to_string()
+        };
+        ui.horizontal_wrapped(|ui| {
+            // A missing default location is created on first use; any other
+            // workspace must still be there to be opened.
+            let openable = workspace.can_switch && (is_default || *available != Some(false));
+            if ui
+                .add_enabled(openable, egui::Button::new(label))
+                .on_disabled_hover_text(language.message(if workspace.can_switch {
+                    "ui.workspace-unavailable-hint"
+                } else {
+                    "ui.workspace-switch-wait"
+                }))
+                .clicked()
+            {
+                action = Some(SettingsAction::SwitchWorkspace(path.to_path_buf()));
+            }
+            let status = match available {
+                None => "ui.workspace-checking",
+                Some(true) => "ui.workspace-available",
+                Some(false) if is_default => "ui.workspace-default-new",
+                Some(false) => "ui.workspace-unavailable",
+            };
+            ui.label(RichText::new(language.message(status)).size(12.0));
+            if !is_default
+                && ui
+                    .small_button(language.message("ui.workspace-forget"))
+                    .on_hover_text(language.message("ui.workspace-forget-hint"))
+                    .clicked()
+            {
+                action = Some(SettingsAction::ForgetWorkspace(path.to_path_buf()));
+            }
+        });
+    }
+    if ui
+        .add_enabled(
+            workspace.can_switch,
+            egui::Button::new(language.message("ui.workspace-choose-folder")),
+        )
+        .on_hover_text(language.message("ui.workspace-choose-folder-hint"))
+        .on_disabled_hover_text(language.message("ui.workspace-switch-wait"))
+        .clicked()
+    {
+        action = Some(SettingsAction::ChooseWorkspaceFolder);
+    }
+    if !workspace.can_switch {
+        ui.label(RichText::new(language.message("ui.workspace-switch-wait")).size(12.0));
+    }
+    if workspace.source.environment_managed() {
+        ui.label(RichText::new(language.message("ui.workspace-session-only")).size(12.0));
+    }
+    action
 }
 
 pub(crate) struct SettingsResult {
@@ -22,6 +116,7 @@ pub(crate) fn show(
     preferences: &mut crate::ui::AppearancePreferences,
     branding: &mut crate::branding::OperatorBranding,
     engine: core::Engine,
+    workspace: WorkspaceSummary<'_>,
 ) -> SettingsResult {
     let theme = &mut preferences.theme;
     let dark_mode = &mut preferences.dark_mode;
@@ -183,6 +278,19 @@ pub(crate) fn show(
                     action = Some(SettingsAction::OpenProjectBrowser);
                     close_requested = true;
                 }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(language.message("ui.workspace-active"));
+                    ui.monospace(workspace.ledger.map_or_else(
+                        || language.message("ui.workspace-temporary").to_owned(),
+                        |path| path.display().to_string(),
+                    ));
+                });
+                ui.label(RichText::new(language.message(workspace.source.message_key())).size(12.0));
+                if let Some(picked) = workspace_rows(ui, *language, &workspace) {
+                    close_requested = matches!(picked, SettingsAction::SwitchWorkspace(_) | SettingsAction::ChooseWorkspaceFolder);
+                    action = Some(picked);
+                }
                 ui.label(RichText::new(format!("{} {}. {}", language.message("ui.current-engine"), language.text(engine.label()), language.message("ui.connection-credentials-advanced-options-and-readiness-are-available-from-th-89dbcd1dd5"))).size(12.0).color(if ui.visuals().dark_mode { crate::ui::ThemeColors::dark().text_secondary } else { crate::ui::ThemeColors::light().text_secondary }));
             });
         })
@@ -192,6 +300,26 @@ pub(crate) fn show(
 }
 
 impl App {
+    /// Take a workspace off the list of earlier workspaces. Its ledger and
+    /// folder are not touched.
+    pub(crate) fn forget_workspace(&mut self, ledger: &std::path::Path) {
+        let result = self
+            .workspace_location
+            .as_ref()
+            .map_or(Ok(()), |file| file.forget(ledger));
+        match result {
+            Ok(()) => {
+                self.workspace_choices.retain(|path| path != ledger);
+                let message = self
+                    .language
+                    .message("ui.workspace-forgotten")
+                    .replace("{path}", &ledger.display().to_string());
+                self.set_status(message, super::StatusSeverity::Success);
+            }
+            Err(error) => self.set_status(error, super::StatusSeverity::Error),
+        }
+    }
+
     pub(crate) fn settings_dialog(&mut self, ctx: &egui::Context) {
         let mut preferences = crate::ui::AppearancePreferences {
             theme: self.theme,
@@ -199,12 +327,27 @@ impl App {
             dark_mode: self.dark_mode,
             ui_scale: self.ui_scale,
         };
+        let can_switch = self.workspace_switch_allowed();
+        self.workspace_availability.refresh(&self.workspace_choices);
         let result = show(
             ctx,
             &mut self.settings_open,
             &mut preferences,
             &mut self.branding,
             self.form.engine(),
+            WorkspaceSummary {
+                ledger: self
+                    .state_path
+                    .as_deref()
+                    .filter(|_| self.persistence_available),
+                source: self.workspace_source,
+                choices: self
+                    .workspace_choices
+                    .iter()
+                    .map(|path| (path.as_path(), self.workspace_availability.available(path)))
+                    .collect(),
+                can_switch,
+            },
         );
         self.theme = preferences.theme;
         self.language = preferences.language;
@@ -220,6 +363,18 @@ impl App {
             Some(SettingsAction::OpenProjectBrowser) => {
                 self.projects_open = true;
             }
+            Some(SettingsAction::SwitchWorkspace(path)) => {
+                self.workspace_restart_request = Some(
+                    crate::workspace_location::WorkspaceAction::for_choice(&path),
+                );
+            }
+            Some(SettingsAction::ChooseWorkspaceFolder) => {
+                if let Some(path) = crate::ui::bootstrap_failure::choose_workspace_folder() {
+                    self.workspace_restart_request =
+                        Some(crate::workspace_location::WorkspaceAction::CreateNew(path));
+                }
+            }
+            Some(SettingsAction::ForgetWorkspace(path)) => self.forget_workspace(&path),
             None => {}
         }
     }

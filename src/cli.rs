@@ -106,7 +106,7 @@ pub(crate) fn run() -> eframe::Result<()> {
             },
             Box::new(|creation| {
                 crate::ui::install_style(&creation.egui_ctx);
-                Ok(Box::new(crate::ui::StartupShell::start(None)))
+                Ok(Box::new(crate::ui::StartupShell::start()))
             }),
         );
     };
