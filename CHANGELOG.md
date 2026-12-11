@@ -7,7 +7,10 @@
   these are different mailboxes** and confirmed. The dialog forgot the tick
   when it closed, but the start resumes after the keyring load and the
   fresh sign-in and checked it again then. The tick now stays with that
-  confirmation; cancelling or reopening the dialog still clears it.
+  confirmation; cancelling or reopening the dialog still clears it. When
+  that start gives up instead (the keyring or the sign-in fails, or the plan
+  changed meanwhile), the confirmation and the tick are both forgotten, so
+  the next **Start live migration** shows the confirmation again.
 - The installer smoke now opens the installed release's desktop window on
   every platform: through the installed desktop entry on Linux (OpenGL and
   Vulkan), through the Start menu shortcut on Windows (closed through its

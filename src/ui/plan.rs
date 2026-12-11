@@ -180,8 +180,8 @@ impl App {
             // A confirmed start resumes after the keyring load and the fresh
             // sign-in, which finish after this dialog has closed, and checks
             // the identity review again then. Keep the person's answer with
-            // the confirmation; it is cleared when the run starts, when the
-            // dialog opens again, and when the workspace changes.
+            // the confirmation; start() forgets both when the attempt launches
+            // or gives up, and opening the dialog again asks again.
             if !start_confirmed {
                 self.mailbox_identity_acknowledged = false;
             }

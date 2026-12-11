@@ -834,14 +834,21 @@ fn editing_the_focused_source_address_clears_only_its_sign_in() {
     );
 }
 
-#[test]
-fn a_ticked_identity_review_survives_until_the_confirmed_start_resumes() {
-    let mut harness = Harness::new(1.0, false);
+/// Two accounts on one server need the identity review before a live copy.
+/// The live start then waits for the keyring load; stand in for that worker
+/// with a channel the test answers.
+fn confirm_identity_reviewed_live_start(
+    harness: &mut Harness,
+) -> std::sync::mpsc::Sender<Result<crate::Form, String>> {
     harness.app.form.dry_run = false;
     harness.app.form.profile.source_host = "imap.example.test".into();
     harness.app.form.profile.source_user = "first@example.test".into();
+    harness.app.form.profile.source_credential_id = "saved-source".into();
     harness.app.form.profile.destination_host = "imap.example.test".into();
     harness.app.form.profile.destination_user = "second@example.test".into();
+    let (keyring, receiver) = std::sync::mpsc::channel();
+    harness.app.start_credentials_receiver = Some(receiver);
+    harness.app.start_credentials_plan = Some(harness.app.start_credentials_plan_marker());
     harness.app.live_confirm_open = true;
     let identity_ack = harness
         .app
@@ -849,7 +856,6 @@ fn a_ticked_identity_review_survives_until_the_confirmed_start_resumes() {
         .message("ui.mailbox-identity-confirm-different")
         .to_owned();
     harness.click_checkbox(&identity_ack);
-    assert!(harness.app.mailbox_identity_acknowledged);
     let confirm = harness
         .app
         .language
@@ -857,26 +863,62 @@ fn a_ticked_identity_review_survives_until_the_confirmed_start_resumes() {
         .to_owned();
     harness.click(&confirm);
     assert!(!harness.app.live_confirm_open);
-    // A live start continues after the keyring load and the fresh sign-in,
-    // which finish after the dialog closed; they call start() again.
-    harness.app.start();
+    assert!(!harness.app.running());
+    assert!(
+        harness.app.live_confirmed && harness.app.mailbox_identity_acknowledged,
+        "the start waits for the keyring with the confirmation kept: {}",
+        harness.app.status.text
+    );
+    keyring
+}
+
+#[test]
+fn a_ticked_identity_review_survives_until_the_confirmed_start_resumes() {
+    let mut harness = Harness::new(1.0, false);
+    let keyring = confirm_identity_reviewed_live_start(&mut harness);
+    // The keyring answers after the dialog closed; start() runs again.
+    keyring.send(Ok(harness.app.form.clone())).unwrap();
+    harness.frame(Vec::new());
+    assert!(harness.app.start_credentials_receiver.is_none());
     assert!(
         !harness.app.status.text.contains("same-mailbox identity"),
         "the person already reviewed the identity: {}",
         harness.app.status.text
     );
-
-    // Opening the dialog again asks again, and cancelling forgets the answer.
-    harness.app.live_confirmed = false;
+    // This start stops later (there is no password), and that attempt's
+    // confirmation is forgotten with it: the next Start asks again.
+    assert!(!harness.app.running());
+    assert!(!harness.app.live_confirmed);
+    assert!(!harness.app.mailbox_identity_acknowledged);
     harness.app.start();
     assert!(harness.app.live_confirm_open, "{}", harness.app.status.text);
-    assert!(!harness.app.mailbox_identity_acknowledged);
+
+    // Cancelling the dialog forgets the answer too.
+    let identity_ack = harness
+        .app
+        .language
+        .message("ui.mailbox-identity-confirm-different")
+        .to_owned();
     harness.click_checkbox(&identity_ack);
     assert!(harness.app.mailbox_identity_acknowledged);
     let cancel = harness.app.language.message("ui.cancel").to_owned();
     harness.click(&cancel);
     assert!(!harness.app.live_confirm_open);
     assert!(!harness.app.mailbox_identity_acknowledged);
+}
+
+#[test]
+fn a_live_start_that_fails_to_load_credentials_asks_for_confirmation_again() {
+    let mut harness = Harness::new(1.0, false);
+    let keyring = confirm_identity_reviewed_live_start(&mut harness);
+    keyring.send(Err("keyring locked".into())).unwrap();
+    harness.frame(Vec::new());
+    assert_eq!(harness.app.status.text, "keyring locked");
+    assert!(!harness.app.live_confirmed);
+    assert!(harness.app.live_confirmation_plan.is_none());
+    assert!(!harness.app.mailbox_identity_acknowledged);
+    harness.app.start();
+    assert!(harness.app.live_confirm_open, "{}", harness.app.status.text);
 }
 
 #[test]
