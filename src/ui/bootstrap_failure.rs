@@ -298,13 +298,96 @@ pub(crate) fn startup_diagnostic_report(state_path: Option<&Path>, errors: &[&st
     report
 }
 
-/// Ask the OS to show `path`'s folder in its file manager.
-pub(crate) fn open_containing_folder(ctx: &egui::Context, path: &Path) {
-    if let Some(folder) = path.parent() {
-        ctx.open_url(egui::OpenUrl::new_tab(format!(
-            "file://{}",
-            folder.display()
-        )));
+/// Show the folder that contains `path` in the system file manager.
+/// The error, for the status line, says why it could not be opened.
+pub(crate) fn open_containing_folder(path: &Path) -> Result<(), String> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
+    let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
+    if !folder.is_dir() {
+        return Err(format!("{} does not exist", folder.display()));
+    }
+    open_folder(&folder)
+}
+
+/// Windows: the shell opens the folder in Explorer. The path is passed as
+/// it is, never through a command line, so commas, spaces, `%` and
+/// non-ASCII names need no quoting.
+#[cfg(windows)]
+fn open_folder(folder: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    let file: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the
+    // call; the optional arguments are null as documented.
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW reports success with a value greater than 32.
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not open it (error {})",
+            result as isize
+        ))
+    }
+}
+
+/// macOS opens folders in Finder with `open`; other Unix desktops use
+/// `xdg-open`, which starts the file manager the person configured.
+#[cfg(not(windows))]
+fn open_folder(folder: &Path) -> Result<(), String> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    run_folder_opener(program, folder, std::time::Duration::from_secs(2))
+}
+
+/// Start `program` with the folder as its only argument (no shell, no
+/// URL) and wait up to `limit` for its verdict: openers hand the folder to
+/// the file manager and exit, and a non-zero exit means no handler opened
+/// it. One still running after `limit` is left to finish on its own.
+#[cfg(not(windows))]
+fn run_folder_opener(
+    program: &str,
+    folder: &Path,
+    limit: std::time::Duration,
+) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not start {program}: {error}"))?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{program} could not open it ({status})")),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(None) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(error.to_string()),
+        }
     }
 }
 
@@ -361,6 +444,18 @@ pub(crate) struct BootstrapFailureScreen {
     /// opened: offer to try again once the storage is back, or explicitly
     /// start a new, empty workspace there.
     missing: bool,
+    /// Why Open workspace folder did not work, shown until the next try.
+    open_folder_error: Option<String>,
+}
+
+/// The status text when the folder could not be shown: the reason and the
+/// path, so the person can still find it by hand.
+pub(crate) fn folder_open_failure(language: UiLanguage, path: &Path, error: &str) -> String {
+    let folder = path.parent().unwrap_or(path);
+    language
+        .message("ui.workspace-open-folder-failed")
+        .replace("{error}", error)
+        .replace("{path}", &folder.display().to_string())
 }
 
 impl BootstrapFailureScreen {
@@ -375,6 +470,7 @@ impl BootstrapFailureScreen {
             state_path,
             workspace_choices: Vec::new(),
             missing: false,
+            open_folder_error: None,
         }
     }
 
@@ -447,6 +543,9 @@ impl BootstrapFailureScreen {
                 ui.monospace(&self.failure.temporary);
             }
             ui.add_space(12.0);
+            if let Some(error) = &self.open_folder_error {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            }
             ui.horizontal_wrapped(|ui| {
                 if crate::ui::primary_button(ui, language.text("ui.bootstrap-failure-retry"))
                     .clicked()
@@ -466,7 +565,9 @@ impl BootstrapFailureScreen {
                         .button(language.text("ui.workspace-open-folder"))
                         .clicked()
                 {
-                    open_containing_folder(ui.ctx(), path);
+                    self.open_folder_error = open_containing_folder(path)
+                        .err()
+                        .map(|error| folder_open_failure(language, path, &error));
                 }
                 if ui
                     .button(language.text("ui.copy-diagnostic-report"))
@@ -538,6 +639,101 @@ mod tests {
         assert!(report.contains("/home/person/.local/share/mailswiftsync/state.db"));
         assert!(report.contains("disk I/O error"));
         assert!(report.contains("out of memory"));
+    }
+
+    /// The folder reaches the opener exactly, as one argument, whatever its
+    /// name: no URL encoding or shell quoting is involved.
+    #[cfg(unix)]
+    #[test]
+    fn the_opener_receives_the_folder_path_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "mailswiftsync-opener-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let record = root.join("arguments");
+        let opener = root.join("fake-opener");
+        std::fs::write(
+            &opener,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" > '{}'\n",
+                record.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in [
+            "with space",
+            "100% done",
+            "a#b?c",
+            "comma, folder",
+            "Jürgen Übersicht",
+            "Surat ✉ 文件",
+        ] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            run_folder_opener(
+                opener.to_str().unwrap(),
+                &folder,
+                std::time::Duration::from_secs(5),
+            )
+            .unwrap();
+            let recorded = std::fs::read_to_string(&record).unwrap();
+            assert_eq!(recorded, format!("1\n{}\n", folder.display()), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opener_that_fails_or_is_missing_is_reported() {
+        let folder = std::env::temp_dir();
+        let error =
+            run_folder_opener("false", &folder, std::time::Duration::from_secs(5)).unwrap_err();
+        assert!(error.contains("could not open it"), "{error}");
+        let error = run_folder_opener(
+            "mailswiftsync-no-such-opener",
+            &folder,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(error.contains("could not start"), "{error}");
+    }
+
+    /// On the Windows and macOS CI runners the real handler opens a real
+    /// folder whose name needs care (Explorer through ShellExecuteW, Finder
+    /// through `open`). Only under CI, so a local test run opens no windows.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_native_file_manager_accepts_a_folder_with_an_awkward_name() {
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!(
+            "MailSwiftSync Jürgen, 100% #{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        open_containing_folder(&folder.join("state.db")).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_missing_folder_is_reported_with_its_path() {
+        let missing = std::env::temp_dir()
+            .join(format!(
+                "mailswiftsync-missing-{}",
+                uuid::Uuid::new_v4().simple()
+            ))
+            .join("state.db");
+        let error = open_containing_folder(&missing).unwrap_err();
+        assert!(error.contains("does not exist"), "{error}");
+        let text = folder_open_failure(UiLanguage::English, &missing, &error);
+        assert!(
+            text.contains(&missing.parent().unwrap().display().to_string()),
+            "the person can still find the folder: {text}"
+        );
     }
 
     #[test]

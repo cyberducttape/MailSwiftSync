@@ -59,8 +59,11 @@ impl App {
                 && ui
                     .button(self.language.message("ui.workspace-open-folder"))
                     .clicked()
+                && let Err(error) = crate::ui::bootstrap_failure::open_containing_folder(&path)
             {
-                crate::ui::bootstrap_failure::open_containing_folder(ui.ctx(), &path);
+                let message =
+                    crate::ui::bootstrap_failure::folder_open_failure(self.language, &path, &error);
+                self.set_status(message, StatusSeverity::Warning);
             }
             if ui
                 .button(self.language.message("ui.copy-diagnostic-report"))
