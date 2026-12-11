@@ -34,6 +34,7 @@ pub(crate) fn poll_worker<T>(slot: &mut Option<Receiver<T>>) -> WorkerPoll<T> {
 
 impl App {
     pub(crate) fn poll(&mut self) {
+        self.poll_folder_opening();
         let queue_request = self.queue_read_request();
         let queue_filter_was_current = self.queue.current_filter_matches(
             &self.bulk_search,

@@ -160,6 +160,9 @@ pub(crate) struct App {
     /// Set from the temporary-workspace warning or Settings: reopen the
     /// workspace this way, honoured only when switching is safe.
     pub(crate) workspace_restart_request: Option<crate::workspace_location::WorkspaceAction>,
+    /// Open workspace folder that has not reported back yet, with the
+    /// ledger whose folder it shows.
+    pub(crate) folder_opening: Option<(PathBuf, crate::ui::bootstrap_failure::FolderOpening)>,
     /// Where chosen workspaces are remembered (`None` in unit tests), so an
     /// entry can be taken off the list from Settings.
     pub(crate) workspace_location: Option<crate::workspace_location::WorkspaceLocationFile>,
@@ -971,6 +974,24 @@ impl App {
             || self.oauth_authorization_receiver.is_some()
             || self.start_credentials_receiver.is_some()
             || self.bulk_import_receiver.is_some()
+            || self.folder_opening.is_some()
+    }
+
+    /// Report a folder opener's failure once it is known.
+    pub(crate) fn poll_folder_opening(&mut self) {
+        let Some((path, opening)) = &self.folder_opening else {
+            return;
+        };
+        let Some(result) = opening.poll() else {
+            return;
+        };
+        let path = path.clone();
+        self.folder_opening = None;
+        if let Err(error) = result {
+            let message =
+                crate::ui::bootstrap_failure::folder_open_failure(self.language, &path, &error);
+            self.set_status(message, crate::StatusSeverity::Warning);
+        }
     }
     pub(crate) fn report_store_error<E: Display>(
         &mut self,

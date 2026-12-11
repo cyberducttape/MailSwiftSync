@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Open workspace folder** no longer waits up to two seconds for the file
+  manager, and an opener that fails later (even after several seconds) is
+  still reported in the status line; previously one still running after two
+  seconds counted as a success.
 - A workspace chosen with **Use another folder…** after MailSwiftSync could
   not open its usual one now opens again at the next normal start, instead
   of the original location (which made the new workspace's migrations seem
