@@ -1,0 +1,93 @@
+name: First-user journey
+
+# The whole first-time path in one job (MSS-003): install the published
+# application with the one-line installer, let it install the qualified
+# engine, then drive the account setup, a refused and a corrected sign-in,
+# rehearsal, live copy, message check, restart and an incremental pass
+# through the UI against a disposable Dovecot IMAPS server.
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - "locales/**"
+      - "install.sh"
+      - "scripts/first-user-journey-lab.sh"
+      - ".github/workflows/first-user-journey.yml"
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mailswiftsync-first-user-journey-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journey:
+    name: First-user journey (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the published application into a fresh home
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home"
+          HOME="$home" SHELL=/bin/bash sh -s -- --yes --no-engine < install.sh
+          "$home/.local/bin/mailswiftsync" --version
+      - name: The installed application installs the qualified engine
+        run: |
+          set -eu
+          home="$RUNNER_TEMP/home"
+          state="$RUNNER_TEMP/engine-state"
+          mkdir -p "$state" && chmod 700 "$state"
+          export HOME="$home" XDG_CONFIG_HOME="$state/config" MAILSWIFTSYNC_STATE_PATH="$state/state.db"
+          "$home/.local/bin/mailswiftsync" install-engine --yes
+          report="$("$home/.local/bin/mailswiftsync" doctor --json)"
+          printf '%s\n' "$report"
+          printf '%s' "$report" | tr -d '\n' |
+            grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+          echo "MAILSWIFTSYNC_TEST_IMAPSYNC=$(command -v imapsync)" >> "$GITHUB_ENV"
+      - name: Start a disposable Dovecot IMAPS server
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install --yes dovecot-imapd
+          sudo systemctl stop dovecot || true
+          # Dovecot's unprivileged auth process reads the lab's passwd file,
+          # so the lab must not live under the runner's 0750 home directory.
+          lab=/var/tmp/mailswiftsync-journey-lab
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 "$lab"
+          scripts/first-user-journey-lab.sh "$lab" > "$RUNNER_TEMP/journey.env"
+          password=$(sed -n 's/^MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=//p' "$RUNNER_TEMP/journey.env")
+          echo "::add-mask::$password"
+          cat "$RUNNER_TEMP/journey.env" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.92.0
+      - name: Build the test binary
+        run: cargo test --locked --bin mailswiftsync --no-run
+      - name: Account setup with a refused and a corrected sign-in
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/journey-config" XDG_RUNTIME_DIR="$RUNNER_TEMP/journey-runtime"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          cargo test --locked --bin mailswiftsync live_account_test_explains_a_refused_sign_in -- --ignored --exact ui::accessibility_audit::live_account_test_explains_a_refused_sign_in --nocapture
+      - name: Setup, rehearsal, live copy, restart and incremental pass
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/journey-config" XDG_RUNTIME_DIR="$RUNNER_TEMP/journey-runtime"
+          cargo test --locked --bin mailswiftsync live_first_user_journey -- --ignored --exact ui::accessibility_audit::live_first_user_journey_from_setup_to_incremental_sync --nocapture
+      - name: Dovecot log on failure
+        if: failure()
+        run: sudo tail -n 200 /var/tmp/mailswiftsync-journey-lab/log/dovecot.log || true

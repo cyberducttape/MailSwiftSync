@@ -54,6 +54,28 @@ impl Harness {
         }
     }
 
+    /// Close MailSwiftSync but keep its workspace, as quitting does. The
+    /// application (and its instance lock) is dropped before this returns.
+    fn close_keeping_state(mut self) -> std::path::PathBuf {
+        // An empty path makes Drop's cleanup a harmless no-op.
+        std::mem::take(&mut self.state_directory)
+    }
+
+    /// Start MailSwiftSync again on an existing workspace, as after a
+    /// restart: a new application over the same state directory.
+    fn reopen(state_directory: std::path::PathBuf) -> Self {
+        let app = App::from_state_path(Some(&state_directory.join("state.db")));
+        let context = crate::ui::styled_test_context();
+        context.enable_accesskit();
+        Self {
+            app,
+            context,
+            frame: eframe::Frame::_new_kittest(),
+            state_directory,
+            screen: SCREEN,
+        }
+    }
+
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         let app = &mut self.app;
         let frame = &mut self.frame;
@@ -164,7 +186,22 @@ impl Harness {
                 })
                 .map(|node| (node.role(), node.label(), node.value(), node.placeholder()))
                 .collect::<Vec<_>>();
-            panic!("no accessible text input named {label:?}; available: {available:?}");
+            let mut visible = nodes
+                .values()
+                .filter_map(|node| node.label().or_else(|| node.value()))
+                .map(|text| text.chars().take(80).collect::<String>())
+                .collect::<Vec<_>>();
+            visible.truncate(60);
+            panic!(
+                "no accessible text input named {label:?}; available: {available:?}; \
+                 view: {:?}, profile available: {}, read-only workspace: {}, status ({:?}): {}; \
+                 visible text: {visible:?}",
+                self.app.active_view,
+                self.app.profile_available,
+                self.app.workspace_read_only,
+                self.app.status.severity,
+                self.app.status.text
+            );
         };
         self.frame(vec![Event::AccessKitActionRequest(
             accesskit::ActionRequest {
@@ -180,7 +217,8 @@ impl Harness {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::CTRL,
+                // Select all: egui reads the platform command key, not raw Ctrl.
+                modifiers: Modifiers::COMMAND,
             },
             Event::Text(value.into()),
         ]);
@@ -352,7 +390,9 @@ fn label_of(nodes: &HashMap<accesskit::NodeId, accesskit::Node>, id: accesskit::
             node.labelled_by()
                 .iter()
                 .chain(node.children())
-                .filter_map(|child| nodes.get(child).and_then(accesskit::Node::label))
+                .filter_map(|child| nodes.get(child))
+                // A label widget carries its text as its value.
+                .filter_map(|label| label.label().or_else(|| label.value()))
                 .next()
                 .map(str::to_owned)
         })
@@ -1056,6 +1096,19 @@ fn live_batch_confirmation_shows_cutover_readiness() {
 }
 
 #[test]
+fn typing_into_a_field_replaces_what_it_held() {
+    // The live tests retype a refused password; appending would send the
+    // old and new text together.
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Plan;
+    harness.app.source_provider = crate::provider::ProviderPreset::GenericImap;
+    harness.app.destination_provider = crate::provider::ProviderPreset::GenericImap;
+    harness.type_into_input("Server", "first.example.org", true);
+    harness.type_into_input("Server", "second.example.org", true);
+    assert_eq!(harness.app.form.profile.source_host, "second.example.org");
+}
+
+#[test]
 fn account_address_offers_server_settings_while_the_server_is_empty() {
     let mut harness = Harness::new(1.0, false);
     harness.app.active_view = WorkspaceView::Plan;
@@ -1335,99 +1388,174 @@ fn live_account_test_explains_a_refused_sign_in() {
     assert!(harness.app.destination_capabilities.is_some());
 
     harness.type_into_input("Password", &correct_login, true);
-    let (_, severity) = test_accounts(&mut harness);
-    assert_eq!(severity, crate::StatusSeverity::Success);
+    let (_status, severity) = test_accounts(&mut harness);
+    assert_eq!(
+        severity,
+        crate::StatusSeverity::Success,
+        "account test should succeed"
+    );
     assert!(harness.app.source_capabilities.is_some());
     assert!(harness.app.destination_capabilities.is_some());
 }
 
-/// End to end, the way a first-time user moves one mailbox: fill in both
-/// accounts, then press the Plan page's one primary button until the copy is
-/// done (Test both accounts, Rehearse, Start live migration and its
-/// confirmation), and check that the run finished verified. Run it against a
-/// disposable IMAPS server whose leaf certificate covers `localhost` and
-/// `127.0.0.1` (issued by the CA below), with mail in the source account, an
-/// empty destination account, and imapsync 2.314:
-///
-/// ```text
-/// MAILSWIFTSYNC_TEST_IMAPS_PORT=10994 MAILSWIFTSYNC_TEST_IMAPS_CA=ca.pem \
-/// MAILSWIFTSYNC_TEST_IMAPS_USER=ana@example.test \
-/// MAILSWIFTSYNC_TEST_IMAPS_DEST_USER=bo@example.test \
-/// MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=the-shared-test-password \
-/// MAILSWIFTSYNC_TEST_IMAPSYNC=/path/to/imapsync-2.314 \
-///   cargo test --bin mailswiftsync live_first_migration -- --ignored
-/// ```
-#[test]
-#[ignore = "needs a disposable IMAPS server and imapsync 2.314; see the doc comment"]
-fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
-    use crate::ui::app::PlanWorkflowStep;
-    let setting = |name: &str| {
-        std::env::var(name).unwrap_or_else(|_| panic!("set {name} (see the doc comment)"))
-    };
-    let port = setting("MAILSWIFTSYNC_TEST_IMAPS_PORT");
-    let ca = setting("MAILSWIFTSYNC_TEST_IMAPS_CA");
-    let accounts = [
-        setting("MAILSWIFTSYNC_TEST_IMAPS_USER"),
-        setting("MAILSWIFTSYNC_TEST_IMAPS_DEST_USER"),
-    ];
-    let login = setting("MAILSWIFTSYNC_TEST_IMAPS_PASSWORD");
-    let engine = setting("MAILSWIFTSYNC_TEST_IMAPSYNC");
+/// The settings of the disposable first-user fixture; see
+/// [`live_first_user_journey_from_setup_to_incremental_sync`].
+struct JourneyFixture {
+    port: String,
+    ca: String,
+    accounts: [String; 2],
+    login: String,
+    engine: String,
+    maildirs: [std::path::PathBuf; 2],
+}
 
-    let mut harness = Harness::new(1.0, false);
-    let configure = harness
-        .app
-        .language
-        .message("ui.configure-first-mailbox")
-        .to_owned();
-    harness.click(&configure);
-    // Configure both endpoints exclusively through the controls exposed to a
-    // first-time user. The distinct DNS names resolve to the test server and
-    // are covered by its test CA.
-    harness.type_into_input("Email address or user name", &accounts[0], true);
-    harness.type_into_input("Email address or user name", &accounts[1], false);
-    harness.type_into_input("Server", "localhost", true);
-    harness.type_into_input("Server", "127.0.0.1", false);
-    let advanced = harness
-        .app
-        .language
-        .message("ui.advanced-connection-settings")
-        .to_owned();
-    harness.click_on_account(&advanced, true);
-    harness.click_on_account(&advanced, false);
-    harness.type_into_input("Port", &port, true);
-    harness.type_into_input("Port", &port, false);
-    harness.type_into_input("CA bundle", &ca, true);
-    harness.type_into_input("CA bundle", &ca, false);
-    harness.type_into_input("Password", &login, true);
-    harness.type_into_input("Password", &login, false);
-    let advanced_engine = harness
-        .app
-        .language
-        .message("ui.advanced-engine-options")
-        .to_owned();
-    harness.click(&advanced_engine);
-    let engine_label = harness
-        .app
-        .language
-        .message("ui.imapsync-executable")
-        .to_owned();
-    harness.type_into_input(&engine_label, &engine, true);
-
-    let label = |harness: &Harness, step: PlanWorkflowStep| {
-        match step {
-            PlanWorkflowStep::Assess => harness.app.language.message("ui.assess-configuration"),
-            PlanWorkflowStep::TestAccounts => harness.app.language.message("ui.test-both-accounts"),
-            PlanWorkflowStep::DryPreflight => {
-                harness.app.language.message("ui.run-preflight-3cd0b7eb")
-            }
-            PlanWorkflowStep::StartLive => harness.app.language.message("ui.start-live-migration"),
+impl JourneyFixture {
+    fn from_env() -> Self {
+        let setting = |name: &str| {
+            std::env::var(name).unwrap_or_else(|_| panic!("set {name} (see the doc comment)"))
+        };
+        Self {
+            port: setting("MAILSWIFTSYNC_TEST_IMAPS_PORT"),
+            ca: setting("MAILSWIFTSYNC_TEST_IMAPS_CA"),
+            accounts: [
+                setting("MAILSWIFTSYNC_TEST_IMAPS_USER"),
+                setting("MAILSWIFTSYNC_TEST_IMAPS_DEST_USER"),
+            ],
+            login: setting("MAILSWIFTSYNC_TEST_IMAPS_PASSWORD"),
+            engine: setting("MAILSWIFTSYNC_TEST_IMAPSYNC"),
+            maildirs: [
+                setting("MAILSWIFTSYNC_TEST_SOURCE_MAILDIR").into(),
+                setting("MAILSWIFTSYNC_TEST_DEST_MAILDIR").into(),
+            ],
         }
-        .to_owned()
-    };
-    let idle = |app: &App| !app.running() && !app.background_work_pending();
+    }
 
-    // Press the primary button until it offers the live copy. Each press must
-    // move the workflow forward; a step that repeats means it failed.
+    /// Messages stored in one account's Maildir, in every folder.
+    fn message_count(&self, source: bool) -> usize {
+        self.message_files(source).len()
+    }
+
+    /// How many of the mailbox's messages carry this Message-ID.
+    fn messages_with_id(&self, source: bool, message_id: &str) -> usize {
+        let header = format!("message-id: {message_id}");
+        self.message_files(source)
+            .iter()
+            .filter(|path| {
+                std::fs::read(path).is_ok_and(|bytes| {
+                    String::from_utf8_lossy(&bytes)
+                        .lines()
+                        .take_while(|line| !line.is_empty())
+                        .any(|line| line.trim().eq_ignore_ascii_case(&header))
+                })
+            })
+            .count()
+    }
+
+    fn message_files(&self, source: bool) -> Vec<std::path::PathBuf> {
+        fn walk(directory: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if path
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .is_some_and(|parent| parent == "cur" || parent == "new")
+                    && !name.to_string_lossy().starts_with('.')
+                {
+                    files.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&self.maildirs[usize::from(!source)], &mut files);
+        files
+    }
+}
+
+/// Fill in what the account cards do not already show, through the visible
+/// controls only; the password is always typed, because it is kept only for
+/// the session. Returns the fields that had to be typed.
+fn enter_journey_accounts(
+    harness: &mut Harness,
+    fixture: &JourneyFixture,
+    passwords: [&str; 2],
+) -> Vec<&'static str> {
+    let mut typed = Vec::new();
+    let profile = harness.app.form.profile.clone();
+    if profile.source_user.trim().is_empty() || profile.destination_user.trim().is_empty() {
+        harness.type_into_input("Email address or user name", &fixture.accounts[0], true);
+        harness.type_into_input("Email address or user name", &fixture.accounts[1], false);
+        typed.push("users");
+    }
+    if profile.source_host.trim().is_empty() || profile.destination_host.trim().is_empty() {
+        // The distinct names resolve to the same test server and are both
+        // covered by its certificate, like two separate providers.
+        harness.type_into_input("Server", "localhost", true);
+        harness.type_into_input("Server", "127.0.0.1", false);
+        typed.push("servers");
+    }
+    if profile.source_port.trim() != fixture.port
+        || profile.destination_port.trim() != fixture.port
+        || profile.source_ca_bundle.trim() != fixture.ca
+        || profile.destination_ca_bundle.trim() != fixture.ca
+    {
+        let advanced = harness
+            .app
+            .language
+            .message("ui.advanced-connection-settings")
+            .to_owned();
+        harness.click_on_account(&advanced, true);
+        harness.click_on_account(&advanced, false);
+        harness.type_into_input("Port", &fixture.port, true);
+        harness.type_into_input("Port", &fixture.port, false);
+        harness.type_into_input("CA bundle", &fixture.ca, true);
+        harness.type_into_input("CA bundle", &fixture.ca, false);
+        typed.push("connection settings");
+    }
+    harness.type_into_input("Password", passwords[0], true);
+    harness.type_into_input("Password", passwords[1], false);
+    if harness.app.form.profile.imapsync_path.trim() != fixture.engine {
+        let advanced_engine = harness
+            .app
+            .language
+            .message("ui.advanced-engine-options")
+            .to_owned();
+        harness.click(&advanced_engine);
+        let engine_label = harness
+            .app
+            .language
+            .message("ui.imapsync-executable")
+            .to_owned();
+        harness.type_into_input(&engine_label, &fixture.engine, true);
+        typed.push("engine");
+    }
+    typed
+}
+
+fn plan_step_label(harness: &Harness, step: crate::ui::app::PlanWorkflowStep) -> String {
+    use crate::ui::app::PlanWorkflowStep;
+    match step {
+        PlanWorkflowStep::Assess => harness.app.language.message("ui.assess-configuration"),
+        PlanWorkflowStep::TestAccounts => harness.app.language.message("ui.test-both-accounts"),
+        PlanWorkflowStep::DryPreflight => harness.app.language.message("ui.run-preflight-3cd0b7eb"),
+        PlanWorkflowStep::StartLive => harness.app.language.message("ui.start-live-migration"),
+    }
+    .to_owned()
+}
+
+fn journey_idle(app: &App) -> bool {
+    !app.running() && !app.background_work_pending()
+}
+
+/// Press the Plan page's primary button until it offers the live copy. Each
+/// press must move the workflow forward; a step that repeats means it failed.
+fn press_plan_button_until_live(harness: &mut Harness) -> Vec<crate::ui::app::PlanWorkflowStep> {
+    use crate::ui::app::PlanWorkflowStep;
     let mut seen = Vec::new();
     loop {
         let step = harness.app.current_plan_workflow_step();
@@ -1438,11 +1566,11 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
         );
         seen.push(step);
         if step == PlanWorkflowStep::StartLive {
-            break;
+            return seen;
         }
-        let name = label(&harness, step);
+        let name = plan_step_label(harness, step);
         harness.click(&name);
-        harness.wait_until(&name, Duration::from_secs(180), idle);
+        harness.wait_until(&name, Duration::from_secs(180), journey_idle);
         // Every step must say what happened, not fall back to "Idle".
         assert_eq!(
             harness.app.status.severity,
@@ -1451,11 +1579,25 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
             harness.app.status.text
         );
     }
-    assert!(seen.contains(&PlanWorkflowStep::TestAccounts), "{seen:?}");
-    assert!(seen.contains(&PlanWorkflowStep::DryPreflight), "{seen:?}");
+}
 
-    // The live copy asks for confirmation first; nothing starts until then.
-    let start = label(&harness, PlanWorkflowStep::StartLive);
+/// Whether the live copy must wait for the mailbox identity review.
+fn identity_review_required(app: &App) -> bool {
+    crate::controller::mailbox_identity_acknowledgement_required(
+        &app.form.profile.source_host,
+        &app.form.profile.source_user,
+        &app.form.profile.destination_host,
+        &app.form.profile.destination_user,
+        app.source_capabilities
+            .as_ref()
+            .zip(app.destination_capabilities.as_ref()),
+    )
+}
+
+/// Start the live copy through its confirmation dialog, completing the
+/// mailbox identity review when it is asked for, and wait for it to finish.
+fn confirm_live_copy(harness: &mut Harness) {
+    let start = plan_step_label(harness, crate::ui::app::PlanWorkflowStep::StartLive);
     harness.click(&start);
     assert!(
         harness.app.live_confirm_open,
@@ -1467,47 +1609,141 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
         .language
         .message("ui.i-understand-start-migration")
         .to_owned();
-    assert!(
-        crate::controller::mailbox_identity_acknowledgement_required(
-            &harness.app.form.profile.source_host,
-            &harness.app.form.profile.source_user,
-            &harness.app.form.profile.destination_host,
-            &harness.app.form.profile.destination_user,
-            harness
-                .app
-                .source_capabilities
-                .as_ref()
-                .zip(harness.app.destination_capabilities.as_ref()),
-        )
-    );
-    assert!(!harness.app.mailbox_identity_acknowledged);
+    if identity_review_required(&harness.app) {
+        // Without the review nothing starts and the dialog stays open.
+        assert!(!harness.app.mailbox_identity_acknowledged);
+        harness.click(&confirm);
+        assert!(harness.app.live_confirm_open);
+        assert!(
+            !harness.app.running() && !harness.app.live_confirmed,
+            "live migration started without identity review"
+        );
+        let identity_ack = harness
+            .app
+            .language
+            .message("ui.mailbox-identity-confirm-different")
+            .to_owned();
+        harness.click_checkbox(&identity_ack);
+        assert!(harness.app.mailbox_identity_acknowledged);
+    }
     harness.click(&confirm);
-    assert!(harness.app.live_confirm_open);
-    assert!(
-        !harness.app.running(),
-        "live migration started without identity review"
-    );
-    let identity_ack = harness
-        .app
-        .language
-        .message("ui.mailbox-identity-confirm-different")
-        .to_owned();
-    harness.click_checkbox(&identity_ack);
-    assert!(harness.app.mailbox_identity_acknowledged);
-    assert!(harness.app.live_confirm_open);
-    harness.click(&confirm);
+    // Live execution first signs in to both encrypted endpoints again, in
+    // the background; the copy starts once that succeeds.
+    harness.wait_until("the live sign-in check", Duration::from_secs(60), |app| {
+        app.running() || !app.background_work_pending()
+    });
     assert!(
         harness.app.running(),
-        "acknowledging identity should enable live migration"
+        "the confirmed live copy did not start; dialog open: {}, status ({:?}): {}",
+        harness.app.live_confirm_open,
+        harness.app.status.severity,
+        harness.app.status.text
     );
-    harness.wait_until("the live copy", Duration::from_secs(300), idle);
-
+    harness.wait_until("the live copy", Duration::from_secs(300), journey_idle);
     assert_eq!(
         harness.app.status.severity,
         crate::StatusSeverity::Success,
         "live copy: {}",
         harness.app.status.text
     );
+}
+
+/// The whole first-user journey as one test (MSS-003): start with an empty
+/// configuration, enter both accounts through the visible controls, test
+/// them with a wrong password, correct it, rehearse, copy, check that every
+/// message arrived, then restart MailSwiftSync on the same workspace, add a
+/// message to the old mailbox and run the copy again incrementally.
+///
+/// Installing the published application and its engine is done by the
+/// `First-user journey` workflow before this test runs; the test itself
+/// drives the source build through the same UI. It needs a disposable IMAPS
+/// server whose leaf certificate covers `localhost` and `127.0.0.1` (issued
+/// by the CA below), mail in the source account, an empty destination
+/// account, both accounts' Maildir paths, and imapsync 2.314:
+///
+/// ```text
+/// MAILSWIFTSYNC_TEST_IMAPS_PORT=10994 MAILSWIFTSYNC_TEST_IMAPS_CA=ca.pem \
+/// MAILSWIFTSYNC_TEST_IMAPS_USER=ana@example.test \
+/// MAILSWIFTSYNC_TEST_IMAPS_DEST_USER=bo@example.test \
+/// MAILSWIFTSYNC_TEST_IMAPS_PASSWORD=the-shared-test-password \
+/// MAILSWIFTSYNC_TEST_SOURCE_MAILDIR=/srv/lab/ana/Maildir \
+/// MAILSWIFTSYNC_TEST_DEST_MAILDIR=/srv/lab/bo/Maildir \
+/// MAILSWIFTSYNC_TEST_IMAPSYNC=/usr/bin/imapsync \
+///   cargo test --bin mailswiftsync live_first_user_journey -- --ignored
+/// ```
+#[test]
+#[ignore = "needs a disposable IMAPS server and imapsync 2.314; see the doc comment"]
+fn live_first_user_journey_from_setup_to_incremental_sync() {
+    use crate::ui::app::PlanWorkflowStep;
+    let fixture = JourneyFixture::from_env();
+    let seeded = fixture.message_count(true);
+    assert!(seeded > 0, "the source fixture must contain mail");
+    assert_eq!(
+        fixture.message_count(false),
+        0,
+        "the destination fixture must start empty"
+    );
+
+    // 1. An empty configuration, then the Overview's first action.
+    let mut harness = Harness::new(1.0, false);
+    assert!(harness.app.form.profile.source_host.is_empty());
+    // Startup checks finish in the background and can add lines above the
+    // first action, which moves it; a click aimed at the moved button does
+    // nothing. Click once the window has settled, as a person would.
+    harness.wait_until("startup", Duration::from_secs(60), |app| {
+        !app.background_work_pending()
+    });
+    let configure = harness
+        .app
+        .language
+        .message("ui.configure-first-mailbox")
+        .to_owned();
+    harness.click(&configure);
+    assert_eq!(
+        harness.app.active_view,
+        WorkspaceView::Plan,
+        "Configure first mailbox should open the account setup"
+    );
+
+    // 2. Both accounts through the UI, with a wrong source password first.
+    let wrong = format!("{}-not-it", fixture.login.len());
+    enter_journey_accounts(&mut harness, &fixture, [&wrong, &fixture.login]);
+    if harness.app.current_plan_workflow_step() == PlanWorkflowStep::Assess {
+        let assess = plan_step_label(&harness, PlanWorkflowStep::Assess);
+        harness.click(&assess);
+    }
+    assert_eq!(
+        harness.app.current_plan_workflow_step(),
+        PlanWorkflowStep::TestAccounts
+    );
+    let test_accounts = plan_step_label(&harness, PlanWorkflowStep::TestAccounts);
+    harness.click(&test_accounts);
+    harness.wait_until("account tests", Duration::from_secs(60), |app| {
+        app.capability_receiver.is_none()
+    });
+    assert_eq!(harness.app.status.severity, crate::StatusSeverity::Error);
+    assert!(harness.app.status.text.contains("authentication failed"));
+    assert!(!harness.app.status.text.contains(&wrong));
+    assert_eq!(
+        harness.app.current_plan_workflow_step(),
+        PlanWorkflowStep::TestAccounts,
+        "a refused sign-in must not advance the plan"
+    );
+
+    // 3. Correct it, then test, rehearse and copy.
+    harness.type_into_input("Password", &fixture.login, true);
+    let seen = press_plan_button_until_live(&mut harness);
+    assert!(seen.contains(&PlanWorkflowStep::TestAccounts), "{seen:?}");
+    assert!(seen.contains(&PlanWorkflowStep::DryPreflight), "{seen:?}");
+    assert_eq!(
+        fixture.message_count(false),
+        0,
+        "testing and rehearsal must not write to the destination"
+    );
+    // Both lab accounts live on one server: the account test saw the same
+    // address, so the live copy needs the identity review.
+    assert!(identity_review_required(&harness.app));
+    confirm_live_copy(&mut harness);
     let project = harness
         .app
         .active_project_id()
@@ -1518,7 +1754,7 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
         .store
         .project(&project)
         .unwrap()
-        .expect("project row")
+        .expect("project")
         .phase;
     assert_eq!(
         phase,
@@ -1526,6 +1762,50 @@ fn live_first_migration_runs_from_the_plan_button_to_a_verified_copy() {
         "a verified copy completes the project; status: {}",
         harness.app.status.text
     );
+
+    // 4. Every message arrived; the source is unchanged.
+    assert_eq!(fixture.message_count(true), seeded);
+    assert_eq!(fixture.message_count(false), seeded);
+
+    // 5. New mail arrives in the old mailbox while MailSwiftSync is closed.
+    let state_directory = harness.close_keeping_state();
+    let arrived = fixture.maildirs[0]
+        .join("new")
+        .join(format!("{}.journey.eml", uuid::Uuid::new_v4().simple()));
+    std::fs::write(
+        &arrived,
+        "From: journey@example.test\r\nTo: ana@example.test\r\n\
+         Subject: Arrived after the first copy\r\n\
+         Message-ID: <journey-incremental@example.test>\r\n\
+         Date: Wed, 02 Jan 2030 00:00:00 +0000\r\n\r\nIncremental pass fixture.\r\n",
+    )
+    .unwrap();
+
+    // 6. Restart on the same workspace and copy again.
+    let mut harness = Harness::reopen(state_directory.clone());
+    harness.wait_until("startup", Duration::from_secs(60), |app| {
+        !app.background_work_pending()
+    });
+    // The restarted window opens on the Overview; the accounts are on Plan.
+    let plan = harness.app.language.text("Plan").to_owned();
+    harness.click(&plan);
+    assert_eq!(harness.app.active_view, WorkspaceView::Plan);
+    enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
+    press_plan_button_until_live(&mut harness);
+    confirm_live_copy(&mut harness);
+    assert_eq!(fixture.message_count(true), seeded + 1);
+    assert_eq!(
+        fixture.message_count(false),
+        seeded + 1,
+        "the incremental pass must copy exactly the new message"
+    );
+    assert_eq!(
+        fixture.messages_with_id(false, "<journey-incremental@example.test>"),
+        1,
+        "the new message must arrive once"
+    );
+    drop(harness);
+    let _ = std::fs::remove_dir_all(&state_directory);
 }
 
 #[test]

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new First-user journey workflow installs the published app and engine
+  the way the guide does, then drives one person's whole first migration
+  through the GUI against a disposable Dovecot IMAPS server: wrong
+  password, account test, rehearsal, live copy with matching counts, a
+  restart, and an incremental pass that copies exactly the new message.
 - A live start no longer stops with "review the possible same-mailbox
   identity" right after you ticked **I reviewed the accounts and confirm
   these are different mailboxes** and confirmed. The dialog forgot the tick
