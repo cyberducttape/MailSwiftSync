@@ -497,6 +497,7 @@ impl App {
             focus_source_user_after_navigation: false,
             autoconfig_receivers: [None, None],
             autoconfig_requests: [None, None],
+            endpoint_reviews: [None, None],
             remember_credential_ids: [None, None],
             autoconfig_username_suggestions: [None, None],
             account_checks: [None, None],

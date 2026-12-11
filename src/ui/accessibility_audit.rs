@@ -852,7 +852,24 @@ fn autoconfig_username_suggestion_is_accessible_after_server_discovery() {
         node.role() == accesskit::Role::Button && node.label() == Some(use_username.as_str())
     }));
     harness.click(&use_username);
+    // A password was typed, so the new user name is shown for review first:
+    // nothing changes and nothing is forgotten until the person confirms.
+    assert_eq!(harness.app.form.profile.source_user, "alice@example.org");
+    assert_eq!(
+        harness.app.form.source_password.as_str(),
+        "example-password"
+    );
+    let use_change = harness
+        .app
+        .language
+        .message("ui.endpoint-review-use")
+        .to_owned();
+    harness.click(&use_change);
     assert_eq!(harness.app.form.profile.source_user, "alice");
+    assert!(
+        harness.app.form.source_password.is_empty(),
+        "a password is never reused for a changed account"
+    );
 }
 
 #[test]

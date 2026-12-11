@@ -3,7 +3,7 @@ use eframe::egui::{self, Color32, RichText};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
-use super::app_state::{CredentialDeleteTarget, ManualOAuthRefreshResult};
+use super::app_state::{CredentialDeleteTarget, EndpointChange, ManualOAuthRefreshResult};
 use super::keyring_ops::KeyringOperation;
 
 /// What is known about one account's sign-in, in the order a first-time
@@ -232,6 +232,9 @@ impl App {
             let suggest_endpoint = !local_dovecot && !fixed_endpoint && host.trim().is_empty();
             if identity_changed {
                 self.forget_account_credentials(source);
+            }
+            if !local_dovecot {
+                self.render_endpoint_review(ui, source);
             }
             if suggest_endpoint {
                 let selected = if source {
@@ -1109,24 +1112,17 @@ impl App {
         let guessed_host = matches!(suggestion, EndpointSuggestion::Host(_));
         ui.horizontal_wrapped(|ui| {
             if ui.button(label).clicked() {
-                match suggestion {
+                let change = match suggestion {
                     EndpointSuggestion::Preset(preset) => {
                         // Personal Gmail accounts cannot register an OAuth
                         // client; an app password is their practical route.
                         let auth = crate::provider::is_personal_google_address(user_text.as_str())
                             .then_some("password");
-                        self.apply_provider_preset_with_auth(source, preset, auth);
+                        EndpointChange::Preset { preset, auth }
                     }
-                    EndpointSuggestion::Host(host) => {
-                        let field = if source {
-                            &mut self.form.profile.source_host
-                        } else {
-                            &mut self.form.profile.destination_host
-                        };
-                        *field = host;
-                        self.forget_account_credentials(source);
-                    }
-                }
+                    EndpointSuggestion::Host(host) => EndpointChange::Host(host),
+                };
+                self.request_endpoint_change(source, change);
             }
             if let Some(domain) = lookup_domain {
                 let index = usize::from(!source);
@@ -1204,12 +1200,11 @@ impl App {
                 .button(self.language.message("ui.use-suggested-username"))
                 .clicked()
             {
-                if source {
-                    self.form.profile.source_user = suggestion.suggested_username;
-                } else {
-                    self.form.profile.destination_user = suggestion.suggested_username;
-                }
-                self.forget_account_credentials(source);
+                self.autoconfig_username_suggestions[index] = None;
+                self.request_endpoint_change(
+                    source,
+                    EndpointChange::Username(suggestion.suggested_username),
+                );
             }
         });
     }
@@ -1363,80 +1358,250 @@ impl App {
                     self.set_status(message, StatusSeverity::Warning);
                     return;
                 }
-                let username_suggestion = found.username.clone().filter(|suggestion| {
-                    let current = if source {
-                        &self.form.profile.source_user
-                    } else {
-                        &self.form.profile.destination_user
-                    };
-                    !suggestion.trim().is_empty()
-                        && !suggestion.eq_ignore_ascii_case(current.trim())
-                });
-                let profile = &mut self.form.profile;
-                let (host, port, tls, auth) = if source {
-                    (
-                        &mut profile.source_host,
-                        &mut profile.source_port,
-                        &mut profile.source_tls,
-                        &mut profile.source_auth,
-                    )
-                } else {
-                    (
-                        &mut profile.destination_host,
-                        &mut profile.destination_port,
-                        &mut profile.destination_tls,
-                        &mut profile.destination_auth,
-                    )
-                };
                 // Never overwrite a server the operator typed meanwhile.
+                let host = if source {
+                    &self.form.profile.source_host
+                } else {
+                    &self.form.profile.destination_host
+                };
                 if !host.trim().is_empty() {
                     return;
                 }
-                let new_auth: String = found.auth.into();
-                let identity_changed = host.trim() != found.host.trim()
-                    || port.trim() != found.port.trim()
-                    || tls.trim() != found.tls
-                    || auth.trim() != new_auth.trim();
-                *host = found.host.clone();
-                *port = found.port.clone();
-                *tls = found.tls.into();
-                *auth = new_auth;
-                // Credentials stay bound to the server they were entered for,
-                // so a new server clears them. Say so: a success message alone
-                // would read as if the password were still there.
-                let cleared_credentials = identity_changed && self.account_has_credentials(source);
-                if identity_changed {
-                    self.forget_account_credentials(source);
-                }
-                let username_suggestion =
-                    username_suggestion.map(|name| crate::ui::app_state::UsernameSuggestion {
-                        account_generation: self.account_generations[index],
-                        account_fingerprint: self.autoconfig_account_fingerprint(source),
+                self.request_endpoint_change(
+                    source,
+                    EndpointChange::Discovered {
+                        domain: domain.to_owned(),
+                        found,
                         project_id: requested.project_id.clone(),
-                        original_address: requested.user.clone(),
-                        suggested_username: name,
-                    });
-                self.autoconfig_username_suggestions[index] = username_suggestion;
-                let text = self
-                    .language
-                    .message(if cleared_credentials {
-                        "ui.autoconfig-found-reenter-credentials"
-                    } else {
-                        "ui.autoconfig-found"
-                    })
-                    .replace("{domain}", domain)
-                    .replace("{server}", &format!("{}:{}", found.host, found.port));
-                self.set_status(
-                    text,
-                    if cleared_credentials {
-                        StatusSeverity::Warning
-                    } else {
-                        StatusSeverity::Success
+                        address: requested.user.clone(),
                     },
                 );
             }
             Err(error) => self.set_status(error, StatusSeverity::Warning),
         }
+    }
+
+    /// Apply a change that would sign the account out, or hold it for
+    /// review when the account already has credentials: the person sees the
+    /// new settings, and that they will sign in again, before anything is
+    /// forgotten. Without credentials there is nothing to lose.
+    pub(crate) fn request_endpoint_change(&mut self, source: bool, change: EndpointChange) {
+        let index = usize::from(!source);
+        if !self.account_has_credentials(source) {
+            self.endpoint_reviews[index] = None;
+            self.apply_endpoint_change(source, change);
+            return;
+        }
+        if let EndpointChange::Discovered { domain, .. } = &change {
+            let message = self
+                .language
+                .message("ui.endpoint-review-needed")
+                .replace("{domain}", domain);
+            self.set_status(message, StatusSeverity::Info);
+        }
+        self.endpoint_reviews[index] = Some(crate::ui::app_state::EndpointReview {
+            change,
+            account_generation: self.account_generations[index],
+            account_fingerprint: self.autoconfig_account_fingerprint(source),
+        });
+    }
+
+    fn apply_endpoint_change(&mut self, source: bool, change: EndpointChange) {
+        match change {
+            EndpointChange::Discovered {
+                domain,
+                found,
+                project_id,
+                address,
+            } => self.apply_discovered_imap(source, &domain, found, project_id, address),
+            EndpointChange::Host(host) => {
+                let field = if source {
+                    &mut self.form.profile.source_host
+                } else {
+                    &mut self.form.profile.destination_host
+                };
+                *field = host;
+                self.forget_account_credentials(source);
+            }
+            EndpointChange::Preset { preset, auth } => {
+                self.apply_provider_preset_with_auth(source, preset, auth);
+            }
+            EndpointChange::Username(username) => {
+                if source {
+                    self.form.profile.source_user = username;
+                } else {
+                    self.form.profile.destination_user = username;
+                }
+                self.forget_account_credentials(source);
+            }
+        }
+    }
+
+    fn apply_discovered_imap(
+        &mut self,
+        source: bool,
+        domain: &str,
+        found: crate::mail_autoconfig::DiscoveredImap,
+        project_id: Option<String>,
+        address: String,
+    ) {
+        let index = usize::from(!source);
+        let username_suggestion = found.username.clone().filter(|suggestion| {
+            let current = if source {
+                &self.form.profile.source_user
+            } else {
+                &self.form.profile.destination_user
+            };
+            !suggestion.trim().is_empty() && !suggestion.eq_ignore_ascii_case(current.trim())
+        });
+        let profile = &mut self.form.profile;
+        let (host, port, tls, auth) = if source {
+            (
+                &mut profile.source_host,
+                &mut profile.source_port,
+                &mut profile.source_tls,
+                &mut profile.source_auth,
+            )
+        } else {
+            (
+                &mut profile.destination_host,
+                &mut profile.destination_port,
+                &mut profile.destination_tls,
+                &mut profile.destination_auth,
+            )
+        };
+        // Never overwrite a server the operator typed meanwhile.
+        if !host.trim().is_empty() {
+            return;
+        }
+        let new_auth: String = found.auth.into();
+        let identity_changed = host.trim() != found.host.trim()
+            || port.trim() != found.port.trim()
+            || tls.trim() != found.tls
+            || auth.trim() != new_auth.trim();
+        *host = found.host.clone();
+        *port = found.port.clone();
+        *tls = found.tls.into();
+        *auth = new_auth;
+        // Credentials stay bound to the server they were entered for,
+        // so a new server clears them. Say so: a success message alone
+        // would read as if the password were still there.
+        let cleared_credentials = identity_changed && self.account_has_credentials(source);
+        if identity_changed {
+            self.forget_account_credentials(source);
+        }
+        let username_suggestion =
+            username_suggestion.map(|name| crate::ui::app_state::UsernameSuggestion {
+                account_generation: self.account_generations[index],
+                account_fingerprint: self.autoconfig_account_fingerprint(source),
+                project_id,
+                original_address: address,
+                suggested_username: name,
+            });
+        self.autoconfig_username_suggestions[index] = username_suggestion;
+        let text = self
+            .language
+            .message(if cleared_credentials {
+                "ui.autoconfig-found-reenter-credentials"
+            } else {
+                "ui.autoconfig-found"
+            })
+            .replace("{domain}", domain)
+            .replace("{server}", &format!("{}:{}", found.host, found.port));
+        self.set_status(
+            text,
+            if cleared_credentials {
+                StatusSeverity::Warning
+            } else {
+                StatusSeverity::Success
+            },
+        );
+    }
+
+    /// The held change for this account, unless the account was edited
+    /// after it was proposed (then it is dropped).
+    pub(crate) fn current_endpoint_review(
+        &mut self,
+        source: bool,
+    ) -> Option<crate::ui::app_state::EndpointReview> {
+        let index = usize::from(!source);
+        let review = self.endpoint_reviews[index].clone()?;
+        if review.account_generation != self.account_generations[index]
+            || review.account_fingerprint != self.autoconfig_account_fingerprint(source)
+        {
+            self.endpoint_reviews[index] = None;
+            return None;
+        }
+        Some(review)
+    }
+
+    /// The person's answer to a held change: use it (and sign in again) or
+    /// keep the current settings and credentials.
+    pub(crate) fn resolve_endpoint_review(&mut self, source: bool, use_change: bool) {
+        let Some(review) = self.current_endpoint_review(source) else {
+            return;
+        };
+        self.endpoint_reviews[usize::from(!source)] = None;
+        if use_change {
+            self.apply_endpoint_change(source, review.change);
+        }
+    }
+
+    /// Show a held change and let the person use or keep it. It disappears
+    /// when the account is edited meanwhile.
+    fn render_endpoint_review(&mut self, ui: &mut egui::Ui, source: bool) {
+        let Some(review) = self.current_endpoint_review(source) else {
+            return;
+        };
+        let proposal = match &review.change {
+            EndpointChange::Discovered { domain, found, .. } => self
+                .language
+                .message("ui.endpoint-review-discovered")
+                .replace("{domain}", domain)
+                .replace("{server}", &format!("{}:{}", found.host, found.port))
+                .replace("{security}", &found.tls.to_ascii_uppercase()),
+            EndpointChange::Host(host) => self
+                .language
+                .message("ui.endpoint-review-host")
+                .replace("{server}", host),
+            EndpointChange::Preset { preset, .. } => self
+                .language
+                .message("ui.endpoint-review-provider")
+                .replace("{provider}", self.language.text(preset.display_name())),
+            EndpointChange::Username(username) => self
+                .language
+                .message("ui.endpoint-review-username")
+                .replace("{username}", username),
+        };
+        let colors = self.theme_colors();
+        egui::Frame::group(ui.style())
+            .stroke(egui::Stroke::new(1.0, colors.warning))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(self.language.message("ui.endpoint-review-title"))
+                        .strong()
+                        .family(crate::ui::fonts::medium()),
+                );
+                ui.label(proposal);
+                ui.label(
+                    RichText::new(self.language.message("ui.endpoint-review-sign-in-again"))
+                        .color(colors.warning),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(self.language.message("ui.endpoint-review-use"))
+                        .clicked()
+                    {
+                        self.resolve_endpoint_review(source, true);
+                    }
+                    if ui
+                        .button(self.language.message("ui.endpoint-review-keep"))
+                        .clicked()
+                    {
+                        self.resolve_endpoint_review(source, false);
+                    }
+                });
+            });
     }
 
     pub(crate) fn effective_provider(&self, source: bool) -> crate::ProviderPreset {
