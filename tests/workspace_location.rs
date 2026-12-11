@@ -133,8 +133,11 @@ fn the_environment_override_still_wins_over_a_chosen_workspace() {
     );
 }
 
+/// MSS-1211-04: a damaged saved choice is not the same as no choice. A
+/// command reports it as blocked rather than quietly using the default
+/// ledger, where the person's migration history is not.
 #[test]
-fn a_damaged_choice_falls_back_to_the_default_workspace() {
+fn a_damaged_choice_is_reported_instead_of_opening_the_default_workspace() {
     let home = Home::new();
     let default = home.data_directory().join("mailswiftsync/state.db");
     std::fs::create_dir_all(default.parent().unwrap()).unwrap();
@@ -142,7 +145,24 @@ fn a_damaged_choice_falls_back_to_the_default_workspace() {
     let file = home.config_directory().join("mailswiftsync/workspace.toml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "current = [damaged").unwrap();
-    assert_eq!(home.launch_opens(None), default.display().to_string());
+    let report = home.doctor(None);
+    assert!(report["state_path"].is_null(), "{report}");
+    assert_eq!(report["overall"], "blocked", "{report}");
+    let database = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["name"] == "database")
+        .expect("a database check");
+    assert!(
+        database["detail"].as_str().unwrap().contains("damaged"),
+        "{database}"
+    );
+    // The environment override still works without touching the file.
+    assert_eq!(
+        home.launch_opens(Some(&default)),
+        default.display().to_string()
+    );
 }
 
 /// MSS-1210-09: the remembered workspace's drive is unmounted. A command

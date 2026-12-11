@@ -197,18 +197,32 @@ impl StateStore {
     }
 
     pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
+        Self::open_with_mode(path, WorkspaceOpenMode::CreateIfMissing)
+    }
+
+    /// Open the ledger at `path`. `ExistingOnly` never creates it: SQLite
+    /// is opened without `SQLITE_OPEN_CREATE`, so a ledger that disappears
+    /// after any earlier check (an unmounted drive, a disconnected share)
+    /// fails to open instead of being replaced by an empty one.
+    pub(crate) fn open_with_mode(
+        path: impl AsRef<Path>,
+        mode: WorkspaceOpenMode,
+    ) -> rusqlite::Result<Self> {
         let path = path.as_ref();
         verify_database_parent(path)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        prepare_database_file(path)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let flags = match mode {
+            WorkspaceOpenMode::CreateIfMissing => {
+                prepare_database_file(path)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+            }
+            WorkspaceOpenMode::ExistingOnly => OpenFlags::SQLITE_OPEN_READ_WRITE,
+        };
         let database_identity = database_identity(path)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let store = Self {
-            connection: Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-            )?,
+            connection: Connection::open_with_flags(path, flags)?,
             database_identity: Some(database_identity),
         };
         verify_database_identity(path, database_identity)
