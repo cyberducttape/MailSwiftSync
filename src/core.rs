@@ -165,6 +165,16 @@ pub(crate) fn is_ledger_rejection(error: &rusqlite::Error) -> bool {
         if inner.is::<LedgerRejection>() || inner.is::<holds::ProjectHeld>())
 }
 
+/// Whether opening a ledger may create it. A workspace used before is
+/// only ever reopened; creating is reserved for a new workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceOpenMode {
+    /// Reopen an existing ledger; fail when it is not there.
+    ExistingOnly,
+    /// Open the ledger, creating an empty one when none exists.
+    CreateIfMissing,
+}
+
 pub struct StateStore {
     connection: Connection,
     database_identity: Option<database::DatabaseIdentity>,

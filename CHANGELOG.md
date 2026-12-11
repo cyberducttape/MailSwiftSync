@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Reopening a workspace used before can no longer create an empty ledger
+  even if its storage is disconnected at the very moment it is opened: the
+  ledger is opened without SQLite's create flag and its folder is never
+  recreated, and a ledger that disappears during opening shows **Workspace
+  not found** instead of a temporary workspace. Command-line commands open
+  a remembered workspace the same way.
+- Opening a workspace no longer freezes the window when its storage does
+  not answer (a stalled network share or drive). The window shows
+  **Opening the workspace…**, and after two seconds explains that the
+  storage may be disconnected and offers the default workspace, another
+  folder, or closing MailSwiftSync.
+- A saved workspace choice that is damaged, unreadable or oversized is no
+  longer treated like a first launch. The desktop app opens the default
+  workspace with a warning that names the file and says that earlier
+  workspaces are not deleted; command-line commands refuse to guess and
+  `doctor` reports the problem. A damaged file is kept as
+  `workspace.toml.damaged` when a new choice is saved.
+- Settings checks each listed workspace separately, so one unresponsive
+  share no longer leaves every entry at **Checking…**; it is shown as **Not
+  responding** instead of with an outdated answer, and a check that failed
+  for another reason says why.
 - A workspace chosen with **Use another folder…** after MailSwiftSync could
   not open its usual one now opens again at the next normal start, instead
   of the original location (which made the new workspace's migrations seem
