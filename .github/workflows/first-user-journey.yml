@@ -9,6 +9,10 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - "locales/**"
       - "install.sh"
       - "scripts/first-user-journey-lab.sh"
       - ".github/workflows/first-user-journey.yml"

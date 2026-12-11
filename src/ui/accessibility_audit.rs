@@ -79,10 +79,6 @@ impl Harness {
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
         let app = &mut self.app;
         let frame = &mut self.frame;
-        let kinds = events
-            .iter()
-            .map(|event| format!("{event:?}").chars().take(40).collect::<String>())
-            .collect::<Vec<_>>();
         self.context.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
@@ -90,19 +86,8 @@ impl Harness {
                 ..Default::default()
             },
             |ui| {
-                // Trace view changes: the journey on CI once found the
-                // Overview again right after opening the account setup.
-                let before = app.active_view;
                 EframeApp::logic(app, ui.ctx(), frame);
-                let after_logic = app.active_view;
                 EframeApp::ui(app, ui, frame);
-                if before != app.active_view || before != after_logic {
-                    eprintln!(
-                        "view {before:?} -> {after_logic:?} (logic) -> {:?} (ui); pass {}; events {kinds:?}",
-                        app.active_view,
-                        ui.ctx().current_pass_index()
-                    );
-                }
             },
         )
     }
@@ -1360,7 +1345,27 @@ impl JourneyFixture {
 
     /// Messages stored in one account's Maildir, in every folder.
     fn message_count(&self, source: bool) -> usize {
-        fn walk(directory: &std::path::Path, count: &mut usize) {
+        self.message_files(source).len()
+    }
+
+    /// How many of the mailbox's messages carry this Message-ID.
+    fn messages_with_id(&self, source: bool, message_id: &str) -> usize {
+        let header = format!("message-id: {message_id}");
+        self.message_files(source)
+            .iter()
+            .filter(|path| {
+                std::fs::read(path).is_ok_and(|bytes| {
+                    String::from_utf8_lossy(&bytes)
+                        .lines()
+                        .take_while(|line| !line.is_empty())
+                        .any(|line| line.trim().eq_ignore_ascii_case(&header))
+                })
+            })
+            .count()
+    }
+
+    fn message_files(&self, source: bool) -> Vec<std::path::PathBuf> {
+        fn walk(directory: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
             let Ok(entries) = std::fs::read_dir(directory) else {
                 return;
             };
@@ -1368,20 +1373,20 @@ impl JourneyFixture {
                 let path = entry.path();
                 let name = entry.file_name();
                 if path.is_dir() {
-                    walk(&path, count);
+                    walk(&path, files);
                 } else if path
                     .parent()
                     .and_then(|parent| parent.file_name())
                     .is_some_and(|parent| parent == "cur" || parent == "new")
                     && !name.to_string_lossy().starts_with('.')
                 {
-                    *count += 1;
+                    files.push(path);
                 }
             }
         }
-        let mut count = 0;
-        walk(&self.maildirs[usize::from(!source)], &mut count);
-        count
+        let mut files = Vec::new();
+        walk(&self.maildirs[usize::from(!source)], &mut files);
+        files
     }
 }
 
@@ -1489,7 +1494,20 @@ fn press_plan_button_until_live(harness: &mut Harness) -> Vec<crate::ui::app::Pl
     }
 }
 
-/// Start the live copy through its confirmation dialog, acknowledging the
+/// Whether the live copy must wait for the mailbox identity review.
+fn identity_review_required(app: &App) -> bool {
+    crate::controller::mailbox_identity_acknowledgement_required(
+        &app.form.profile.source_host,
+        &app.form.profile.source_user,
+        &app.form.profile.destination_host,
+        &app.form.profile.destination_user,
+        app.source_capabilities
+            .as_ref()
+            .zip(app.destination_capabilities.as_ref()),
+    )
+}
+
+/// Start the live copy through its confirmation dialog, completing the
 /// mailbox identity review when it is asked for, and wait for it to finish.
 fn confirm_live_copy(harness: &mut Harness) {
     let start = plan_step_label(harness, crate::ui::app::PlanWorkflowStep::StartLive);
@@ -1504,21 +1522,13 @@ fn confirm_live_copy(harness: &mut Harness) {
         .language
         .message("ui.i-understand-start-migration")
         .to_owned();
-    if crate::controller::mailbox_identity_acknowledgement_required(
-        &harness.app.form.profile.source_host,
-        &harness.app.form.profile.source_user,
-        &harness.app.form.profile.destination_host,
-        &harness.app.form.profile.destination_user,
-        harness
-            .app
-            .source_capabilities
-            .as_ref()
-            .zip(harness.app.destination_capabilities.as_ref()),
-    ) && !harness.app.mailbox_identity_acknowledged
-    {
+    if identity_review_required(&harness.app) {
+        // Without the review nothing starts and the dialog stays open.
+        assert!(!harness.app.mailbox_identity_acknowledged);
         harness.click(&confirm);
+        assert!(harness.app.live_confirm_open);
         assert!(
-            !harness.app.running(),
+            !harness.app.running() && !harness.app.live_confirmed,
             "live migration started without identity review"
         );
         let identity_ack = harness
@@ -1535,23 +1545,6 @@ fn confirm_live_copy(harness: &mut Harness) {
     harness.wait_until("the live sign-in check", Duration::from_secs(60), |app| {
         app.running() || !app.background_work_pending()
     });
-    if !harness.app.running() && !harness.app.mailbox_identity_acknowledged {
-        // The fresh sign-in can reveal that both accounts share one server;
-        // the copy is then refused until the person reviews that in the
-        // dialog, as the status says. Do what it asks.
-        harness.click(&start);
-        assert!(harness.app.live_confirm_open, "{}", harness.app.status.text);
-        let identity_ack = harness
-            .app
-            .language
-            .message("ui.mailbox-identity-confirm-different")
-            .to_owned();
-        harness.click_checkbox(&identity_ack);
-        harness.click(&confirm);
-        harness.wait_until("the live sign-in check", Duration::from_secs(60), |app| {
-            app.running() || !app.background_work_pending()
-        });
-    }
     assert!(
         harness.app.running(),
         "the confirmed live copy did not start; dialog open: {}, status ({:?}): {}",
@@ -1660,6 +1653,9 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
         0,
         "testing and rehearsal must not write to the destination"
     );
+    // Both lab accounts live on one server: the account test saw the same
+    // address, so the live copy needs the identity review.
+    assert!(identity_review_required(&harness.app));
     confirm_live_copy(&mut harness);
     let project = harness
         .app
@@ -1703,9 +1699,11 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
     harness.wait_until("startup", Duration::from_secs(60), |app| {
         !app.background_work_pending()
     });
-    let _typed = enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
-    eprintln!("after restart, credentials were re-entered");
-    harness.app.active_view = WorkspaceView::Plan;
+    // The restarted window opens on the Overview; the accounts are on Plan.
+    let plan = harness.app.language.text("Plan").to_owned();
+    harness.click(&plan);
+    assert_eq!(harness.app.active_view, WorkspaceView::Plan);
+    enter_journey_accounts(&mut harness, &fixture, [&fixture.login, &fixture.login]);
     press_plan_button_until_live(&mut harness);
     confirm_live_copy(&mut harness);
     assert_eq!(fixture.message_count(true), seeded + 1);
@@ -1713,6 +1711,11 @@ fn live_first_user_journey_from_setup_to_incremental_sync() {
         fixture.message_count(false),
         seeded + 1,
         "the incremental pass must copy exactly the new message"
+    );
+    assert_eq!(
+        fixture.messages_with_id(false, "<journey-incremental@example.test>"),
+        1,
+        "the new message must arrive once"
     );
     drop(harness);
     let _ = std::fs::remove_dir_all(&state_directory);
