@@ -11,7 +11,92 @@
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+
+/// Shared by one lookup's worker thread and the account card that started
+/// it. Cancelling asks the worker to stop; it checks before every HTTPS
+/// request and between body chunks. A request already in flight cannot be
+/// torn down by the blocking client, so it ends within its connect and total
+/// timeouts. `finished` turns true when the worker has really ended.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LookupControl {
+    cancelled: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+impl LookupControl {
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    /// Marks the lookup finished when dropped, on every exit path of the
+    /// worker, including a panic.
+    pub(crate) fn finish_on_drop(&self) -> FinishOnDrop {
+        FinishOnDrop(self.finished.clone())
+    }
+}
+
+pub(crate) struct FinishOnDrop(Arc<AtomicBool>);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// At most this many lookup workers run at once in one application, however
+/// often lookups are started and cancelled.
+pub(crate) const MAX_ACTIVE_LOOKUPS: usize = 2;
+
+/// Counts running lookup workers against [`MAX_ACTIVE_LOOKUPS`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LookupSlots(Arc<AtomicUsize>);
+
+impl LookupSlots {
+    /// The one counter for the whole application. Switching workspace
+    /// replaces the application state, but workers of the old workspace
+    /// keep their slots until they end, so the limit holds across switches.
+    pub(crate) fn application() -> Self {
+        static SLOTS: std::sync::OnceLock<LookupSlots> = std::sync::OnceLock::new();
+        SLOTS.get_or_init(Self::default).clone()
+    }
+
+    /// A slot for one more worker, or `None` when the limit is reached. The
+    /// slot is released when the returned guard is dropped.
+    pub(crate) fn try_acquire(&self) -> Option<LookupSlot> {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < MAX_ACTIVE_LOOKUPS).then_some(active + 1)
+            })
+            .ok()
+            .map(|_| LookupSlot(self.0.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+pub(crate) struct LookupSlot(Arc<AtomicUsize>);
+
+impl Drop for LookupSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) const LOOKUP_CANCELLED: &str = "the lookup was cancelled";
 
 /// IMAP settings published for a domain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +142,15 @@ pub(crate) fn autoconfig_urls(domain: &str) -> [String; 2] {
 }
 
 /// Ask the domain's autoconfig endpoints, in order, for its IMAP server.
-pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, String> {
+/// Stops with [`LOOKUP_CANCELLED`] as soon as `control` is cancelled.
+pub(crate) fn discover(
+    domain: &str,
+    email: &str,
+    control: &LookupControl,
+) -> Result<DiscoveredImap, String> {
+    if control.is_cancelled() {
+        return Err(LOOKUP_CANCELLED.into());
+    }
     let redirect_domain = domain.trim_end_matches('.').to_ascii_lowercase();
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
@@ -82,6 +175,9 @@ pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, Stri
     let mut last_error = String::new();
     let mut candidates = DiscoveryCandidates::default();
     for url in autoconfig_urls(domain) {
+        if control.is_cancelled() {
+            return Err(LOOKUP_CANCELLED.into());
+        }
         let response = match client
             .get(&url)
             .send()
@@ -94,9 +190,13 @@ pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, Stri
             }
         };
         let mut body = Vec::new();
-        if let Err(error) = response.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut body) {
-            last_error = error.to_string();
-            continue;
+        match read_body(response.take(MAX_CONFIG_BYTES + 1), &mut body, control) {
+            Ok(true) => {}
+            Ok(false) => return Err(LOOKUP_CANCELLED.into()),
+            Err(error) => {
+                last_error = error.to_string();
+                continue;
+            }
         }
         if body.len() as u64 > MAX_CONFIG_BYTES {
             last_error = "the published configuration is too large".into();
@@ -117,6 +217,27 @@ pub(crate) fn discover(domain: &str, email: &str) -> Result<DiscoveredImap, Stri
     Err(format!(
         "{domain} publishes no mail settings MailSwiftSync could use ({last_error}). Enter the server from your provider's documentation."
     ))
+}
+
+/// Read `reader` into `body` in small chunks, checking for cancellation in
+/// between. `Ok(false)` means the lookup was cancelled.
+fn read_body(
+    mut reader: impl Read,
+    body: &mut Vec<u8>,
+    control: &LookupControl,
+) -> std::io::Result<bool> {
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        if control.is_cancelled() {
+            return Ok(false);
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(read) => body.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Redirects may stay on the domain itself, its `autoconfig.` host, or its
@@ -469,11 +590,107 @@ mod network_tests {
             return;
         }
         for domain in ["posteo.de", "mailbox.org"] {
-            let found = super::discover(domain, &format!("person@{domain}")).unwrap();
+            let found = super::discover(
+                domain,
+                &format!("person@{domain}"),
+                &super::LookupControl::default(),
+            )
+            .unwrap();
             assert!(found.host.ends_with(domain), "{domain}: {found:?}");
             assert!(matches!(found.tls, "imaps" | "starttls"), "{found:?}");
             eprintln!("{domain}: {found:?}");
         }
-        assert!(super::discover("example.invalid", "person@example.invalid").is_err());
+        assert!(
+            super::discover(
+                "example.invalid",
+                "person@example.invalid",
+                &super::LookupControl::default()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod lookup_control_tests {
+    use super::{
+        LOOKUP_CANCELLED, LookupControl, LookupSlots, MAX_ACTIVE_LOOKUPS, discover, read_body,
+    };
+    use std::io::Read;
+    use std::time::Duration;
+
+    #[test]
+    fn a_cancelled_lookup_contacts_nobody() {
+        let control = LookupControl::default();
+        control.cancel();
+        let started = std::time::Instant::now();
+        // No network is used: the check comes before the client is built.
+        let error = discover("example.org", "person@example.org", &control).unwrap_err();
+        assert_eq!(error, LOOKUP_CANCELLED);
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn reading_a_body_stops_between_chunks_once_cancelled() {
+        struct CancelAfterFirstChunk(LookupControl, usize);
+        impl Read for CancelAfterFirstChunk {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                self.0.cancel();
+                buffer[0] = b'x';
+                Ok(1)
+            }
+        }
+        let control = LookupControl::default();
+        let mut reader = CancelAfterFirstChunk(control.clone(), 0);
+        let mut body = Vec::new();
+        assert!(!read_body(&mut reader, &mut body, &control).unwrap());
+        assert_eq!(reader.1, 1, "nothing more is read after cancelling");
+        let mut body = Vec::new();
+        assert!(
+            read_body(
+                &b"<clientConfig/>"[..],
+                &mut body,
+                &LookupControl::default()
+            )
+            .unwrap()
+        );
+        assert_eq!(body, b"<clientConfig/>");
+    }
+
+    /// Every workspace a run of the application opens draws from the same
+    /// counter (the only test that uses it, so nothing else interferes).
+    #[test]
+    fn the_application_counter_is_shared_by_every_workspace() {
+        let first_workspace = super::LookupSlots::application();
+        let second_workspace = super::LookupSlots::application();
+        let held = first_workspace.try_acquire().unwrap();
+        assert_eq!(second_workspace.active(), 1);
+        drop(held);
+        assert_eq!(second_workspace.active(), 0);
+    }
+
+    #[test]
+    fn lookup_workers_are_bounded() {
+        let slots = LookupSlots::default();
+        let held = (0..MAX_ACTIVE_LOOKUPS)
+            .map(|_| slots.try_acquire().expect("free slot"))
+            .collect::<Vec<_>>();
+        assert!(slots.try_acquire().is_none(), "no worker beyond the limit");
+        drop(held);
+        assert_eq!(slots.active(), 0);
+        assert!(slots.try_acquire().is_some());
+    }
+
+    #[test]
+    fn a_worker_is_marked_finished_on_every_exit() {
+        let control = LookupControl::default();
+        let worker = control.clone();
+        let _ = std::thread::spawn(move || {
+            let _finished = worker.finish_on_drop();
+            panic!("worker failure");
+        })
+        .join();
+        assert!(control.is_finished());
     }
 }
