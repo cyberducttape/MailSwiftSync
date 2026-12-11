@@ -9,6 +9,14 @@
   workers run at once, so repeatedly starting and cancelling no longer piles
   up network threads. A request already under way still ends within its
   8-second connect and 15-second total timeouts.
+- **Open workspace folder** (startup recovery and the temporary-workspace
+  warning) now asks the system file manager to open the folder itself:
+  Explorer through the Windows shell, Finder through `open` on macOS, and
+  the configured file manager through `xdg-open` elsewhere. The path is
+  passed unchanged, so spaces, commas, `%`, `#`, `?` and non-ASCII names
+  work. Previously a hand-made `file://` address was given to the web
+  browser opener and could point elsewhere or nowhere. When the folder
+  cannot be opened, the status line says why and where the folder is.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong
