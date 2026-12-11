@@ -17,13 +17,25 @@ pub(crate) fn persistent_state_path() -> Result<PathBuf, String> {
 
 /// [`persistent_state_path`] and where it came from.
 pub(crate) fn persistent_state_path_with_source() -> Result<(PathBuf, WorkspaceSource), String> {
-    let saved = crate::workspace_location::WorkspaceLocationFile::user()
-        .and_then(|file| file.load().current);
-    let (path, source) = resolve_state_path(
-        std::env::var_os("MAILSWIFTSYNC_STATE_PATH"),
-        saved,
-        dirs_next::data_local_dir(),
-    )?;
+    let environment = std::env::var_os("MAILSWIFTSYNC_STATE_PATH");
+    let mut saved = None;
+    if environment.is_none()
+        && let Some(file) = crate::workspace_location::WorkspaceLocationFile::user()
+    {
+        let (choice, problem) = file.load_checked();
+        // A command never guesses: with a saved choice that cannot be read
+        // it would otherwise run against the default ledger, where the
+        // person's migration history is not.
+        if let Some(problem) = problem {
+            return Err(format!(
+                "the saved workspace choice {} cannot be used because {problem}; \
+                 fix or remove that file, or set MAILSWIFTSYNC_STATE_PATH to the ledger to use",
+                file.path().display()
+            ));
+        }
+        saved = choice.current;
+    }
+    let (path, source) = resolve_state_path(environment, saved, dirs_next::data_local_dir())?;
     remembered_ledger_present(&path, source)?;
     Ok((path, source))
 }
