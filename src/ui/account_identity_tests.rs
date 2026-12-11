@@ -353,6 +353,9 @@ fn discovery_result_for_an_edited_address_is_discarded() {
     assert!(app.form.profile.destination_host.is_empty());
     app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "lookup-4"));
     app.complete_autoconfig_lookup("lookup-4", true, "first.example", discovered());
+    // The account has credentials, so the new server waits for review.
+    assert!(app.form.profile.source_host.is_empty());
+    app.resolve_endpoint_review(true, true);
     assert_eq!(app.form.profile.source_host, "mail.first.example");
     assert!(app.form.source_password.is_empty());
     assert!(app.form.profile.source_credential_id.is_empty());
@@ -507,6 +510,9 @@ fn discovery_that_clears_a_typed_password_says_to_enter_it_again() {
     app.form.source_password = "typed-before-lookup".to_owned().into();
     app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "pw-1"));
     app.complete_autoconfig_lookup("pw-1", true, "first.example", discovered());
+    // Shown for review first; using it is the person's choice.
+    assert!(app.form.profile.source_host.is_empty());
+    app.resolve_endpoint_review(true, true);
 
     // The security boundary stays: a new server clears the secret.
     assert_eq!(app.form.profile.source_host, "mail.first.example");
@@ -584,4 +590,97 @@ fn a_remember_result_for_a_changed_keyring_id_still_ends_the_pending_state() {
     app.remember_credential_ids[0] = Some("mailswiftsync-source-new".into());
     app.forget_account_credentials(true);
     assert!(app.remember_credential_ids[0].is_none());
+}
+
+#[test]
+fn discovered_settings_wait_for_review_when_the_account_has_a_password() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.form.source_password = "typed-before-lookup".to_owned().into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "review-1"));
+    app.complete_autoconfig_lookup("review-1", true, "first.example", discovered());
+    // Nothing is applied or forgotten yet; the card shows the proposal.
+    assert!(app.form.profile.source_host.is_empty());
+    assert_eq!(app.form.source_password.as_str(), "typed-before-lookup");
+    assert!(app.current_endpoint_review(true).is_some());
+    assert!(
+        app.status.text.contains("first.example"),
+        "{}",
+        app.status.text
+    );
+
+    app.resolve_endpoint_review(true, true);
+    assert_eq!(app.form.profile.source_host, "mail.first.example");
+    assert!(
+        app.form.source_password.is_empty(),
+        "never reused for a new server"
+    );
+    assert!(app.current_endpoint_review(true).is_none());
+    assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+}
+
+#[test]
+fn keeping_the_current_settings_keeps_the_credentials() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.form.profile.source_credential_id = "saved-source".into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "review-2"));
+    app.complete_autoconfig_lookup("review-2", true, "first.example", discovered());
+    app.resolve_endpoint_review(true, false);
+    assert!(app.form.profile.source_host.is_empty());
+    assert_eq!(app.form.profile.source_credential_id, "saved-source");
+    assert!(app.current_endpoint_review(true).is_none());
+}
+
+#[test]
+fn without_credentials_discovered_settings_apply_directly() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "review-3"));
+    app.complete_autoconfig_lookup("review-3", true, "first.example", discovered());
+    assert_eq!(app.form.profile.source_host, "mail.first.example");
+    assert!(app.current_endpoint_review(true).is_none());
+    assert_eq!(app.status.severity, crate::StatusSeverity::Success);
+}
+
+#[test]
+fn a_review_is_dropped_when_the_account_changes_meanwhile() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@first.example".into();
+    app.form.source_password = "typed-before-lookup".to_owned().into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "first.example", "review-4"));
+    app.complete_autoconfig_lookup("review-4", true, "first.example", discovered());
+    app.form.profile.source_user = "person@second.example".into();
+    app.resolve_endpoint_review(true, true);
+    assert!(
+        app.form.profile.source_host.is_empty(),
+        "a stale proposal is never applied"
+    );
+    assert!(app.current_endpoint_review(true).is_none());
+}
+
+#[test]
+fn a_suggested_server_for_a_signed_in_account_is_reviewed_first() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.destination_user = "person@example.org".into();
+    app.form.profile.destination_credential_id = "saved-destination".into();
+    app.request_endpoint_change(
+        false,
+        crate::ui::app_state::EndpointChange::Host("imap.example.org".into()),
+    );
+    assert!(app.form.profile.destination_host.is_empty());
+    assert_eq!(
+        app.form.profile.destination_credential_id,
+        "saved-destination"
+    );
+    app.resolve_endpoint_review(false, true);
+    assert_eq!(app.form.profile.destination_host, "imap.example.org");
+    assert!(app.form.profile.destination_credential_id.is_empty());
+    // The source account was never involved.
+    assert!(app.endpoint_reviews[0].is_none());
 }

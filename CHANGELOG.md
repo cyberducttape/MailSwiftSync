@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- When an account already has a typed password or a saved sign-in, a
+  server found by the mail settings lookup, a suggested server or provider,
+  or a suggested user name is no longer applied straight away. The account
+  card shows the new settings and explains that using them signs the
+  account out, with **Use these settings and sign in again** and **Keep
+  current settings**. A password is still never reused for a changed server;
+  previously it was cleared first and the status line said so afterwards.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong
