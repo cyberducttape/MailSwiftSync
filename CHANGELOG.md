@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Cancelling a mail settings lookup now stops its worker before its next
+  HTTPS request and between response chunks, instead of only discarding the
+  result. Until that worker has ended, the account card shows **Stopping the
+  previous lookup…** and does not start another, and at most two lookup
+  workers run at once, so repeatedly starting and cancelling no longer piles
+  up network threads. A request already under way still ends within its
+  8-second connect and 15-second total timeouts.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong

@@ -497,6 +497,8 @@ impl App {
             focus_source_user_after_navigation: false,
             autoconfig_receivers: [None, None],
             autoconfig_requests: [None, None],
+            autoconfig_controls: [None, None],
+            autoconfig_slots: crate::mail_autoconfig::LookupSlots::default(),
             remember_credential_ids: [None, None],
             autoconfig_username_suggestions: [None, None],
             account_checks: [None, None],

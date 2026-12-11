@@ -585,3 +585,56 @@ fn a_remember_result_for_a_changed_keyring_id_still_ends_the_pending_state() {
     app.forget_account_credentials(true);
     assert!(app.remember_credential_ids[0].is_none());
 }
+
+#[test]
+fn a_cancelled_lookup_stops_its_worker_and_blocks_a_new_one_until_it_ends() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@example.org".into();
+    // A lookup in flight, as start_autoconfig_lookup leaves it; the test
+    // plays the worker so no network is used.
+    let control = crate::mail_autoconfig::LookupControl::default();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "example.org", "lookup-1"));
+    app.autoconfig_controls[0] = Some(control.clone());
+    let worker_running = control.finish_on_drop();
+
+    app.cancel_autoconfig_lookup(true);
+    assert!(control.is_cancelled(), "the worker is told to stop");
+    assert!(!app.autoconfig_lookup_pending(true));
+    assert!(app.autoconfig_stopping(true));
+    assert!(
+        app.background_work_pending(),
+        "the card refreshes when it ends"
+    );
+
+    // Looking up again while the old worker still runs starts nothing.
+    app.start_autoconfig_lookup(true, "example.org".into());
+    assert!(app.autoconfig_receivers[0].is_none());
+    assert!(!app.autoconfig_lookup_pending(true));
+    assert_eq!(
+        app.status.text,
+        app.language.message("ui.autoconfig-stopping")
+    );
+    // The other account is not held up.
+    assert!(!app.autoconfig_stopping(false));
+
+    drop(worker_running);
+    assert!(!app.autoconfig_stopping(true));
+}
+
+#[test]
+fn no_lookup_starts_beyond_the_worker_limit() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "person@example.org".into();
+    let slots = app.autoconfig_slots.clone();
+    let held = (0..crate::mail_autoconfig::MAX_ACTIVE_LOOKUPS)
+        .map(|_| slots.try_acquire().unwrap())
+        .collect::<Vec<_>>();
+    app.start_autoconfig_lookup(true, "example.org".into());
+    assert!(app.autoconfig_receivers[0].is_none());
+    assert!(!app.autoconfig_lookup_pending(true));
+    assert_eq!(app.status.text, app.language.message("ui.autoconfig-busy"));
+    drop(held);
+    assert_eq!(slots.active(), 0);
+}

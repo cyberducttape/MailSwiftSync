@@ -1148,11 +1148,18 @@ impl App {
                         .language
                         .message("ui.autoconfig-look-up")
                         .replace("{}", &domain);
-                    let response = ui.button(label).on_hover_text(
-                        self.language
-                            .message("ui.autoconfig-look-up-hint")
-                            .replace("{}", &domain),
-                    );
+                    let stopping = self.autoconfig_stopping(source);
+                    if stopping {
+                        ui.spinner();
+                        ui.label(self.language.message("ui.autoconfig-stopping"));
+                    }
+                    let response = ui
+                        .add_enabled(!stopping, egui::Button::new(label))
+                        .on_hover_text(
+                            self.language
+                                .message("ui.autoconfig-look-up-hint")
+                                .replace("{}", &domain),
+                        );
                     if response.clicked() {
                         self.start_autoconfig_lookup(source, domain);
                     }
@@ -1216,32 +1223,68 @@ impl App {
 
     /// Ask the domain's own autoconfig endpoints for its IMAP settings on a
     /// worker thread. Runs only on the operator's click.
-    fn start_autoconfig_lookup(&mut self, source: bool, domain: String) {
+    pub(crate) fn start_autoconfig_lookup(&mut self, source: bool, domain: String) {
         let index = usize::from(!source);
+        if self.autoconfig_lookup_pending(source) {
+            return;
+        }
+        // A cancelled worker may still be finishing a request; never pile up
+        // another one beside it.
+        if self.autoconfig_stopping(source) {
+            self.set_status(
+                self.language.message("ui.autoconfig-stopping"),
+                StatusSeverity::Info,
+            );
+            return;
+        }
+        let Some(slot) = self.autoconfig_slots.try_acquire() else {
+            self.set_status(
+                self.language.message("ui.autoconfig-busy"),
+                StatusSeverity::Info,
+            );
+            return;
+        };
         self.autoconfig_username_suggestions[index] = None;
         let (tx, rx) = std::sync::mpsc::channel();
         let request_id = uuid::Uuid::new_v4().to_string();
         let request = self.autoconfig_identity(source, &domain, &request_id);
         let email = request.user.clone();
+        let control = crate::mail_autoconfig::LookupControl::default();
         self.autoconfig_receivers[index] = Some(rx);
         self.autoconfig_requests[index] = Some(request);
+        self.autoconfig_controls[index] = Some(control.clone());
         std::thread::spawn(move || {
-            let result = crate::mail_autoconfig::discover(&domain, &email);
-            let _ = tx.send((request_id, source, domain, result));
+            let _slot = slot;
+            let _finished = control.finish_on_drop();
+            let result = crate::mail_autoconfig::discover(&domain, &email, &control);
+            if !control.is_cancelled() {
+                let _ = tx.send((request_id, source, domain, result));
+            }
         });
     }
 
-    /// Stop waiting for this account's lookup. The worker may still finish
-    /// its HTTPS requests, but its result has nowhere to go.
+    /// Stop this account's lookup: the worker is told to stop before its
+    /// next request, and its result has nowhere to go. A new lookup for the
+    /// account waits until the worker has ended.
     pub(crate) fn cancel_autoconfig_lookup(&mut self, source: bool) {
         let index = usize::from(!source);
         if self.autoconfig_requests[index].take().is_some() {
             self.autoconfig_receivers[index] = None;
+            if let Some(control) = &self.autoconfig_controls[index] {
+                control.cancel();
+            }
             self.set_status(
                 self.language.message("ui.autoconfig-cancelled"),
                 StatusSeverity::Info,
             );
         }
+    }
+
+    /// A cancelled lookup's worker that has not ended yet.
+    pub(crate) fn autoconfig_stopping(&self, source: bool) -> bool {
+        self.autoconfig_controls[usize::from(!source)]
+            .as_ref()
+            .is_some_and(|control| control.is_cancelled() && !control.is_finished())
     }
 
     pub(crate) fn autoconfig_lookup_pending(&self, source: bool) -> bool {
