@@ -221,10 +221,13 @@ impl StartupShell {
     /// Replace the current contents with a fresh start. The old workspace is
     /// dropped first so it releases its instance lock on the ledger.
     fn restart(&mut self, action: WorkspaceAction) {
-        let previous = std::mem::replace(
+        let mut previous = std::mem::replace(
             &mut self.contents,
             StartupContents::Failed(BootstrapFailureScreen::placeholder()),
         );
+        if let StartupContents::Running(app) = &mut previous {
+            app.cancel_all_autoconfig_lookups();
+        }
         drop(previous);
         let saved = self
             .location
@@ -1093,6 +1096,48 @@ mod tests {
         );
         drop(app);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// MSS-1211-07: switching workspace cancels the old workspace's lookup
+    /// workers, and the worker limit is shared with the new workspace, so
+    /// switching back and forth cannot pile up lookup threads.
+    #[test]
+    fn a_workspace_switch_cancels_lookups_and_keeps_the_worker_limit() {
+        let (root, _, location) = remembered_workspace("switch-lookups");
+        let mut shell = StartupShell::start_with(None, Some(location.clone()), None);
+        let slots = crate::mail_autoconfig::LookupSlots::default();
+        let control = crate::mail_autoconfig::LookupControl::default();
+        // Two workers of the old workspace, played by the test: each holds
+        // a slot until it ends.
+        let held = (0..crate::mail_autoconfig::MAX_ACTIVE_LOOKUPS)
+            .map(|_| slots.try_acquire().unwrap())
+            .collect::<Vec<_>>();
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the remembered workspace must open");
+        };
+        app.autoconfig_slots = slots.clone();
+        app.form.profile.source_user = "person@example.org".into();
+        app.autoconfig_requests[0] =
+            Some(app.autoconfig_identity(true, "example.org", "before-switch"));
+        app.autoconfig_controls[0] = Some(control.clone());
+
+        shell.restart(WorkspaceAction::RetryCurrent);
+        assert!(control.is_cancelled(), "the old worker is told to stop");
+
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the workspace must open again");
+        };
+        app.autoconfig_slots = slots.clone();
+        app.form.profile.source_user = "person@example.org".into();
+        app.start_autoconfig_lookup(true, "example.org".into());
+        assert!(
+            app.autoconfig_receivers[0].is_none(),
+            "no new worker while the old ones still hold every slot"
+        );
+        drop(held);
+        assert_eq!(slots.active(), 0);
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

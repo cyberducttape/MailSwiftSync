@@ -1280,6 +1280,17 @@ impl App {
         }
     }
 
+    /// Tell every lookup worker of this workspace to stop. Called when the
+    /// workspace is torn down (a workspace switch or quitting), so no
+    /// abandoned worker keeps making requests for a state that is gone.
+    pub(crate) fn cancel_all_autoconfig_lookups(&mut self) {
+        self.autoconfig_requests = [None, None];
+        self.autoconfig_receivers = [None, None];
+        for control in self.autoconfig_controls.iter().flatten() {
+            control.cancel();
+        }
+    }
+
     /// A cancelled lookup's worker that has not ended yet.
     pub(crate) fn autoconfig_stopping(&self, source: bool) -> bool {
         self.autoconfig_controls[usize::from(!source)]

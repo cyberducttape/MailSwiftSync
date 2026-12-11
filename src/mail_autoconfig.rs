@@ -63,6 +63,14 @@ pub(crate) const MAX_ACTIVE_LOOKUPS: usize = 2;
 pub(crate) struct LookupSlots(Arc<AtomicUsize>);
 
 impl LookupSlots {
+    /// The one counter for the whole application. Switching workspace
+    /// replaces the application state, but workers of the old workspace
+    /// keep their slots until they end, so the limit holds across switches.
+    pub(crate) fn application() -> Self {
+        static SLOTS: std::sync::OnceLock<LookupSlots> = std::sync::OnceLock::new();
+        SLOTS.get_or_init(Self::default).clone()
+    }
+
     /// A slot for one more worker, or `None` when the limit is reached. The
     /// slot is released when the returned guard is dropped.
     pub(crate) fn try_acquire(&self) -> Option<LookupSlot> {
@@ -648,6 +656,18 @@ mod lookup_control_tests {
             .unwrap()
         );
         assert_eq!(body, b"<clientConfig/>");
+    }
+
+    /// Every workspace a run of the application opens draws from the same
+    /// counter (the only test that uses it, so nothing else interferes).
+    #[test]
+    fn the_application_counter_is_shared_by_every_workspace() {
+        let first_workspace = super::LookupSlots::application();
+        let second_workspace = super::LookupSlots::application();
+        let held = first_workspace.try_acquire().unwrap();
+        assert_eq!(second_workspace.active(), 1);
+        drop(held);
+        assert_eq!(second_workspace.active(), 0);
     }
 
     #[test]
