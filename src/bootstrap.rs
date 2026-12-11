@@ -455,6 +455,7 @@ impl App {
             process_review_required: unverified_process_count > 0,
             persistence_available: persistence_warning.is_none(),
             workspace_restart_request: None,
+            folder_opening: None,
             workspace_source: crate::workspace_location::WorkspaceSource::Default,
             workspace_choices: Vec::new(),
             workspace_location: None,
