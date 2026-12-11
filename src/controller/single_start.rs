@@ -1,7 +1,28 @@
 use crate::*;
 
 impl App {
+    /// Start the configured migration. A confirmed live start either
+    /// launches, waits for the keyring load or the fresh sign-in (which call
+    /// this again), or gives up; when it gives up, the confirmation and the
+    /// identity review are forgotten so the next attempt asks again.
     pub(crate) fn start(&mut self) {
+        self.start_attempt();
+        let pending = self.running()
+            || self.start_credentials_receiver.is_some()
+            || self.live_auth_receiver.is_some();
+        if !pending {
+            self.abandon_live_confirmation();
+        }
+    }
+
+    /// Forget a live confirmation and everything acknowledged with it.
+    pub(crate) fn abandon_live_confirmation(&mut self) {
+        self.live_confirmed = false;
+        self.live_confirmation_plan = None;
+        self.mailbox_identity_acknowledged = false;
+    }
+
+    fn start_attempt(&mut self) {
         let mailbox_identity_ack_required =
             crate::controller::mailbox_identity_acknowledgement_required(
                 &self.form.profile.source_host,

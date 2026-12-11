@@ -107,7 +107,7 @@ crate::ui::name_modal(ui, &modal_heading);
                         .clicked()
                     {
                         self.form.dry_run = true;
-                        self.live_confirmed = false;
+                        self.abandon_live_confirmation();
                         self.active_view = WorkspaceView::Plan;
                         self.set_status(
                     self.language.message("ui.retry-prepared-as-a-dry-preflight-review-the-exact-plan-before-any-live-run"),
