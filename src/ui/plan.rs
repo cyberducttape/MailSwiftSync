@@ -30,6 +30,7 @@ impl App {
             return;
         }
         let mut close_requested = false;
+        let mut start_confirmed = false;
         let response =
             egui::Modal::new(egui::Id::new("live_migration_confirmation")).show(ctx, |ui| {
                 let policy = self.form.profile.destination_mutation_policy();
@@ -164,6 +165,7 @@ impl App {
                     };
                     if start_clicked {
                         close_requested = true;
+                        start_confirmed = true;
                         self.live_confirmed = true;
                         self.live_confirmation_plan =
                             Some(plan_fingerprint_digest(&self.form.plan_fingerprint()));
@@ -175,7 +177,14 @@ impl App {
         if !self.live_confirm_open {
             self.live_confirm_focus_requested = false;
             self.live_destination_loss_acknowledged = false;
-            self.mailbox_identity_acknowledged = false;
+            // A confirmed start resumes after the keyring load and the fresh
+            // sign-in, which finish after this dialog has closed, and checks
+            // the identity review again then. Keep the person's answer with
+            // the confirmation; start() forgets both when the attempt launches
+            // or gives up, and opening the dialog again asks again.
+            if !start_confirmed {
+                self.mailbox_identity_acknowledged = false;
+            }
         }
     }
     pub(crate) fn requires_live_imaps_auth_probe(&self) -> bool {

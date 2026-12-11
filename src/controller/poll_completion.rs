@@ -440,7 +440,7 @@ impl App {
             }
             self.queue.clear_all_transient();
             self.bulk_live_run = false;
-            self.live_confirmed = false;
+            self.abandon_live_confirmation();
         }
     }
 }

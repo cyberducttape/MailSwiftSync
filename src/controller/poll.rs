@@ -222,6 +222,7 @@ impl App {
                 }
                 Ok(_) => {
                     self.credentials_ready_for_start = false;
+                    self.abandon_live_confirmation();
                     self.set_status(
                         "The migration plan changed while credentials were loading; review it and start again.",
                         StatusSeverity::Warning,
@@ -229,6 +230,7 @@ impl App {
                 }
                 Err(error) => {
                     self.credentials_ready_for_start = false;
+                    self.abandon_live_confirmation();
                     self.set_status(error, StatusSeverity::Error);
                 }
             }
@@ -252,6 +254,7 @@ impl App {
                 }
                 Err(error) => {
                     self.live_auth_proof = None;
+                    self.abandon_live_confirmation();
                     self.set_status(
                         format!("Live authentication failed; migration was not started: {error}"),
                         StatusSeverity::Error,
