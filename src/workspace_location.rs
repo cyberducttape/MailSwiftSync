@@ -284,8 +284,11 @@ mod tests {
         let (file, directory) = location();
         std::fs::create_dir_all(directory.join("config")).unwrap();
         // A valid choice first, then padding past the limit: a truncated
-        // read would still parse it.
-        let mut text = String::from("current = \"/srv/mail/MailSwiftSync/state.db\"\n");
+        // read would still parse it. (A literal TOML string, so a Windows
+        // path needs no escaping.)
+        let ledger = directory.join("MailSwiftSync").join("state.db");
+        let head = format!("current = '{}'\n", ledger.display());
+        let mut text = head.clone();
         while text.len() as u64 <= MAX_FILE_BYTES {
             text.push_str("# padding padding padding padding padding\n");
         }
@@ -293,23 +296,22 @@ mod tests {
         assert_eq!(file.load(), SavedWorkspaces::default());
 
         // At exactly the limit it is still read.
-        let head = "current = \"/srv/mail/MailSwiftSync/state.db\"\n";
-        let mut exact = head.to_owned();
+        let mut exact = head.clone();
         exact.push_str(&"#".repeat(MAX_FILE_BYTES as usize - head.len() - 1));
         exact.push('\n');
         assert_eq!(exact.len() as u64, MAX_FILE_BYTES);
         std::fs::write(&file.0, &exact).unwrap();
-        assert_eq!(
-            file.load().current.as_deref(),
-            Some(Path::new("/srv/mail/MailSwiftSync/state.db"))
-        );
+        assert_eq!(file.load().current.as_deref(), Some(ledger.as_path()));
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
     fn a_list_too_large_to_read_back_is_not_written() {
         let (file, directory) = location();
-        let long = PathBuf::from(format!("/{}/state.db", "x".repeat(MAX_FILE_BYTES as usize)));
+        // Absolute on every platform, and longer than the file may be.
+        let long = directory
+            .join("x".repeat(MAX_FILE_BYTES as usize))
+            .join("state.db");
         let error = file.remember(&long, None).unwrap_err();
         assert!(error.contains("exceed"), "{error}");
         assert!(!file.0.exists(), "nothing unreadable is left behind");

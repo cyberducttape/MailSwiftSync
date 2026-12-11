@@ -673,6 +673,22 @@ mod tests {
         assert_eq!(request, Some(WorkspaceAction::OpenExisting(other)));
     }
 
+    /// Windows refuses to move or delete a file another handle still has
+    /// open, and the readers of a workspace that was just closed release
+    /// the ledger moments after it is dropped. Retry for a while.
+    fn eventually<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> T {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match operation() {
+                Ok(value) => return value,
+                Err(error) if std::time::Instant::now() >= deadline => {
+                    panic!("still failing after 10 s: {error}")
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
+    }
+
     /// An owner-only scratch folder with a remembered workspace in it.
     fn remembered_workspace(name: &str) -> (PathBuf, PathBuf, WorkspaceLocationFile) {
         let root = std::env::temp_dir().join(format!(
@@ -709,7 +725,7 @@ mod tests {
     fn a_missing_remembered_workspace_is_never_recreated() {
         let (root, ledger, location) = remembered_workspace("missing-ledger");
         let workspace_folder = ledger.parent().unwrap().to_owned();
-        std::fs::remove_dir_all(&workspace_folder).unwrap();
+        eventually(|| std::fs::remove_dir_all(&workspace_folder));
 
         let mut shell = StartupShell::start_with(None, Some(location.clone()), None);
         let StartupContents::Failed(screen) = &shell.contents else {
@@ -749,10 +765,10 @@ mod tests {
         let (root, ledger, location) = remembered_workspace("returning-ledger");
         let workspace_folder = ledger.parent().unwrap().to_owned();
         let parked = root.join("parked");
-        std::fs::rename(&workspace_folder, &parked).unwrap();
+        eventually(|| std::fs::rename(&workspace_folder, &parked));
         let mut shell = StartupShell::start_with(None, Some(location.clone()), None);
         assert!(matches!(&shell.contents, StartupContents::Failed(screen) if screen.missing));
-        std::fs::rename(&parked, &workspace_folder).unwrap();
+        eventually(|| std::fs::rename(&parked, &workspace_folder));
         shell.restart(WorkspaceAction::RetryCurrent);
         let StartupContents::Running(app) = &shell.contents else {
             panic!("the returned workspace must open");
