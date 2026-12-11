@@ -188,6 +188,11 @@ pub(crate) struct MessageFetchBudget<'a> {
     pub(super) deadline: Instant,
     pub(super) cancel: &'a AtomicBool,
     verification_limits: bool,
+    /// When the budget started, and how much of it went to writing the
+    /// local verification stage, so a deadline failure says where the time
+    /// went (the local disk or the server) instead of only that it ran out.
+    started: Instant,
+    storage_nanos: std::sync::atomic::AtomicU64,
 }
 
 /// Shared admission accounting for transient fetched pages on both sides of
@@ -605,11 +610,34 @@ impl StageMessageSink<'_> {
 }
 
 impl<'a> MessageFetchBudget<'a> {
+    /// Count `elapsed` as time spent writing the local verification stage.
+    fn add_storage_time(&self, elapsed: Duration) {
+        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        self.storage_nanos
+            .fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Where the time went: the total, and the part spent on local storage
+    /// (the rest was the server, the network and parsing).
+    pub(super) fn time_spent(&self) -> String {
+        let storage = Duration::from_nanos(
+            self.storage_nanos
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        format!(
+            "(after {:.1} s, {:.1} s of it writing the local verification stage)",
+            self.started.elapsed().as_secs_f64(),
+            storage.as_secs_f64()
+        )
+    }
+
     pub(crate) fn new(timeout: Duration, cancel: &'a AtomicBool) -> Self {
         Self {
             deadline: Instant::now() + timeout,
             cancel,
             verification_limits: true,
+            started: Instant::now(),
+            storage_nanos: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -618,6 +646,8 @@ impl<'a> MessageFetchBudget<'a> {
             deadline: Instant::now() + timeout,
             cancel,
             verification_limits: false,
+            started: Instant::now(),
+            storage_nanos: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -649,13 +679,14 @@ impl<'a> MessageFetchBudget<'a> {
             ));
         }
         if Instant::now() >= self.deadline {
+            let detail = if self.verification_limits {
+                "message-level verification exceeded its execution deadline"
+            } else {
+                "IMAP probe exceeded its total execution deadline"
+            };
             return Err(self.limit_error(
                 crate::core::VerificationLimit::Deadline,
-                if self.verification_limits {
-                    "message-level verification exceeded its execution deadline".into()
-                } else {
-                    "IMAP probe exceeded its total execution deadline".into()
-                },
+                format!("{detail} {}", self.time_spent()),
             ));
         }
         Ok(())
@@ -1856,6 +1887,109 @@ fn fetch_body_remainder<S: Read + Write>(
     Ok(ranges)
 }
 
+/// A sink that counts the time its writes take against the budget, so a
+/// deadline can be attributed to local storage or to the server.
+struct TimedSink<'s, 'b, C: MessageSink> {
+    inner: &'s mut C,
+    budget: &'s MessageFetchBudget<'b>,
+}
+
+impl<C: MessageSink> TimedSink<'_, '_, C> {
+    fn timed<T>(&mut self, write: impl FnOnce(&mut C) -> T) -> T {
+        let started = Instant::now();
+        let result = write(self.inner);
+        self.budget.add_storage_time(started.elapsed());
+        result
+    }
+}
+
+impl<C: MessageSink> MessageSink for TimedSink<'_, '_, C> {
+    fn insert_batch(&mut self, messages: &crate::core::ExtractedMessages) -> Result<(), ImapError> {
+        self.timed(|sink| sink.insert_batch(messages))
+    }
+    fn insert_batch_with_fingerprints(
+        &mut self,
+        messages: &crate::core::ExtractedMessages,
+        fingerprints: &HashMap<crate::core::MailboxMessageKey, String>,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.insert_batch_with_fingerprints(messages, fingerprints))
+    }
+    fn insert_page_and_checkpoint(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+        last_uid: u64,
+        messages: &crate::core::ExtractedMessages,
+        fingerprints: &HashMap<crate::core::MailboxMessageKey, String>,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| {
+            sink.insert_page_and_checkpoint(mailbox, snapshot, last_uid, messages, fingerprints)
+        })
+    }
+    fn rollback_mailbox(&mut self, mailbox: &str) -> Result<(), ImapError> {
+        self.timed(|sink| sink.rollback_mailbox(mailbox))
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn has_durable_stage(&self) -> bool {
+        self.inner.has_durable_stage()
+    }
+    fn mailbox_len(&self, mailbox: &str, uidvalidity: u64) -> Result<u64, ImapError> {
+        let started = Instant::now();
+        let result = self.inner.mailbox_len(mailbox, uidvalidity);
+        self.budget.add_storage_time(started.elapsed());
+        result
+    }
+    fn begin_mailbox_scan(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.begin_mailbox_scan(mailbox, snapshot))
+    }
+    fn reuse_completed_mailbox(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+    ) -> Result<bool, ImapError> {
+        self.timed(|sink| sink.reuse_completed_mailbox(mailbox, snapshot))
+    }
+    fn resume_mailbox_prefix(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+    ) -> Result<Option<(u64, u64)>, ImapError> {
+        self.timed(|sink| sink.resume_mailbox_prefix(mailbox, snapshot))
+    }
+    fn checkpoint_page(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+        last_uid: u64,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.checkpoint_page(mailbox, snapshot, last_uid))
+    }
+    fn complete_mailbox(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+        last_uid: u64,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.complete_mailbox(mailbox, snapshot, last_uid))
+    }
+    fn record_permanent_flags(
+        &mut self,
+        mailbox: &str,
+        permanent_flags: Option<&str>,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.record_permanent_flags(mailbox, permanent_flags))
+    }
+    fn retain_mailboxes(&mut self, mailboxes: &HashSet<String>) -> Result<(), ImapError> {
+        self.timed(|sink| sink.retain_mailboxes(mailboxes))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_mailbox_with_stability_retry<S: Read + Write, C: MessageSink>(
     stream: &mut S,
@@ -1867,6 +2001,11 @@ fn fetch_mailbox_with_stability_retry<S: Read + Write, C: MessageSink>(
     condstore_enabled: bool,
     sink: &mut C,
 ) -> Result<u64, MailboxFetchError> {
+    let mut sink = TimedSink {
+        inner: sink,
+        budget,
+    };
+    let sink = &mut sink;
     let mut last_error = None;
     for attempt in 0..MAX_MAILBOX_STABILITY_ATTEMPTS {
         match fetch_mailbox_with_existing_stream(
@@ -2759,3 +2898,24 @@ mod resume_tests;
 #[cfg(test)]
 #[path = "imap_probe_flag_tests.rs"]
 mod flag_tests;
+
+#[cfg(test)]
+mod deadline_attribution_tests {
+    use super::*;
+
+    /// A verification deadline says how much of the time went to writing the
+    /// local verification stage, so a slow disk is told apart from a slow
+    /// server.
+    #[test]
+    fn a_deadline_failure_says_how_long_local_storage_took() {
+        let cancelled = AtomicBool::new(false);
+        let budget = MessageFetchBudget::new(Duration::ZERO, &cancelled);
+        budget.add_storage_time(Duration::from_millis(2_500));
+        let error = budget.check().unwrap_err().to_string();
+        assert!(error.contains("execution deadline"), "{error}");
+        assert!(
+            error.contains("2.5 s of it writing the local verification stage"),
+            "{error}"
+        );
+    }
+}

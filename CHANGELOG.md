@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When message-level verification runs out of time, the error now says how
+  long it ran and how much of that went to writing the local verification
+  stage, so a slow or busy disk can be told apart from a slow server.
 - A workspace chosen with **Use another folder…** after MailSwiftSync could
   not open its usual one now opens again at the next normal start, instead
   of the original location (which made the new workspace's migrations seem
