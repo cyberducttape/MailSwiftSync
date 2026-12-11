@@ -11,6 +11,27 @@
   other recent workspaces and the default one to switch back to.
   `MAILSWIFTSYNC_STATE_PATH` still takes precedence, and no ledger is moved,
   reset or deleted.
+- When the remembered workspace's ledger is missing, for example because
+  its external drive or network share is not mounted, MailSwiftSync shows
+  **Workspace not found** and creates nothing there, instead of quietly
+  starting an empty ledger that made the migration history seem lost.
+  **Try again** opens it once the storage is back, and starting a new,
+  empty workspace in its place is a separate, explicit choice. Command-line
+  commands refuse the missing workspace too, and `doctor` reports it as
+  blocked.
+- Switching workspace now waits for every task whose result would be lost
+  (a migration, sign-in, connection test, credential-store operation,
+  engine setup, bulk import or report export), and a refused switch is
+  never carried out later by surprise.
+- While `MAILSWIFTSYNC_STATE_PATH` is set, a workspace opened from the
+  recovery screens or Settings is used for that session only and Settings
+  says so. Retrying the environment's workspace no longer records it as a
+  chosen one.
+- Settings can now open or create a workspace in any folder (**Use another
+  folder…**), shows whether each listed workspace's ledger is available,
+  and can remove an entry from the list without touching its data.
+- The remembered workspace list is rejected, not truncated, when it is
+  larger than 16 KiB, and a list that large is never written.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong

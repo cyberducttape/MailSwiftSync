@@ -343,6 +343,17 @@ reconciliation as successful.
   durably), then from the OS data directory. If none is available, the
   controller enters a clearly blocked non-durable mode instead of silently
   placing the ledger in a temporary directory.
+- A remembered workspace is only ever reopened, never recreated. When its
+  ledger is not found (for example an unmounted drive or a disconnected
+  share), the desktop app shows a "Workspace not found" recovery screen
+  without creating, locking or opening anything there, and command-line
+  commands such as `doctor` report the database as blocked. A new, empty
+  workspace at that location is started only by the explicit **Start a new,
+  empty workspace here** action. Interactive choices made while
+  `MAILSWIFTSYNC_STATE_PATH` is set apply to that session only and are not
+  remembered. Switching workspace waits until no migration, sign-in,
+  connection test, credential-store operation, engine setup, bulk import or
+  report export is pending.
 - Saved migration profiles use the OS configuration directory and fail
   explicitly when it cannot be resolved; endpoint configuration is never
   silently persisted under a temporary path.

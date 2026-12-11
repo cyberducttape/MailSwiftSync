@@ -19,11 +19,30 @@ pub(crate) fn persistent_state_path() -> Result<PathBuf, String> {
 pub(crate) fn persistent_state_path_with_source() -> Result<(PathBuf, WorkspaceSource), String> {
     let saved = crate::workspace_location::WorkspaceLocationFile::user()
         .and_then(|file| file.load().current);
-    resolve_state_path(
+    let (path, source) = resolve_state_path(
         std::env::var_os("MAILSWIFTSYNC_STATE_PATH"),
         saved,
         dirs_next::data_local_dir(),
-    )
+    )?;
+    remembered_ledger_present(&path, source)?;
+    Ok((path, source))
+}
+
+/// A remembered workspace is only ever reopened: when its ledger is gone
+/// (an unmounted drive, a disconnected share) every command refuses it
+/// instead of opening, and so creating, an empty ledger in its place.
+pub(crate) fn remembered_ledger_present(
+    path: &std::path::Path,
+    source: WorkspaceSource,
+) -> Result<(), String> {
+    if source == WorkspaceSource::Chosen && crate::workspace_location::ledger_is_missing(path) {
+        return Err(format!(
+            "the remembered workspace ledger {} was not found; connect or mount its storage, \
+             or open MailSwiftSync and choose another workspace (nothing was created)",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The default per-user ledger, ignoring overrides and remembered choices.

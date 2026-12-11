@@ -457,6 +457,8 @@ impl App {
             workspace_restart_request: None,
             workspace_source: crate::workspace_location::WorkspaceSource::Default,
             workspace_choices: Vec::new(),
+            workspace_location: None,
+            workspace_availability: Default::default(),
             persistence_detail: persistence_warning.clone(),
             instance_lock_busy,
             profile_available: profile_warning.is_none(),

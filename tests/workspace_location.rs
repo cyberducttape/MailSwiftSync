@@ -17,9 +17,13 @@ struct Home(PathBuf);
 
 impl Home {
     fn new() -> Self {
+        // Tests run in parallel threads of one process and may read the
+        // same clock tick, so a counter keeps every home separate.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "mailswiftsync-workspace-launch-{}-{}",
+            "mailswiftsync-workspace-launch-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -66,6 +70,13 @@ impl Home {
 
     /// The ledger a normal launch in this home would open.
     fn launch_opens(&self, state_override: Option<&Path>) -> String {
+        self.doctor(state_override)["state_path"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn doctor(&self, state_override: Option<&Path>) -> serde_json::Value {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mailswiftsync"));
         command
             .args(["doctor", "--json"])
@@ -85,7 +96,7 @@ impl Home {
                     String::from_utf8_lossy(&output.stderr)
                 )
             });
-        report["state_path"].as_str().unwrap_or_default().to_owned()
+        report
     }
 }
 
@@ -132,4 +143,44 @@ fn a_damaged_choice_falls_back_to_the_default_workspace() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "current = [damaged").unwrap();
     assert_eq!(home.launch_opens(None), default.display().to_string());
+}
+
+/// MSS-1210-09: the remembered workspace's drive is unmounted. A command
+/// must report it as blocked and create nothing where it was, rather than
+/// fall back to, or create, another ledger.
+#[test]
+fn a_missing_remembered_workspace_is_reported_and_not_recreated() {
+    let home = Home::new();
+    let gone = home.ledger("External Drive");
+    home.remember(&gone);
+    std::fs::remove_dir_all(home.0.join("External Drive")).unwrap();
+
+    let report = home.doctor(None);
+    assert!(report["state_path"].is_null(), "{report}");
+    assert_eq!(report["overall"], "blocked", "{report}");
+    let database = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["name"] == "database")
+        .expect("a database check");
+    assert_eq!(database["status"], "blocked");
+    assert!(
+        database["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&gone.display().to_string()),
+        "{database}"
+    );
+    assert!(
+        !home.0.join("External Drive").exists(),
+        "nothing is created where the drive was"
+    );
+    assert!(
+        !home
+            .data_directory()
+            .join("mailswiftsync/state.db")
+            .exists(),
+        "it does not silently fall back to the default workspace either"
+    );
 }
