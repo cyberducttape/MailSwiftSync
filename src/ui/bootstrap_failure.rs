@@ -49,7 +49,16 @@ pub(crate) struct OpeningScreen {
     language: UiLanguage,
     attempt: Attempt,
     started: std::time::Instant,
-    answered: std::sync::mpsc::Receiver<()>,
+    answered: std::sync::mpsc::Receiver<Box<StartupShell>>,
+    pending: Option<Box<dyn FnOnce() + Send>>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for OpeningScreen {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl OpeningScreen {
@@ -57,32 +66,76 @@ impl OpeningScreen {
     /// offers a way out.
     const SLOW: std::time::Duration = std::time::Duration::from_secs(2);
 
-    fn start(language: UiLanguage, attempt: Attempt, check: StorageCheck) -> Self {
-        let (sender, answered) = std::sync::mpsc::channel();
-        if let Some(path) = attempt.path.clone() {
-            // A check that never answers (a hung network mount) leaves only
-            // this thread waiting; the window stays responsive.
-            std::thread::spawn(move || {
-                check(&path);
-                let _ = sender.send(());
-            });
-        } else {
-            let _ = sender.send(());
-        }
-        Self {
+    fn start(
+        language: UiLanguage,
+        attempt: Attempt,
+        check: StorageCheck,
+        location: Option<WorkspaceLocationFile>,
+        environment: Option<OsString>,
+        previous: Option<Box<App>>,
+    ) -> Self {
+        let (sender, answered) = std::sync::mpsc::sync_channel(0);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let target = attempt.clone();
+        let work = move || {
+            // Reader shutdown, schema checks and migrations can all block.
+            drop(previous);
+            if let Some(path) = &target.path {
+                check(path);
+            }
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let (saved, problem) = location
+                .as_ref()
+                .map(WorkspaceLocationFile::load_checked)
+                .unwrap_or_default();
+            let mut opening = target.clone();
+            // Only the accepted result may change the next launch preference.
+            opening.remember = false;
+            let mut shell = StartupShell::open(opening, location, environment, &saved, problem);
+            shell.attempt = target;
+            shell.background = Some(check);
+            let _ = sender.send(Box::new(shell));
+        };
+        let mut screen = Self {
             language,
             attempt,
             started: std::time::Instant::now(),
             answered,
-        }
+            pending: Some(Box::new(work)),
+            cancelled,
+        };
+        screen.launch();
+        screen
     }
 
-    /// Whether the storage answered, so opening will not hang on it.
-    fn ready(&self) -> bool {
-        !matches!(
-            self.answered.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-        )
+    fn launch(&mut self) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        struct Permit;
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                ACTIVE.fetch_sub(1, Ordering::Release);
+            }
+        }
+        // An abandoned syscall keeps its slot. Only the current request
+        // waits for capacity, without allocating a waiting thread.
+        if self.pending.is_some()
+            && ACTIVE
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < 2).then_some(n + 1)
+                })
+                .is_ok()
+        {
+            let permit = Permit;
+            let work = self.pending.take().expect("pending workspace");
+            std::thread::spawn(move || {
+                let _permit = permit;
+                work();
+            });
+        }
     }
 
     fn slow(&self) -> bool {
@@ -257,6 +310,9 @@ impl StartupShell {
                 crate::ui::AppearancePreferences::load().language,
                 attempt.clone(),
                 check,
+                location.clone(),
+                environment.clone(),
+                None,
             )),
             location,
             environment,
@@ -265,30 +321,16 @@ impl StartupShell {
         }
     }
 
-    /// Once the storage answered, open the workspace (on this thread: the
-    /// storage just responded, so this no longer waits on a dead mount).
+    /// Poll without doing any ledger I/O on the rendering thread.
     pub(crate) fn advance_opening(&mut self) {
-        let StartupContents::Opening(screen) = &self.contents else {
+        let StartupContents::Opening(screen) = &mut self.contents else {
             return;
         };
-        if !screen.ready() {
-            return;
+        screen.launch();
+        if let Ok(shell) = screen.answered.try_recv() {
+            *self = *shell;
+            self.remember_opened();
         }
-        let attempt = screen.attempt.clone();
-        let (saved, problem) = self
-            .location
-            .as_ref()
-            .map(WorkspaceLocationFile::load_checked)
-            .unwrap_or_default();
-        let background = self.background;
-        *self = Self::open(
-            attempt,
-            self.location.clone(),
-            self.environment.clone(),
-            &saved,
-            problem,
-        );
-        self.background = background;
     }
 
     /// Open synchronously, for tests: the desktop app goes through
@@ -373,20 +415,6 @@ impl StartupShell {
                         );
                     app.set_status(message, crate::StatusSeverity::Warning);
                 }
-                // Remember a chosen workspace only once it opened durably:
-                // a temporary fallback must never become the next start.
-                if attempt.remember
-                    && app.persistence_available
-                    && let (Some(file), Some(path)) = (&location, attempt.path.as_deref())
-                    && let Err(error) =
-                        file.remember(path, crate::storage_paths::default_state_path().as_deref())
-                {
-                    let message = app
-                        .language
-                        .message("ui.workspace-not-remembered")
-                        .replace("{error}", &error);
-                    app.set_status(message, crate::StatusSeverity::Warning);
-                }
                 StartupContents::Running(Box::new(prepare(app)))
             }
             // The ledger disappeared after the check above (the storage was
@@ -410,23 +438,48 @@ impl StartupShell {
                 StartupContents::Failed(screen)
             }
         };
-        Self {
+        let mut shell = Self {
             contents,
             location,
             environment,
             attempt,
             background: None,
+        };
+        shell.remember_opened();
+        shell
+    }
+
+    fn remember_opened(&mut self) {
+        let attempt = &self.attempt;
+        let StartupContents::Running(app) = &mut self.contents else {
+            return;
+        };
+        // Remember a chosen workspace only once it opened durably:
+        // a temporary fallback must never become the next start.
+        if attempt.remember
+            && app.persistence_available
+            && let (Some(file), Some(path)) = (&self.location, attempt.path.as_deref())
+            && let Err(error) =
+                file.remember(path, crate::storage_paths::default_state_path().as_deref())
+        {
+            let message = app
+                .language
+                .message("ui.workspace-not-remembered")
+                .replace("{error}", &error);
+            app.set_status(message, crate::StatusSeverity::Warning);
         }
     }
 
     /// Replace the current contents with a fresh start. The old workspace is
     /// dropped first so it releases its instance lock on the ledger.
     fn restart(&mut self, action: WorkspaceAction) {
-        let previous = std::mem::replace(
+        let mut previous = std::mem::replace(
             &mut self.contents,
             StartupContents::Failed(BootstrapFailureScreen::placeholder()),
         );
-        drop(previous);
+        if let StartupContents::Running(app) = &mut previous {
+            app.cancel_all_autoconfig_lookups();
+        }
         let (saved, problem) = self
             .location
             .as_ref()
@@ -439,9 +492,16 @@ impl StartupShell {
                 crate::ui::AppearancePreferences::load().language,
                 attempt,
                 check,
+                self.location.clone(),
+                self.environment.clone(),
+                match previous {
+                    StartupContents::Running(app) => Some(app),
+                    _ => None,
+                },
             ));
             return;
         }
+        drop(previous);
         *self = Self::open(
             attempt,
             self.location.clone(),
@@ -532,22 +592,76 @@ pub(crate) fn startup_diagnostic_report(state_path: Option<&Path>, errors: &[&st
     report
 }
 
-/// Show the folder that contains `path` in the system file manager.
-/// The error, for the status line, says why it could not be opened.
-pub(crate) fn open_containing_folder(path: &Path) -> Result<(), String> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
-    let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
-    if !folder.is_dir() {
-        return Err(format!("{} does not exist", folder.display()));
+/// The verdict of a request to show a folder, which may arrive later: an
+/// opener can take seconds to fail, and the window never waits for it.
+pub(crate) struct FolderOpening(
+    std::sync::mpsc::Receiver<Result<(), String>>,
+    std::time::Instant,
+);
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl FolderOpening {
+    fn spawn(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        Self(receiver, std::time::Instant::now())
     }
-    open_folder(&folder)
+
+    #[cfg(test)]
+    fn finished(result: Result<(), String>) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _ = sender.send(result);
+        Self(receiver, std::time::Instant::now())
+    }
+
+    /// `None` while the opener is still running; then its final verdict.
+    pub(crate) fn poll(&self) -> Option<Result<(), String>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.1.elapsed() >= OPEN_TIMEOUT => {
+                Some(Err("folder opener timed out".into()))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("the folder opener ended without a result".into()))
+            }
+        }
+    }
+}
+
+/// Show the folder that contains `path` in the system file manager. The
+/// returned handle reports, when known, why it could not be opened.
+pub(crate) fn open_containing_folder(path: &Path) -> FolderOpening {
+    let path = path.to_owned();
+    let started = std::time::Instant::now();
+    FolderOpening::spawn(move || {
+        // Keep ownership even when the window times out on a disconnected mount.
+        #[cfg(not(test))]
+        static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(not(test))]
+        let _guard = ACTIVE
+            .try_lock()
+            .map_err(|_| "a folder is still opening".to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
+        let folder = std::path::absolute(parent).map_err(|error| error.to_string())?;
+        if !folder.is_dir() {
+            return Err(format!("{} does not exist", folder.display()));
+        }
+        if started.elapsed() >= OPEN_TIMEOUT {
+            return Err("folder opener timed out".into());
+        }
+        open_folder(&folder)
+    })
 }
 
 /// Windows: the shell opens the folder in Explorer. The path is passed as
 /// it is, never through a command line, so commas, spaces, `%` and
-/// non-ASCII names need no quoting.
+/// non-ASCII names need no quoting. `ShellExecuteW` hands the folder to
+/// Explorer and returns its verdict straight away.
 #[cfg(windows)]
 fn open_folder(folder: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -585,19 +699,18 @@ fn open_folder(folder: &Path) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    run_folder_opener(program, folder, std::time::Duration::from_secs(2))
+    wait_for_opener(program, folder)
 }
 
-/// Start `program` with the folder as its only argument (no shell, no
-/// URL) and wait up to `limit` for its verdict: openers hand the folder to
-/// the file manager and exit, and a non-zero exit means no handler opened
-/// it. One still running after `limit` is left to finish on its own.
+#[cfg(all(test, not(windows)))]
+fn run_folder_opener(program: &str, folder: &Path) -> FolderOpening {
+    let program = program.to_owned();
+    let folder = folder.to_owned();
+    FolderOpening::spawn(move || wait_for_opener(&program, &folder))
+}
+
 #[cfg(not(windows))]
-fn run_folder_opener(
-    program: &str,
-    folder: &Path,
-    limit: std::time::Duration,
-) -> Result<(), String> {
+fn wait_for_opener(program: &str, folder: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(program)
         .arg(folder)
@@ -606,21 +719,17 @@ fn run_folder_opener(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("could not start {program}: {error}"))?;
-    let deadline = std::time::Instant::now() + limit;
+    let started = std::time::Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("{program} could not open it ({status})")),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+        match child.try_wait().map_err(|error| error.to_string())? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("{program} could not open it ({status})")),
+            None if started.elapsed() >= OPEN_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} timed out"));
             }
-            Ok(None) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
-            }
-            Err(error) => return Err(error.to_string()),
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
     }
 }
@@ -680,6 +789,8 @@ pub(crate) struct BootstrapFailureScreen {
     missing: bool,
     /// Why Open workspace folder did not work, shown until the next try.
     open_folder_error: Option<String>,
+    /// An opener that has not reported back yet.
+    folder_opening: Option<FolderOpening>,
 }
 
 /// The status text when the folder could not be shown: the reason and the
@@ -705,6 +816,7 @@ impl BootstrapFailureScreen {
             workspace_choices: Vec::new(),
             missing: false,
             open_folder_error: None,
+            folder_opening: None,
         }
     }
 
@@ -775,6 +887,20 @@ impl BootstrapFailureScreen {
                 ui.monospace(&self.failure.temporary);
             }
             ui.add_space(12.0);
+            if let Some(opening) = &self.folder_opening {
+                match opening.poll() {
+                    None => ui
+                        .ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(200)),
+                    Some(result) => {
+                        self.folder_opening = None;
+                        if let (Err(error), Some(path)) = (result, &self.state_path) {
+                            self.open_folder_error =
+                                Some(folder_open_failure(language, path, &error));
+                        }
+                    }
+                }
+            }
             if let Some(error) = &self.open_folder_error {
                 ui.colored_label(ui.visuals().warn_fg_color, error);
             }
@@ -793,13 +919,13 @@ impl BootstrapFailureScreen {
                     request = Some(WorkspaceAction::CreateNew(path));
                 }
                 if let Some(path) = &self.state_path
+                    && self.folder_opening.is_none()
                     && ui
                         .button(language.text("ui.workspace-open-folder"))
                         .clicked()
                 {
-                    self.open_folder_error = open_containing_folder(path)
-                        .err()
-                        .map(|error| folder_open_failure(language, path, &error));
+                    self.open_folder_error = None;
+                    self.folder_opening = Some(open_containing_folder(path));
                 }
                 if ui
                     .button(language.text("ui.copy-diagnostic-report"))
@@ -874,6 +1000,21 @@ mod tests {
         assert!(report.contains("out of memory"));
     }
 
+    /// The opener's final verdict, waiting for it as the window would not.
+    fn verdict(opening: FolderOpening) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(result) = opening.poll() {
+                return result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the opener never reported"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// The folder reaches the opener exactly, as one argument, whatever its
     /// name: no URL encoding or shell quoting is involved.
     #[cfg(unix)]
@@ -906,12 +1047,7 @@ mod tests {
         ] {
             let folder = root.join(name);
             std::fs::create_dir_all(&folder).unwrap();
-            run_folder_opener(
-                opener.to_str().unwrap(),
-                &folder,
-                std::time::Duration::from_secs(5),
-            )
-            .unwrap();
+            verdict(run_folder_opener(opener.to_str().unwrap(), &folder)).unwrap();
             let recorded = std::fs::read_to_string(&record).unwrap();
             assert_eq!(recorded, format!("1\n{}\n", folder.display()), "{name}");
         }
@@ -922,16 +1058,66 @@ mod tests {
     #[test]
     fn an_opener_that_fails_or_is_missing_is_reported() {
         let folder = std::env::temp_dir();
-        let error =
-            run_folder_opener("false", &folder, std::time::Duration::from_secs(5)).unwrap_err();
+        let error = verdict(run_folder_opener("false", &folder)).unwrap_err();
         assert!(error.contains("could not open it"), "{error}");
-        let error = run_folder_opener(
-            "mailswiftsync-no-such-opener",
-            &folder,
-            std::time::Duration::from_secs(5),
-        )
-        .unwrap_err();
+        let error =
+            verdict(run_folder_opener("mailswiftsync-no-such-opener", &folder)).unwrap_err();
         assert!(error.contains("could not start"), "{error}");
+    }
+
+    /// MSS-1211-06: an opener that fails only after several seconds. The
+    /// window does not wait for it, and its failure is still reported when
+    /// it comes (it used to count as success after two seconds).
+    #[cfg(unix)]
+    #[test]
+    fn an_opener_that_fails_late_is_reported_without_blocking() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "mailswiftsync-late-opener-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let opener = root.join("slow-failing-opener");
+        std::fs::write(&opener, "#!/bin/sh\nsleep 3\nexit 4\n").unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let opening = run_folder_opener(opener.to_str().unwrap(), &root);
+        assert!(opening.poll().is_none(), "still running");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "starting the opener does not wait for it"
+        );
+        let error = verdict(opening).unwrap_err();
+        assert!(error.contains("could not open it"), "{error}");
+        assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The application reports a late failure in the status line.
+    #[test]
+    fn a_failed_folder_opening_reaches_the_status_line() {
+        let directory = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!(
+                "mailswiftsync-opening-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+        crate::credentials::ensure_private_directory(&directory).unwrap();
+        let ledger = directory.join("state.db");
+        let mut app = App::from_state_path(Some(&ledger));
+        app.folder_opening = Some((
+            ledger.clone(),
+            FolderOpening::finished(Err("xdg-open could not open it".into())),
+        ));
+        assert!(app.background_work_pending());
+        app.poll_folder_opening();
+        assert!(app.folder_opening.is_none());
+        assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+        assert!(app.status.text.contains("xdg-open could not open it"));
+        assert!(app.status.text.contains(&directory.display().to_string()));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// On the Windows and macOS CI runners the real handler opens a real
@@ -948,7 +1134,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&folder).unwrap();
-        open_containing_folder(&folder.join("state.db")).unwrap();
+        verdict(open_containing_folder(&folder.join("state.db"))).unwrap();
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -960,7 +1146,8 @@ mod tests {
                 uuid::Uuid::new_v4().simple()
             ))
             .join("state.db");
-        let error = open_containing_folder(&missing).unwrap_err();
+        let opening = open_containing_folder(&missing);
+        let error = verdict(opening).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
         let text = folder_open_failure(UiLanguage::English, &missing, &error);
         assert!(
@@ -1238,13 +1425,11 @@ mod tests {
         );
         assert!(!ledger.exists());
         // Creating is still possible when asked for.
-        assert!(
-            crate::core::StateStore::open_with_mode(
-                &ledger,
-                crate::core::WorkspaceOpenMode::CreateIfMissing
-            )
-            .is_ok()
-        );
+        crate::core::StateStore::open_with_mode(
+            &ledger,
+            crate::core::WorkspaceOpenMode::CreateIfMissing,
+        )
+        .expect("explicitly creating the ledger after ExistingOnly refused it");
         assert!(ledger.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1389,6 +1574,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// MSS-1211-07: switching workspace cancels the old workspace's lookup
+    /// workers, and the worker limit is shared with the new workspace, so
+    /// switching back and forth cannot pile up lookup threads.
+    #[test]
+    fn a_workspace_switch_cancels_lookups_and_keeps_the_worker_limit() {
+        let (root, _, location) = remembered_workspace("switch-lookups");
+        let mut shell = StartupShell::start_with(None, Some(location.clone()), None);
+        let slots = crate::mail_autoconfig::LookupSlots::default();
+        let control = crate::mail_autoconfig::LookupControl::default();
+        // Two workers of the old workspace, played by the test: each holds
+        // a slot until it ends.
+        let held = (0..crate::mail_autoconfig::MAX_ACTIVE_LOOKUPS)
+            .map(|_| slots.try_acquire().unwrap())
+            .collect::<Vec<_>>();
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the remembered workspace must open");
+        };
+        app.autoconfig_slots = slots.clone();
+        app.form.profile.source_user = "person@example.org".into();
+        app.autoconfig_requests[0] =
+            Some(app.autoconfig_identity(true, "example.org", "before-switch"));
+        app.autoconfig_controls[0] = Some(control.clone());
+
+        shell.restart(WorkspaceAction::RetryCurrent);
+        assert!(control.is_cancelled(), "the old worker is told to stop");
+
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the workspace must open again");
+        };
+        app.autoconfig_slots = slots.clone();
+        app.form.profile.source_user = "person@example.org".into();
+        app.start_autoconfig_lookup(true, "example.org".into());
+        assert!(
+            app.autoconfig_receivers[0].is_none(),
+            "no new worker while the old ones still hold every slot"
+        );
+        drop(held);
+        assert_eq!(slots.active(), 0);
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// MSS-1211-04: a damaged saved choice opens the default workspace with
     /// a warning naming the file, never silently.
     #[test]
@@ -1489,6 +1716,8 @@ mod tests {
                 .checked_sub(OpeningScreen::SLOW * 2)
                 .unwrap(),
             answered: std::sync::mpsc::channel().1,
+            pending: None,
+            cancelled: Default::default(),
         };
         let context = crate::ui::styled_test_context();
         context.enable_accesskit();

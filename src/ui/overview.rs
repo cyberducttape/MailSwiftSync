@@ -56,14 +56,13 @@ impl App {
                     Some(crate::workspace_location::WorkspaceAction::CreateNew(path));
             }
             if let Some(path) = self.state_path.clone()
+                && self.folder_opening.is_none()
                 && ui
                     .button(self.language.message("ui.workspace-open-folder"))
                     .clicked()
-                && let Err(error) = crate::ui::bootstrap_failure::open_containing_folder(&path)
             {
-                let message =
-                    crate::ui::bootstrap_failure::folder_open_failure(self.language, &path, &error);
-                self.set_status(message, StatusSeverity::Warning);
+                let opening = crate::ui::bootstrap_failure::open_containing_folder(&path);
+                self.folder_opening = Some((path, opening));
             }
             if ui
                 .button(self.language.message("ui.copy-diagnostic-report"))

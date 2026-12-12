@@ -513,6 +513,7 @@ impl App {
             process_review_required: unverified_process_count > 0,
             persistence_available: persistence_warning.is_none(),
             workspace_restart_request: None,
+            folder_opening: None,
             workspace_source: crate::workspace_location::WorkspaceSource::Default,
             workspace_choices: Vec::new(),
             workspace_location: None,
@@ -559,6 +560,15 @@ impl App {
             focus_source_user_after_navigation: false,
             autoconfig_receivers: [None, None],
             autoconfig_requests: [None, None],
+            endpoint_reviews: [None, None],
+            autoconfig_controls: [None, None],
+            // Unit tests build many applications in parallel; each gets its
+            // own counter so they cannot hold up one another.
+            autoconfig_slots: if cfg!(test) {
+                crate::mail_autoconfig::LookupSlots::default()
+            } else {
+                crate::mail_autoconfig::LookupSlots::application()
+            },
             remember_credential_ids: [None, None],
             autoconfig_username_suggestions: [None, None],
             account_checks: [None, None],

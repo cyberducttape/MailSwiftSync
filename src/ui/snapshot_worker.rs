@@ -41,7 +41,8 @@ pub(crate) enum SnapshotPoll {
 }
 
 pub(crate) struct SnapshotWorker {
-    requests: Sender<SnapshotRequest>,
+    thread: Option<thread::JoinHandle<()>>,
+    requests: Option<Sender<SnapshotRequest>>,
     responses: Receiver<SnapshotResponse>,
     next_generation: u64,
     in_flight: Option<(u64, OwnedRefreshOptions)>,
@@ -89,6 +90,16 @@ fn worker_loop(
     }
 }
 
+impl Drop for SnapshotWorker {
+    fn drop(&mut self) {
+        // Disconnect before joining so an idle reader wakes and closes SQLite.
+        drop(self.requests.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl SnapshotWorker {
     pub(crate) fn spawn(path: PathBuf) -> std::io::Result<Self> {
         Self::spawn_with_contention(path, std::time::Duration::ZERO)
@@ -102,11 +113,12 @@ impl SnapshotWorker {
     ) -> std::io::Result<Self> {
         let (request_tx, request_rx) = mpsc::channel();
         let (response_tx, response_rx) = mpsc::channel();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("mailswiftsync-read-model".into())
             .spawn(move || worker_loop(path, request_rx, response_tx, simulated_contention))?;
         Ok(Self {
-            requests: request_tx,
+            thread: Some(thread),
+            requests: Some(request_tx),
             responses: response_rx,
             next_generation: 0,
             in_flight: None,
@@ -170,7 +182,13 @@ impl SnapshotWorker {
                     invalidate: std::mem::take(&mut self.invalidate_requested),
                     options: current.clone(),
                 };
-                if self.requests.send(request).is_err() {
+                if self
+                    .requests
+                    .as_ref()
+                    .expect("active reader")
+                    .send(request)
+                    .is_err()
+                {
                     return SnapshotPoll::Failed(
                         "read-model worker terminated unexpectedly".to_owned(),
                     );

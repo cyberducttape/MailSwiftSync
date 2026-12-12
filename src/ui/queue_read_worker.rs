@@ -22,7 +22,8 @@ pub(crate) enum QueueReadPoll {
 }
 
 pub(crate) struct QueueReadWorker {
-    requests: Sender<QueueReadRequest>,
+    thread: Option<thread::JoinHandle<()>>,
+    requests: Option<Sender<QueueReadRequest>>,
     responses: Receiver<Response>,
     in_flight: Option<QueueReadRequest>,
     last_sent: Option<QueueReadRequest>,
@@ -69,15 +70,26 @@ fn worker_loop(path: PathBuf, requests: Receiver<QueueReadRequest>, responses: S
     }
 }
 
+impl Drop for QueueReadWorker {
+    fn drop(&mut self) {
+        // Disconnect before joining so an idle reader wakes and closes SQLite.
+        drop(self.requests.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl QueueReadWorker {
     pub(crate) fn spawn(path: PathBuf) -> std::io::Result<Self> {
         let (request_tx, request_rx) = mpsc::channel();
         let (response_tx, response_rx) = mpsc::channel();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("mailswiftsync-mailbox-queue-read".into())
             .spawn(move || worker_loop(path, request_rx, response_tx))?;
         Ok(Self {
-            requests: request_tx,
+            thread: Some(thread),
+            requests: Some(request_tx),
             responses: response_rx,
             in_flight: None,
             last_sent: None,
@@ -107,7 +119,13 @@ impl QueueReadWorker {
         if self.last_sent.as_ref() == Some(&request) {
             return true;
         }
-        if self.requests.send(request.clone()).is_err() {
+        if self
+            .requests
+            .as_ref()
+            .expect("active reader")
+            .send(request.clone())
+            .is_err()
+        {
             self.last_sent = Some(request);
             return false;
         }
