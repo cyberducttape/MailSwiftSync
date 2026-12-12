@@ -1200,7 +1200,6 @@ impl App {
                 .button(self.language.message("ui.use-suggested-username"))
                 .clicked()
             {
-                self.autoconfig_username_suggestions[index] = None;
                 self.request_endpoint_change(
                     source,
                     EndpointChange::Username(suggestion.suggested_username),
@@ -1427,6 +1426,7 @@ impl App {
                 self.apply_provider_preset_with_auth(source, preset, auth);
             }
             EndpointChange::Username(username) => {
+                self.autoconfig_username_suggestions[usize::from(!source)] = None;
                 if source {
                     self.form.profile.source_user = username;
                 } else {
@@ -1573,6 +1573,37 @@ impl App {
                 .message("ui.endpoint-review-username")
                 .replace("{username}", username),
         };
+        let p = &self.form.profile;
+        let current = if source {
+            [
+                &p.source_host,
+                &p.source_port,
+                &p.source_tls,
+                &p.source_auth,
+                &p.source_user,
+            ]
+        } else {
+            [
+                &p.destination_host,
+                &p.destination_port,
+                &p.destination_tls,
+                &p.destination_auth,
+                &p.destination_user,
+            ]
+        }
+        .map(String::as_str);
+        let mut proposed = current;
+        match &review.change {
+            EndpointChange::Preset { preset, auth } => {
+                let d = preset.defaults();
+                proposed = [d.host, d.port, d.tls, auth.unwrap_or(d.auth), current[4]];
+            }
+            EndpointChange::Discovered { found, .. } => {
+                proposed = [&found.host, &found.port, found.tls, found.auth, current[4]]
+            }
+            EndpointChange::Host(host) => proposed[0] = host,
+            EndpointChange::Username(user) => proposed[4] = user,
+        }
         let colors = self.theme_colors();
         egui::Frame::group(ui.style())
             .stroke(egui::Stroke::new(1.0, colors.warning))
@@ -1583,6 +1614,33 @@ impl App {
                         .family(crate::ui::fonts::medium()),
                 );
                 ui.label(proposal);
+                egui::Grid::new(("endpoint-review", source))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label("");
+                        ui.strong(self.language.message("ui.endpoint-review-current"));
+                        ui.strong(self.language.message("ui.endpoint-review-proposed"));
+                        ui.end_row();
+                        for (i, key) in [
+                            "ui.endpoint-review-server",
+                            "ui.endpoint-review-port",
+                            "ui.endpoint-review-encryption",
+                            "ui.endpoint-review-auth",
+                            "ui.endpoint-review-user",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            ui.label(self.language.message(key));
+                            ui.label(current[i]);
+                            if proposed[i] != current[i] {
+                                ui.strong(proposed[i]);
+                            } else {
+                                ui.label(proposed[i]);
+                            }
+                            ui.end_row();
+                        }
+                    });
                 ui.label(
                     RichText::new(self.language.message("ui.endpoint-review-sign-in-again"))
                         .color(colors.warning),
