@@ -56,6 +56,7 @@ impl App {
                     Some(crate::workspace_location::WorkspaceAction::CreateNew(path));
             }
             if let Some(path) = self.state_path.clone()
+                && self.folder_opening.is_none()
                 && ui
                     .button(self.language.message("ui.workspace-open-folder"))
                     .clicked()

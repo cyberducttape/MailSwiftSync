@@ -534,19 +534,35 @@ pub(crate) fn startup_diagnostic_report(state_path: Option<&Path>, errors: &[&st
 
 /// The verdict of a request to show a folder, which may arrive later: an
 /// opener can take seconds to fail, and the window never waits for it.
-pub(crate) struct FolderOpening(std::sync::mpsc::Receiver<Result<(), String>>);
+pub(crate) struct FolderOpening(
+    std::sync::mpsc::Receiver<Result<(), String>>,
+    std::time::Instant,
+);
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl FolderOpening {
+    fn spawn(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        Self(receiver, std::time::Instant::now())
+    }
+
+    #[cfg(test)]
     fn finished(result: Result<(), String>) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel();
         let _ = sender.send(result);
-        Self(receiver)
+        Self(receiver, std::time::Instant::now())
     }
 
     /// `None` while the opener is still running; then its final verdict.
     pub(crate) fn poll(&self) -> Option<Result<(), String>> {
         match self.0.try_recv() {
             Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.1.elapsed() >= OPEN_TIMEOUT => {
+                Some(Err("folder opener timed out".into()))
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 Some(Err("the folder opener ended without a result".into()))
@@ -558,18 +574,28 @@ impl FolderOpening {
 /// Show the folder that contains `path` in the system file manager. The
 /// returned handle reports, when known, why it could not be opened.
 pub(crate) fn open_containing_folder(path: &Path) -> FolderOpening {
-    let folder = match path
-        .parent()
-        .ok_or_else(|| format!("{} has no containing folder", path.display()))
-        .and_then(|folder| std::path::absolute(folder).map_err(|error| error.to_string()))
-    {
-        Ok(folder) => folder,
-        Err(error) => return FolderOpening::finished(Err(error)),
-    };
-    if !folder.is_dir() {
-        return FolderOpening::finished(Err(format!("{} does not exist", folder.display())));
-    }
-    open_folder(&folder)
+    let path = path.to_owned();
+    let started = std::time::Instant::now();
+    FolderOpening::spawn(move || {
+        // Keep ownership even when the window times out on a disconnected mount.
+        #[cfg(not(test))]
+        static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(not(test))]
+        let _guard = ACTIVE
+            .try_lock()
+            .map_err(|_| "a folder is still opening".to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
+        let folder = std::path::absolute(parent).map_err(|error| error.to_string())?;
+        if !folder.is_dir() {
+            return Err(format!("{} does not exist", folder.display()));
+        }
+        if started.elapsed() >= OPEN_TIMEOUT {
+            return Err("folder opener timed out".into());
+        }
+        open_folder(&folder)
+    })
 }
 
 /// Windows: the shell opens the folder in Explorer. The path is passed as
@@ -577,7 +603,7 @@ pub(crate) fn open_containing_folder(path: &Path) -> FolderOpening {
 /// non-ASCII names need no quoting. `ShellExecuteW` hands the folder to
 /// Explorer and returns its verdict straight away.
 #[cfg(windows)]
-fn open_folder(folder: &Path) -> FolderOpening {
+fn open_folder(folder: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     let file: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
     let verb: Vec<u16> = "open\0".encode_utf16().collect();
@@ -594,58 +620,58 @@ fn open_folder(folder: &Path) -> FolderOpening {
         )
     };
     // ShellExecuteW reports success with a value greater than 32.
-    FolderOpening::finished(if result as isize > 32 {
+    if result as isize > 32 {
         Ok(())
     } else {
         Err(format!(
             "Windows could not open it (error {})",
             result as isize
         ))
-    })
+    }
 }
 
 /// macOS opens folders in Finder with `open`; other Unix desktops use
 /// `xdg-open`, which starts the file manager the person configured.
 #[cfg(not(windows))]
-fn open_folder(folder: &Path) -> FolderOpening {
+fn open_folder(folder: &Path) -> Result<(), String> {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    run_folder_opener(program, folder)
+    wait_for_opener(program, folder)
 }
 
-/// Start `program` with the folder as its only argument (no shell, no
-/// URL) and return at once. A worker waits for the opener to exit however
-/// long that takes, and a non-zero exit, which means no handler opened the
-/// folder, is reported then.
-#[cfg(not(windows))]
+#[cfg(all(test, not(windows)))]
 fn run_folder_opener(program: &str, folder: &Path) -> FolderOpening {
+    let program = program.to_owned();
+    let folder = folder.to_owned();
+    FolderOpening::spawn(move || wait_for_opener(&program, &folder))
+}
+
+#[cfg(not(windows))]
+fn wait_for_opener(program: &str, folder: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
-    let mut child = match Command::new(program)
+    let mut child = Command::new(program)
         .arg(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            return FolderOpening::finished(Err(format!("could not start {program}: {error}")));
+        .map_err(|error| format!("could not start {program}: {error}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait().map_err(|error| error.to_string())? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("{program} could not open it ({status})")),
+            None if started.elapsed() >= OPEN_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} timed out"));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
-    };
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let program = program.to_owned();
-    std::thread::spawn(move || {
-        let result = match child.wait() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("{program} could not open it ({status})")),
-            Err(error) => Err(error.to_string()),
-        };
-        let _ = sender.send(result);
-    });
-    FolderOpening(receiver)
+    }
 }
 
 /// Offer the other known workspaces; returns the ledger the person picked.
@@ -833,6 +859,7 @@ impl BootstrapFailureScreen {
                     request = Some(WorkspaceAction::CreateNew(path));
                 }
                 if let Some(path) = &self.state_path
+                    && self.folder_opening.is_none()
                     && ui
                         .button(language.text("ui.workspace-open-folder"))
                         .clicked()
@@ -1060,10 +1087,7 @@ mod tests {
             ))
             .join("state.db");
         let opening = open_containing_folder(&missing);
-        let error = opening
-            .poll()
-            .expect("a missing folder is known at once")
-            .unwrap_err();
+        let error = verdict(opening).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
         let text = folder_open_failure(UiLanguage::English, &missing, &error);
         assert!(
