@@ -188,11 +188,11 @@ pub(crate) struct MessageFetchBudget<'a> {
     pub(super) deadline: Instant,
     pub(super) cancel: &'a AtomicBool,
     verification_limits: bool,
-    /// When the budget started, and how much of it went to writing the
-    /// local verification stage, so a deadline failure says where the time
-    /// went (the local disk or the server) instead of only that it ran out.
     started: Instant,
-    storage_nanos: std::sync::atomic::AtomicU64,
+    reads: StageTime,
+    writes: StageTime,
+    network: StageTime,
+    parsing: StageTime,
 }
 
 /// Shared admission accounting for transient fetched pages on both sides of
@@ -609,25 +609,34 @@ impl StageMessageSink<'_> {
     }
 }
 
-impl<'a> MessageFetchBudget<'a> {
-    /// Count `elapsed` as time spent writing the local verification stage.
-    fn add_storage_time(&self, elapsed: Duration) {
-        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        self.storage_nanos
-            .fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
-    }
+#[derive(Default)]
+struct StageTime(std::sync::atomic::AtomicU64);
 
-    /// Where the time went: the total, and the part spent on local storage
-    /// (the rest was the server, the network and parsing).
-    pub(super) fn time_spent(&self) -> String {
-        let storage = Duration::from_nanos(
-            self.storage_nanos
-                .load(std::sync::atomic::Ordering::Relaxed),
+impl StageTime {
+    fn measure<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = operation();
+        self.0.fetch_add(
+            u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
         );
+        result
+    }
+    fn elapsed(&self) -> Duration {
+        Duration::from_nanos(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl<'a> MessageFetchBudget<'a> {
+    // Operations on concurrent connections can overlap in wall time.
+    pub(super) fn time_spent(&self) -> String {
         format!(
-            "(after {:.1} s, {:.1} s of it writing the local verification stage)",
+            "(wall {:.3} s, IMAP I/O {:.3} s, local stage reads {:.3} s, local stage writes {:.3} s, parsing and fingerprinting {:.3} s)",
             self.started.elapsed().as_secs_f64(),
-            storage.as_secs_f64()
+            self.network.elapsed().as_secs_f64(),
+            self.reads.elapsed().as_secs_f64(),
+            self.writes.elapsed().as_secs_f64(),
+            self.parsing.elapsed().as_secs_f64()
         )
     }
 
@@ -637,7 +646,10 @@ impl<'a> MessageFetchBudget<'a> {
             cancel,
             verification_limits: true,
             started: Instant::now(),
-            storage_nanos: std::sync::atomic::AtomicU64::new(0),
+            reads: Default::default(),
+            writes: Default::default(),
+            network: Default::default(),
+            parsing: Default::default(),
         }
     }
 
@@ -647,7 +659,10 @@ impl<'a> MessageFetchBudget<'a> {
             cancel,
             verification_limits: false,
             started: Instant::now(),
-            storage_nanos: std::sync::atomic::AtomicU64::new(0),
+            reads: Default::default(),
+            writes: Default::default(),
+            network: Default::default(),
+            parsing: Default::default(),
         }
     }
 
@@ -1657,11 +1672,13 @@ fn fetch_mailbox_with_existing_stream<S: Read + Write, C: MessageSink>(
                         host,
                     ));
                 }
-                let mut page_messages = parse_message_fetch_metadata_response_bytes_with_mailbox(
-                    &raw_response,
-                    std::sync::Arc::clone(&mailbox_context),
-                    Some(start_uidvalidity),
-                )?;
+                let mut page_messages = budget.parsing.measure(|| {
+                    parse_message_fetch_metadata_response_bytes_with_mailbox(
+                        &raw_response,
+                        std::sync::Arc::clone(&mailbox_context),
+                        Some(start_uidvalidity),
+                    )
+                })?;
                 validate_fetch_page_coverage(&page_messages, uid_page, host, mailbox)?;
                 if !matches!(start_modseq, Some(ModseqSnapshot::Tracked(_))) {
                     // Servers may send unsolicited FETCH updates. Never let an
@@ -1674,13 +1691,15 @@ fn fetch_mailbox_with_existing_stream<S: Read + Write, C: MessageSink>(
                 let body_page = match body_hash {
                     None => None,
                     Some(options) => {
-                        let mut prefixes = parse_message_fetch_body_prefixes_response_bytes(
-                            &raw_response,
-                            mailbox,
-                            Some(start_uidvalidity),
-                            options.max_body_bytes,
-                            Some(INLINE_BODY_BYTES),
-                        )?;
+                        let mut prefixes = budget.parsing.measure(|| {
+                            parse_message_fetch_body_prefixes_response_bytes(
+                                &raw_response,
+                                mailbox,
+                                Some(start_uidvalidity),
+                                options.max_body_bytes,
+                                Some(INLINE_BODY_BYTES),
+                            )
+                        })?;
                         options.budget.reserve(prefixes.total_bytes)?;
                         // Continue larger bodies in ranges, in UID order.
                         let mut unfinished = prefixes
@@ -1696,7 +1715,7 @@ fn fetch_mailbox_with_existing_stream<S: Read + Write, C: MessageSink>(
                                 budget,
                             )?;
                         }
-                        Some(prefixes.finish())
+                        Some(budget.parsing.measure(|| prefixes.finish()))
                     }
                 };
                 if let Some(body_page) = body_page.as_ref()
@@ -1878,17 +1897,20 @@ fn fetch_body_remainder<S: Read + Write>(
                 host,
             ));
         }
-        let chunk = parse_body_chunk_response(&response, mailbox, uid, origin, BODY_CHUNK_BYTES)
-            .map_err(|error| format!("{host}: folder {mailbox}: {error}"))?;
+        let chunk = budget.parsing.measure(|| {
+            parse_body_chunk_response(&response, mailbox, uid, origin, BODY_CHUNK_BYTES)
+                .map_err(|error| format!("{host}: folder {mailbox}: {error}"))
+        })?;
         drop(response);
-        extend_body(progress, &chunk, BODY_CHUNK_BYTES, options.max_body_bytes)?;
+        budget
+            .parsing
+            .measure(|| extend_body(progress, &chunk, BODY_CHUNK_BYTES, options.max_body_bytes))?;
         options.budget.reserve(chunk.len())?;
     }
     Ok(ranges)
 }
 
-/// A sink that counts the time its writes take against the budget, so a
-/// deadline can be attributed to local storage or to the server.
+/// Measure the stage operations separately from network and parsing.
 struct TimedSink<'s, 'b, C: MessageSink> {
     inner: &'s mut C,
     budget: &'s MessageFetchBudget<'b>,
@@ -1896,10 +1918,7 @@ struct TimedSink<'s, 'b, C: MessageSink> {
 
 impl<C: MessageSink> TimedSink<'_, '_, C> {
     fn timed<T>(&mut self, write: impl FnOnce(&mut C) -> T) -> T {
-        let started = Instant::now();
-        let result = write(self.inner);
-        self.budget.add_storage_time(started.elapsed());
-        result
+        self.budget.writes.measure(|| write(self.inner))
     }
 }
 
@@ -1936,10 +1955,9 @@ impl<C: MessageSink> MessageSink for TimedSink<'_, '_, C> {
         self.inner.has_durable_stage()
     }
     fn mailbox_len(&self, mailbox: &str, uidvalidity: u64) -> Result<u64, ImapError> {
-        let started = Instant::now();
-        let result = self.inner.mailbox_len(mailbox, uidvalidity);
-        self.budget.add_storage_time(started.elapsed());
-        result
+        self.budget
+            .reads
+            .measure(|| self.inner.mailbox_len(mailbox, uidvalidity))
     }
     fn begin_mailbox_scan(
         &mut self,
@@ -1953,14 +1971,18 @@ impl<C: MessageSink> MessageSink for TimedSink<'_, '_, C> {
         mailbox: &str,
         snapshot: crate::core::FolderSnapshot,
     ) -> Result<bool, ImapError> {
-        self.timed(|sink| sink.reuse_completed_mailbox(mailbox, snapshot))
+        self.budget
+            .reads
+            .measure(|| self.inner.reuse_completed_mailbox(mailbox, snapshot))
     }
     fn resume_mailbox_prefix(
         &mut self,
         mailbox: &str,
         snapshot: crate::core::FolderSnapshot,
     ) -> Result<Option<(u64, u64)>, ImapError> {
-        self.timed(|sink| sink.resume_mailbox_prefix(mailbox, snapshot))
+        self.budget
+            .reads
+            .measure(|| self.inner.resume_mailbox_prefix(mailbox, snapshot))
     }
     fn checkpoint_page(
         &mut self,
@@ -2903,19 +2925,49 @@ mod flag_tests;
 mod deadline_attribution_tests {
     use super::*;
 
-    /// A verification deadline says how much of the time went to writing the
-    /// local verification stage, so a slow disk is told apart from a slow
-    /// server.
     #[test]
-    fn a_deadline_failure_says_how_long_local_storage_took() {
+    fn slow_sink_consumes_the_deadline_and_separates_reads_from_writes() {
+        struct Slow;
+        impl MessageSink for Slow {
+            fn insert_batch(
+                &mut self,
+                _: &crate::core::ExtractedMessages,
+            ) -> Result<(), ImapError> {
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(())
+            }
+            fn rollback_mailbox(&mut self, _: &str) -> Result<(), ImapError> {
+                Ok(())
+            }
+            fn len(&self) -> usize {
+                0
+            }
+            fn mailbox_len(&self, _: &str, _: u64) -> Result<u64, ImapError> {
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(0)
+            }
+        }
         let cancelled = AtomicBool::new(false);
-        let budget = MessageFetchBudget::new(Duration::ZERO, &cancelled);
-        budget.add_storage_time(Duration::from_millis(2_500));
+        let budget = MessageFetchBudget::new(Duration::from_millis(20), &cancelled);
+        let mut sink = TimedSink {
+            inner: &mut Slow,
+            budget: &budget,
+        };
+        sink.mailbox_len("INBOX", 1).unwrap();
+        assert_eq!(budget.writes.elapsed(), Duration::ZERO);
+        sink.insert_batch(&Default::default()).unwrap();
+        assert!(budget.reads.elapsed() >= Duration::from_millis(5));
+        assert!(budget.writes.elapsed() >= Duration::from_millis(30));
         let error = budget.check().unwrap_err().to_string();
-        assert!(error.contains("execution deadline"), "{error}");
-        assert!(
-            error.contains("2.5 s of it writing the local verification stage"),
-            "{error}"
-        );
+        for field in [
+            "execution deadline",
+            "wall",
+            "IMAP I/O",
+            "local stage reads",
+            "local stage writes",
+            "parsing and fingerprinting",
+        ] {
+            assert!(error.contains(field), "{error}");
+        }
     }
 }

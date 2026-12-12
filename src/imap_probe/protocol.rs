@@ -34,7 +34,7 @@ pub(super) fn write_imap_command<S: Write>(
     let mut offset = 0;
     while offset < bytes.len() {
         budget.check()?;
-        match stream.write(&bytes[offset..]) {
+        match budget.network.measure(|| stream.write(&bytes[offset..])) {
             Ok(0) => {
                 return Err(ImapError::new(
                     ImapErrorKind::Connection,
@@ -105,7 +105,7 @@ pub(super) fn read_imap_tagged_with_budget<S: Read>(
                 format!("IMAP response for {tag} stalled for 15 seconds"),
             ));
         }
-        match stream.read(buffer) {
+        match budget.network.measure(|| stream.read(buffer)) {
             Ok(0) => return Err(closed_before(tag)),
             Ok(count) => {
                 no_progress_deadline = Instant::now() + Duration::from_secs(15);
@@ -171,7 +171,7 @@ pub(super) fn read_imap_tagged_bytes_with_budget<S: Read>(
                 format!("IMAP response for {tag} stalled for 15 seconds"),
             ));
         }
-        match stream.read(buffer) {
+        match budget.network.measure(|| stream.read(buffer)) {
             Ok(0) => return Err(closed_before(tag)),
             Ok(count) => {
                 no_progress_deadline = Instant::now() + Duration::from_secs(15);
