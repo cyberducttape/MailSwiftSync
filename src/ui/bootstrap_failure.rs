@@ -1238,13 +1238,11 @@ mod tests {
         );
         assert!(!ledger.exists());
         // Creating is still possible when asked for.
-        assert!(
-            crate::core::StateStore::open_with_mode(
-                &ledger,
-                crate::core::WorkspaceOpenMode::CreateIfMissing
-            )
-            .is_ok()
-        );
+        crate::core::StateStore::open_with_mode(
+            &ledger,
+            crate::core::WorkspaceOpenMode::CreateIfMissing,
+        )
+        .expect("explicitly creating the ledger after ExistingOnly refused it");
         assert!(ledger.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
