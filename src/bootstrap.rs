@@ -9,6 +9,19 @@ pub(crate) struct BootstrapFailure {
     pub(crate) durable: String,
     /// The SQLite error from opening the temporary in-memory store.
     pub(crate) temporary: String,
+    /// A workspace that may only be reopened has no ledger: nothing was
+    /// created, and no temporary workspace stands in for it.
+    pub(crate) ledger_missing: bool,
+}
+
+impl BootstrapFailure {
+    pub(crate) fn ledger_missing(path: &std::path::Path) -> Self {
+        Self {
+            durable: format!("Workspace ledger not found: {}", path.display()),
+            temporary: String::new(),
+            ledger_missing: true,
+        }
+    }
 }
 
 impl BootstrapFailure {
@@ -38,6 +51,7 @@ fn temporary_state_store(
         Err(error) => Err(BootstrapFailure {
             durable: warning,
             temporary: format!("SQLite in-memory store unavailable: {error}"),
+            ledger_missing: false,
         }),
     }
 }
@@ -66,13 +80,44 @@ impl App {
         state_override: Option<&std::path::Path>,
         project_id_override: Option<&str>,
     ) -> Result<Self, BootstrapFailure> {
+        Self::try_from_state_path_with_mode(
+            state_override,
+            project_id_override,
+            core::WorkspaceOpenMode::CreateIfMissing,
+        )
+    }
+
+    /// Open the workspace at `state_override` (or the one a normal launch
+    /// resolves). With `ExistingOnly` nothing is created: not the ledger,
+    /// not its folder; a ledger that is missing, or disappears while it is
+    /// being opened, is reported as missing instead of being replaced by a
+    /// temporary workspace. A remembered workspace resolved here is always
+    /// opened that way.
+    pub(crate) fn try_from_state_path_with_mode(
+        state_override: Option<&std::path::Path>,
+        project_id_override: Option<&str>,
+        mode: core::WorkspaceOpenMode,
+    ) -> Result<Self, BootstrapFailure> {
         let appearance = AppearancePreferences::load();
-        let state_path_result = match state_override {
-            Some(path) => Ok(path.to_owned()),
-            None => persistent_state_path(),
+        let (state_path_result, mode) = match state_override {
+            Some(path) => (Ok(path.to_owned()), mode),
+            None => match crate::storage_paths::persistent_state_path_with_source() {
+                Ok((path, crate::workspace_location::WorkspaceSource::Chosen)) => {
+                    (Ok(path), core::WorkspaceOpenMode::ExistingOnly)
+                }
+                Ok((path, _)) => (Ok(path), mode),
+                Err(error) => (Err(error), mode),
+            },
         };
+        let existing_only = mode == core::WorkspaceOpenMode::ExistingOnly;
         let path_error = state_path_result.as_ref().err().cloned();
         let state_path = state_path_result.ok();
+        if existing_only
+            && let Some(path) = state_path.as_deref()
+            && crate::workspace_location::ledger_is_missing(path)
+        {
+            return Err(BootstrapFailure::ledger_missing(path));
+        }
         let state_directory_error =
             state_path
                 .as_ref()
@@ -96,6 +141,11 @@ impl App {
                                 )),
                             }
                         }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound && existing_only => {
+                            // The folder vanished after the check above: it is
+                            // never recreated for a workspace used before.
+                            Some(format!("Workspace folder not found: {}: {e}", parent.display()))
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             // Parent does not exist. Create it and restrict permissions.
                             crate::credentials::ensure_private_directory(parent)
@@ -114,12 +164,20 @@ impl App {
             matches!(result, Err(crate::process::InstanceLockError::Busy(_)))
         });
         let (store, mut persistence_warning) = match (state_path.as_ref(), instance_lock.as_ref()) {
-            (Some(path), Some(Ok(_))) => match core::StateStore::open(path) {
+            (Some(path), Some(Ok(_))) => match core::StateStore::open_with_mode(path, mode) {
                 Ok(store) => (store, None),
+                Err(_) if existing_only && crate::workspace_location::ledger_is_missing(path) => {
+                    return Err(BootstrapFailure::ledger_missing(path));
+                }
                 Err(error) => {
                     temporary_state_store(error.to_string(), core::StateStore::in_memory)?
                 }
             },
+            (Some(path), Some(Err(_)))
+                if existing_only && crate::workspace_location::ledger_is_missing(path) =>
+            {
+                return Err(BootstrapFailure::ledger_missing(path));
+            }
             (_, Some(Err(error))) => {
                 temporary_state_store(error.to_string(), core::StateStore::in_memory)?
             }

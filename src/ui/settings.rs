@@ -18,9 +18,8 @@ pub(crate) enum SettingsAction {
 pub(crate) struct WorkspaceSummary<'a> {
     pub(crate) ledger: Option<&'a std::path::Path>,
     pub(crate) source: crate::workspace_location::WorkspaceSource,
-    /// Other workspaces with whether their ledger was found (`None`: not
-    /// checked yet).
-    pub(crate) choices: Vec<(&'a std::path::Path, Option<bool>)>,
+    /// Other workspaces with what is known about their ledger.
+    pub(crate) choices: Vec<(&'a std::path::Path, crate::workspace_location::Availability)>,
     /// Switching waits until no consequential background work is pending.
     pub(crate) can_switch: bool,
 }
@@ -53,7 +52,9 @@ fn workspace_rows(
         ui.horizontal_wrapped(|ui| {
             // A missing default location is created on first use; any other
             // workspace must still be there to be opened.
-            let openable = workspace.can_switch && (is_default || *available != Some(false));
+            use crate::workspace_location::Availability;
+            let openable =
+                workspace.can_switch && (is_default || *available != Availability::Missing);
             if ui
                 .add_enabled(openable, egui::Button::new(label))
                 .on_disabled_hover_text(language.message(if workspace.can_switch {
@@ -66,12 +67,20 @@ fn workspace_rows(
                 action = Some(SettingsAction::SwitchWorkspace(path.to_path_buf()));
             }
             let status = match available {
-                None => "ui.workspace-checking",
-                Some(true) => "ui.workspace-available",
-                Some(false) if is_default => "ui.workspace-default-new",
-                Some(false) => "ui.workspace-unavailable",
+                Availability::Checking => language.message("ui.workspace-checking").to_owned(),
+                Availability::Available => language.message("ui.workspace-available").to_owned(),
+                Availability::Missing if is_default => {
+                    language.message("ui.workspace-default-new").to_owned()
+                }
+                Availability::Missing => language.message("ui.workspace-unavailable").to_owned(),
+                Availability::NotResponding => {
+                    language.message("ui.workspace-not-responding").to_owned()
+                }
+                Availability::Unknown(error) => language
+                    .message("ui.workspace-check-failed")
+                    .replace("{error}", error),
             };
-            ui.label(RichText::new(language.message(status)).size(12.0));
+            ui.label(RichText::new(status).size(12.0));
             if !is_default
                 && ui
                     .small_button(language.message("ui.workspace-forget"))
@@ -344,7 +353,12 @@ impl App {
                 choices: self
                     .workspace_choices
                     .iter()
-                    .map(|path| (path.as_path(), self.workspace_availability.available(path)))
+                    .map(|path| {
+                        (
+                            path.as_path(),
+                            self.workspace_availability.availability(path),
+                        )
+                    })
                     .collect(),
                 can_switch,
             },
