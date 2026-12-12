@@ -49,7 +49,16 @@ pub(crate) struct OpeningScreen {
     language: UiLanguage,
     attempt: Attempt,
     started: std::time::Instant,
-    answered: std::sync::mpsc::Receiver<()>,
+    answered: std::sync::mpsc::Receiver<Box<StartupShell>>,
+    pending: Option<Box<dyn FnOnce() + Send>>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for OpeningScreen {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl OpeningScreen {
@@ -57,32 +66,76 @@ impl OpeningScreen {
     /// offers a way out.
     const SLOW: std::time::Duration = std::time::Duration::from_secs(2);
 
-    fn start(language: UiLanguage, attempt: Attempt, check: StorageCheck) -> Self {
-        let (sender, answered) = std::sync::mpsc::channel();
-        if let Some(path) = attempt.path.clone() {
-            // A check that never answers (a hung network mount) leaves only
-            // this thread waiting; the window stays responsive.
-            std::thread::spawn(move || {
-                check(&path);
-                let _ = sender.send(());
-            });
-        } else {
-            let _ = sender.send(());
-        }
-        Self {
+    fn start(
+        language: UiLanguage,
+        attempt: Attempt,
+        check: StorageCheck,
+        location: Option<WorkspaceLocationFile>,
+        environment: Option<OsString>,
+        previous: Option<Box<App>>,
+    ) -> Self {
+        let (sender, answered) = std::sync::mpsc::sync_channel(0);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let target = attempt.clone();
+        let work = move || {
+            // Reader shutdown, schema checks and migrations can all block.
+            drop(previous);
+            if let Some(path) = &target.path {
+                check(path);
+            }
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let (saved, problem) = location
+                .as_ref()
+                .map(WorkspaceLocationFile::load_checked)
+                .unwrap_or_default();
+            let mut opening = target.clone();
+            // Only the accepted result may change the next launch preference.
+            opening.remember = false;
+            let mut shell = StartupShell::open(opening, location, environment, &saved, problem);
+            shell.attempt = target;
+            shell.background = Some(check);
+            let _ = sender.send(Box::new(shell));
+        };
+        let mut screen = Self {
             language,
             attempt,
             started: std::time::Instant::now(),
             answered,
-        }
+            pending: Some(Box::new(work)),
+            cancelled,
+        };
+        screen.launch();
+        screen
     }
 
-    /// Whether the storage answered, so opening will not hang on it.
-    fn ready(&self) -> bool {
-        !matches!(
-            self.answered.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-        )
+    fn launch(&mut self) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        struct Permit;
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                ACTIVE.fetch_sub(1, Ordering::Release);
+            }
+        }
+        // An abandoned syscall keeps its slot. Only the current request
+        // waits for capacity, without allocating a waiting thread.
+        if self.pending.is_some()
+            && ACTIVE
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < 2).then_some(n + 1)
+                })
+                .is_ok()
+        {
+            let permit = Permit;
+            let work = self.pending.take().expect("pending workspace");
+            std::thread::spawn(move || {
+                let _permit = permit;
+                work();
+            });
+        }
     }
 
     fn slow(&self) -> bool {
@@ -257,6 +310,9 @@ impl StartupShell {
                 crate::ui::AppearancePreferences::load().language,
                 attempt.clone(),
                 check,
+                location.clone(),
+                environment.clone(),
+                None,
             )),
             location,
             environment,
@@ -265,30 +321,16 @@ impl StartupShell {
         }
     }
 
-    /// Once the storage answered, open the workspace (on this thread: the
-    /// storage just responded, so this no longer waits on a dead mount).
+    /// Poll without doing any ledger I/O on the rendering thread.
     pub(crate) fn advance_opening(&mut self) {
-        let StartupContents::Opening(screen) = &self.contents else {
+        let StartupContents::Opening(screen) = &mut self.contents else {
             return;
         };
-        if !screen.ready() {
-            return;
+        screen.launch();
+        if let Ok(shell) = screen.answered.try_recv() {
+            *self = *shell;
+            self.remember_opened();
         }
-        let attempt = screen.attempt.clone();
-        let (saved, problem) = self
-            .location
-            .as_ref()
-            .map(WorkspaceLocationFile::load_checked)
-            .unwrap_or_default();
-        let background = self.background;
-        *self = Self::open(
-            attempt,
-            self.location.clone(),
-            self.environment.clone(),
-            &saved,
-            problem,
-        );
-        self.background = background;
     }
 
     /// Open synchronously, for tests: the desktop app goes through
@@ -373,20 +415,6 @@ impl StartupShell {
                         );
                     app.set_status(message, crate::StatusSeverity::Warning);
                 }
-                // Remember a chosen workspace only once it opened durably:
-                // a temporary fallback must never become the next start.
-                if attempt.remember
-                    && app.persistence_available
-                    && let (Some(file), Some(path)) = (&location, attempt.path.as_deref())
-                    && let Err(error) =
-                        file.remember(path, crate::storage_paths::default_state_path().as_deref())
-                {
-                    let message = app
-                        .language
-                        .message("ui.workspace-not-remembered")
-                        .replace("{error}", &error);
-                    app.set_status(message, crate::StatusSeverity::Warning);
-                }
                 StartupContents::Running(Box::new(prepare(app)))
             }
             // The ledger disappeared after the check above (the storage was
@@ -410,23 +438,48 @@ impl StartupShell {
                 StartupContents::Failed(screen)
             }
         };
-        Self {
+        let mut shell = Self {
             contents,
             location,
             environment,
             attempt,
             background: None,
+        };
+        shell.remember_opened();
+        shell
+    }
+
+    fn remember_opened(&mut self) {
+        let attempt = &self.attempt;
+        let StartupContents::Running(app) = &mut self.contents else {
+            return;
+        };
+        // Remember a chosen workspace only once it opened durably:
+        // a temporary fallback must never become the next start.
+        if attempt.remember
+            && app.persistence_available
+            && let (Some(file), Some(path)) = (&self.location, attempt.path.as_deref())
+            && let Err(error) =
+                file.remember(path, crate::storage_paths::default_state_path().as_deref())
+        {
+            let message = app
+                .language
+                .message("ui.workspace-not-remembered")
+                .replace("{error}", &error);
+            app.set_status(message, crate::StatusSeverity::Warning);
         }
     }
 
     /// Replace the current contents with a fresh start. The old workspace is
     /// dropped first so it releases its instance lock on the ledger.
     fn restart(&mut self, action: WorkspaceAction) {
-        let previous = std::mem::replace(
+        let mut previous = std::mem::replace(
             &mut self.contents,
             StartupContents::Failed(BootstrapFailureScreen::placeholder()),
         );
-        drop(previous);
+        if let StartupContents::Running(app) = &mut previous {
+            app.cancel_all_autoconfig_lookups();
+        }
         let (saved, problem) = self
             .location
             .as_ref()
@@ -439,9 +492,16 @@ impl StartupShell {
                 crate::ui::AppearancePreferences::load().language,
                 attempt,
                 check,
+                self.location.clone(),
+                self.environment.clone(),
+                match previous {
+                    StartupContents::Running(app) => Some(app),
+                    _ => None,
+                },
             ));
             return;
         }
+        drop(previous);
         *self = Self::open(
             attempt,
             self.location.clone(),
@@ -1238,13 +1298,11 @@ mod tests {
         );
         assert!(!ledger.exists());
         // Creating is still possible when asked for.
-        assert!(
-            crate::core::StateStore::open_with_mode(
-                &ledger,
-                crate::core::WorkspaceOpenMode::CreateIfMissing
-            )
-            .is_ok()
-        );
+        crate::core::StateStore::open_with_mode(
+            &ledger,
+            crate::core::WorkspaceOpenMode::CreateIfMissing,
+        )
+        .expect("explicitly creating the ledger after ExistingOnly refused it");
         assert!(ledger.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1389,6 +1447,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// MSS-1211-07: switching workspace cancels the old workspace's lookup
+    /// workers, and the worker limit is shared with the new workspace, so
+    /// switching back and forth cannot pile up lookup threads.
+    #[test]
+    fn a_workspace_switch_cancels_lookups_and_keeps_the_worker_limit() {
+        let (root, _, location) = remembered_workspace("switch-lookups");
+        let mut shell = StartupShell::start_with(None, Some(location.clone()), None);
+        let slots = crate::mail_autoconfig::LookupSlots::default();
+        let control = crate::mail_autoconfig::LookupControl::default();
+        // Two workers of the old workspace, played by the test: each holds
+        // a slot until it ends.
+        let held = (0..crate::mail_autoconfig::MAX_ACTIVE_LOOKUPS)
+            .map(|_| slots.try_acquire().unwrap())
+            .collect::<Vec<_>>();
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the remembered workspace must open");
+        };
+        app.autoconfig_slots = slots.clone();
+        app.form.profile.source_user = "person@example.org".into();
+        app.autoconfig_requests[0] =
+            Some(app.autoconfig_identity(true, "example.org", "before-switch"));
+        app.autoconfig_controls[0] = Some(control.clone());
+
+        shell.restart(WorkspaceAction::RetryCurrent);
+        assert!(control.is_cancelled(), "the old worker is told to stop");
+
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the workspace must open again");
+        };
+        app.autoconfig_slots = slots.clone();
+        app.form.profile.source_user = "person@example.org".into();
+        app.start_autoconfig_lookup(true, "example.org".into());
+        assert!(
+            app.autoconfig_receivers[0].is_none(),
+            "no new worker while the old ones still hold every slot"
+        );
+        drop(held);
+        assert_eq!(slots.active(), 0);
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// MSS-1211-04: a damaged saved choice opens the default workspace with
     /// a warning naming the file, never silently.
     #[test]
@@ -1489,6 +1589,8 @@ mod tests {
                 .checked_sub(OpeningScreen::SLOW * 2)
                 .unwrap(),
             answered: std::sync::mpsc::channel().1,
+            pending: None,
+            cancelled: Default::default(),
         };
         let context = crate::ui::styled_test_context();
         context.enable_accesskit();

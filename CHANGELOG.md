@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Cancelling a mail settings lookup now stops its worker before its next
+  HTTPS request and between response chunks, instead of only discarding the
+  result. Until that worker has ended, the account card shows **Stopping the
+  previous lookup…** and does not start another, and at most two lookup
+  workers run at once, so repeatedly starting and cancelling no longer piles
+  up network threads. A request already under way still ends within its
+  8-second connect and 15-second total timeouts. The two-worker limit is
+  shared by every workspace the application opens, and switching workspace
+  tells the old workspace's lookups to stop, so switching back and forth
+  cannot get around it either.
 - Reopening a workspace used before can no longer create an empty ledger
   even if its storage is disconnected at the very moment it is opened: the
   ledger is opened without SQLite's create flag and its folder is never
