@@ -522,6 +522,25 @@ fn first_captured_line(output: Option<&CapturedOutput>) -> Option<String> {
         .map(|line| line.trim().to_owned())
 }
 
+/// Mark the database check blocked with `detail`, for a ledger location
+/// that could not be resolved (such as a remembered workspace that is gone).
+pub(crate) fn block_database(report: &mut DoctorReport, detail: String) {
+    let check = DoctorCheck {
+        name: "database",
+        status: "blocked",
+        detail,
+    };
+    match report
+        .checks
+        .iter_mut()
+        .find(|check| check.name == "database")
+    {
+        Some(existing) => *existing = check,
+        None => report.checks.push(check),
+    }
+    report.overall = "blocked";
+}
+
 fn check_state_path(path: Option<&Path>) -> DoctorCheck {
     let Some(path) = path else {
         return DoctorCheck {

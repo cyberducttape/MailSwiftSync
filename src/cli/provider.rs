@@ -255,12 +255,20 @@ pub(super) fn doctor_command(mut arguments: std::env::ArgsOs) -> eframe::Result<
     }
     // Without an argument, check the ledger the desktop app itself uses,
     // once it exists; before the first launch there is nothing to inspect.
-    let state = state.or_else(|| {
-        crate::storage_paths::persistent_state_path()
-            .ok()
-            .filter(|path| path.exists())
+    let mut resolution_error = None;
+    let state = state.or_else(|| match crate::storage_paths::persistent_state_path() {
+        Ok(path) => Some(path).filter(|path| path.exists()),
+        Err(error) => {
+            resolution_error = Some(error);
+            None
+        }
     });
-    let report = crate::doctor::run(state.as_deref(), connect);
+    let mut report = crate::doctor::run(state.as_deref(), connect);
+    // A remembered workspace whose storage is gone is a blocker, not "no
+    // ledger yet": a run now would not find the migration history.
+    if let Some(error) = resolution_error {
+        crate::doctor::block_database(&mut report, error);
+    }
     // People reading a terminal get a checklist; pipes and scripts keep the
     // JSON report, which `--json` also forces.
     if !json && std::io::stdout().is_terminal() {

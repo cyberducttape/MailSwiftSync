@@ -42,6 +42,7 @@ mod verification;
 mod webhook;
 #[cfg(windows)]
 mod windows_private;
+mod workspace_location;
 
 #[cfg(test)]
 use atomic_artifact::write_private_atomic;

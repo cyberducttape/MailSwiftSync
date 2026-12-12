@@ -2,13 +2,65 @@
 
 ## Unreleased
 
-- When an account already has a typed password or a saved sign-in, a
-  server found by the mail settings lookup, a suggested server or provider,
-  or a suggested user name is no longer applied straight away. The account
-  card shows the new settings and explains that using them signs the
-  account out, with **Use these settings and sign in again** and **Keep
-  current settings**. A password is still never reused for a changed server;
-  previously it was cleared first and the status line said so afterwards.
+- Reopening a workspace used before can no longer create an empty ledger
+  even if its storage is disconnected at the very moment it is opened: the
+  ledger is opened without SQLite's create flag and its folder is never
+  recreated, and a ledger that disappears during opening shows **Workspace
+  not found** instead of a temporary workspace. Command-line commands open
+  a remembered workspace the same way.
+- Opening a workspace no longer freezes the window when its storage does
+  not answer (a stalled network share or drive). The window shows
+  **Opening the workspace…**, and after two seconds explains that the
+  storage may be disconnected and offers the default workspace, another
+  folder, or closing MailSwiftSync.
+- A saved workspace choice that is damaged, unreadable or oversized is no
+  longer treated like a first launch. The desktop app opens the default
+  workspace with a warning that names the file and says that earlier
+  workspaces are not deleted; command-line commands refuse to guess and
+  `doctor` reports the problem. A damaged file is kept as
+  `workspace.toml.damaged` when a new choice is saved.
+- Settings checks each listed workspace separately, so one unresponsive
+  share no longer leaves every entry at **Checking…**; it is shown as **Not
+  responding** instead of with an outdated answer, and a check that failed
+  for another reason says why.
+- A workspace chosen with **Use another folder…** after MailSwiftSync could
+  not open its usual one now opens again at the next normal start, instead
+  of the original location (which made the new workspace's migrations seem
+  to have disappeared). It is remembered only once it opened durably, never
+  for a temporary session. Settings shows the open workspace ledger and
+  where its location came from, and Settings and the recovery screens list
+  other recent workspaces and the default one to switch back to.
+  `MAILSWIFTSYNC_STATE_PATH` still takes precedence, and no ledger is moved,
+  reset or deleted.
+- When the remembered workspace's ledger is missing, for example because
+  its external drive or network share is not mounted, MailSwiftSync shows
+  **Workspace not found** and creates nothing there, instead of quietly
+  starting an empty ledger that made the migration history seem lost.
+  **Try again** opens it once the storage is back, and starting a new,
+  empty workspace in its place is a separate, explicit choice. Command-line
+  commands refuse the missing workspace too, and `doctor` reports it as
+  blocked.
+- Switching workspace now waits for every task whose result would be lost
+  (a migration, sign-in, connection test, credential-store operation,
+  engine setup, bulk import or report export), and a refused switch is
+  never carried out later by surprise.
+- While `MAILSWIFTSYNC_STATE_PATH` is set, a workspace opened from the
+  recovery screens or Settings is used for that session only and Settings
+  says so. Retrying the environment's workspace no longer records it as a
+  chosen one.
+- Settings can now open or create a workspace in any folder (**Use another
+  folder…**), shows whether each listed workspace's ledger is available,
+  and can remove an entry from the list without touching its data.
+- The remembered workspace list is rejected, not truncated, when it is
+  larger than 16 KiB, and a list that large is never written.
+- **Open workspace folder** (startup recovery and the temporary-workspace
+  warning) now asks the system file manager to open the folder itself:
+  Explorer through the Windows shell, Finder through `open` on macOS, and
+  the configured file manager through `xdg-open` elsewhere. The path is
+  passed unchanged, so spaces, commas, `%`, `#`, `?` and non-ASCII names
+  work. Previously a hand-made `file://` address was given to the web
+  browser opener and could point elsewhere or nowhere. When the folder
+  cannot be opened, the status line says why and where the folder is.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong
@@ -41,6 +93,13 @@
   platform, ledger path and errors; no credentials). Recovery never resets,
   moves or deletes the existing ledger, and restarting waits until no
   migration runs.
+- When an account already has a typed password or a saved sign-in, a
+  server found by the mail settings lookup, a suggested server or provider,
+  or a suggested user name is no longer applied straight away. The account
+  card shows the new settings and explains that using them signs the
+  account out, with **Use these settings and sign in again** and **Keep
+  current settings**. A password is still never reused for a changed server;
+  previously it was cleared first and the status line said so afterwards.
 - Each account card has its own mail settings lookup, so a slow lookup for
   one account no longer blocks the other. A pending lookup shows what it is
   looking up and a Cancel button.
