@@ -63,8 +63,10 @@ jobs:
       - name: Start a disposable Dovecot IMAPS server
         run: |
           set -eu
-          sudo apt-get update
-          sudo apt-get install --yes dovecot-imapd
+          # Use only the hosted Ubuntu 24.04 image's official archive.
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install --yes dovecot-imapd
           sudo systemctl stop dovecot || true
           # Dovecot's unprivileged auth process reads the lab's passwd file,
           # so the lab must not live under the runner's 0750 home directory.

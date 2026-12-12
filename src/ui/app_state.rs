@@ -261,6 +261,14 @@ pub(crate) struct App {
     /// edit are stale even when the account is later changed back. A lookup
     /// is pending exactly while its request is set.
     pub(crate) autoconfig_requests: [Option<AutoconfigRequest>; 2],
+    /// A server or user-name change waiting for review because the account
+    /// already has credentials (0 = source).
+    pub(crate) endpoint_reviews: [Option<EndpointReview>; 2],
+    /// Each account's most recent lookup worker, kept after Cancel until the
+    /// worker has really ended so a new lookup waits for it.
+    pub(crate) autoconfig_controls: [Option<crate::mail_autoconfig::LookupControl>; 2],
+    /// Bounds how many lookup workers run at once.
+    pub(crate) autoconfig_slots: crate::mail_autoconfig::LookupSlots,
     /// Keyring IDs created by the account card's "Remember" button (0 =
     /// source) while their store is pending, so a failed store can remove
     /// the reference again and say the password is kept for this session.
@@ -968,6 +976,8 @@ impl App {
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
             || self.autoconfig_receivers.iter().any(Option::is_some)
+            || self.autoconfig_stopping(true)
+            || self.autoconfig_stopping(false)
             || self
                 .run_telemetry
                 .has_live_countdowns(std::time::Instant::now())
@@ -1092,6 +1102,39 @@ pub(crate) struct AutoconfigRequest {
     pub(crate) email_domain: String,
     pub(crate) lookup_domain: String,
     pub(crate) account_generation: u64,
+}
+
+/// A change to an account's server or user name that would sign the account
+/// out, held until the person reviews it on the account card. Credentials
+/// are never carried over to a changed endpoint, so the review says that
+/// using the change means signing in again.
+#[derive(Clone, Debug)]
+pub(crate) struct EndpointReview {
+    pub(crate) change: EndpointChange,
+    /// The account as it was when the change was proposed; any edit since
+    /// then makes the proposal stale.
+    pub(crate) account_generation: u64,
+    pub(crate) account_fingerprint: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum EndpointChange {
+    /// Settings the domain published, found by the mail settings lookup.
+    Discovered {
+        domain: String,
+        found: crate::mail_autoconfig::DiscoveredImap,
+        project_id: Option<String>,
+        address: String,
+    },
+    /// The `imap.<domain>` server suggested from the address.
+    Host(String),
+    /// A known provider's settings suggested from the address.
+    Preset {
+        preset: crate::ProviderPreset,
+        auth: Option<&'static str>,
+    },
+    /// The login name the provider's settings suggest.
+    Username(String),
 }
 
 /// A discovered login name that can only be applied to the account identity
