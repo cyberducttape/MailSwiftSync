@@ -12,7 +12,8 @@ use super::UiLanguage;
 use crate::App;
 use crate::bootstrap::BootstrapFailure;
 use crate::workspace_location::{
-    SavedWorkspaces, WorkspaceAction, WorkspaceLocationFile, WorkspaceSource, ledger_is_missing,
+    PreferenceProblem, SavedWorkspaces, WorkspaceAction, WorkspaceLocationFile, WorkspaceSource,
+    ledger_is_missing,
 };
 use eframe::egui;
 use std::ffi::OsString;
@@ -28,11 +29,116 @@ pub(crate) struct StartupShell {
     environment: Option<OsString>,
     /// What this start tried to open, for Try again.
     attempt: Attempt,
+    /// Check the workspace's storage on a worker before opening it, so a
+    /// disconnected share cannot freeze the window (the desktop app); unit
+    /// tests open synchronously.
+    background: Option<StorageCheck>,
 }
+
+/// How the workspace's storage is touched before it is opened.
+type StorageCheck = fn(&Path);
 
 pub(crate) enum StartupContents {
     Running(Box<App>),
     Failed(BootstrapFailureScreen),
+    Opening(OpeningScreen),
+}
+
+/// Shown while the workspace's storage is checked on a worker thread.
+pub(crate) struct OpeningScreen {
+    language: UiLanguage,
+    attempt: Attempt,
+    started: std::time::Instant,
+    answered: std::sync::mpsc::Receiver<()>,
+}
+
+impl OpeningScreen {
+    /// After this long the screen says the storage may be disconnected and
+    /// offers a way out.
+    const SLOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn start(language: UiLanguage, attempt: Attempt, check: StorageCheck) -> Self {
+        let (sender, answered) = std::sync::mpsc::channel();
+        if let Some(path) = attempt.path.clone() {
+            // A check that never answers (a hung network mount) leaves only
+            // this thread waiting; the window stays responsive.
+            std::thread::spawn(move || {
+                check(&path);
+                let _ = sender.send(());
+            });
+        } else {
+            let _ = sender.send(());
+        }
+        Self {
+            language,
+            attempt,
+            started: std::time::Instant::now(),
+            answered,
+        }
+    }
+
+    /// Whether the storage answered, so opening will not hang on it.
+    fn ready(&self) -> bool {
+        !matches!(
+            self.answered.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        )
+    }
+
+    fn slow(&self) -> bool {
+        self.started.elapsed() >= Self::SLOW
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) -> Option<WorkspaceAction> {
+        let language = self.language;
+        let mut request = None;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.heading(language.message("ui.workspace-opening"));
+            });
+            if let Some(path) = &self.attempt.path {
+                ui.monospace(path.display().to_string());
+            }
+            if self.slow() {
+                ui.add_space(8.0);
+                ui.label(language.message("ui.workspace-opening-slow"));
+                ui.horizontal_wrapped(|ui| {
+                    if crate::ui::primary_button(
+                        ui,
+                        language.message("ui.workspace-opening-default"),
+                    )
+                    .clicked()
+                    {
+                        request = Some(WorkspaceAction::ReturnToDefault);
+                    }
+                    if ui
+                        .button(language.text("ui.workspace-choose-folder"))
+                        .clicked()
+                        && let Some(path) = choose_workspace_folder()
+                    {
+                        request = Some(WorkspaceAction::CreateNew(path));
+                    }
+                    if ui
+                        .button(language.text("ui.bootstrap-failure-close"))
+                        .clicked()
+                    {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            }
+        });
+        request
+    }
+}
+
+/// Touch the workspace's storage the way opening it will: the folder and
+/// the ledger. Only its completion matters, not the answer.
+fn touch_storage(ledger: &Path) {
+    if let Some(folder) = ledger.parent() {
+        let _ = std::fs::symlink_metadata(folder);
+    }
+    let _ = std::fs::symlink_metadata(ledger);
 }
 
 /// One attempt to open a workspace, with where it came from.
@@ -121,28 +227,88 @@ impl StartupShell {
     /// Open the workspace a normal launch opens: `MAILSWIFTSYNC_STATE_PATH`,
     /// the remembered choice, or the default.
     pub(crate) fn start() -> Self {
-        Self::start_with(
+        Self::start_in_background(
             None,
             WorkspaceLocationFile::user(),
             std::env::var_os("MAILSWIFTSYNC_STATE_PATH"),
+            touch_storage,
         )
     }
 
-    pub(crate) fn start_with(
+    /// Like [`StartupShell::start_with`], but the workspace's storage is
+    /// checked on a worker first (`check`), and every later reopen too.
+    pub(crate) fn start_in_background(
         action: Option<WorkspaceAction>,
         location: Option<WorkspaceLocationFile>,
         environment: Option<OsString>,
+        check: StorageCheck,
     ) -> Self {
-        let saved = location
+        let (saved, _) = location
             .as_ref()
-            .map(WorkspaceLocationFile::load)
+            .map(WorkspaceLocationFile::load_checked)
             .unwrap_or_default();
         let normal = Attempt::normal(environment.clone(), &saved);
         let attempt = match action {
             None => normal,
             Some(action) => Attempt::interactive(action, &normal, environment.clone(), &saved),
         };
-        Self::open(attempt, location, environment, &saved)
+        Self {
+            contents: StartupContents::Opening(OpeningScreen::start(
+                crate::ui::AppearancePreferences::load().language,
+                attempt.clone(),
+                check,
+            )),
+            location,
+            environment,
+            attempt,
+            background: Some(check),
+        }
+    }
+
+    /// Once the storage answered, open the workspace (on this thread: the
+    /// storage just responded, so this no longer waits on a dead mount).
+    pub(crate) fn advance_opening(&mut self) {
+        let StartupContents::Opening(screen) = &self.contents else {
+            return;
+        };
+        if !screen.ready() {
+            return;
+        }
+        let attempt = screen.attempt.clone();
+        let (saved, problem) = self
+            .location
+            .as_ref()
+            .map(WorkspaceLocationFile::load_checked)
+            .unwrap_or_default();
+        let background = self.background;
+        *self = Self::open(
+            attempt,
+            self.location.clone(),
+            self.environment.clone(),
+            &saved,
+            problem,
+        );
+        self.background = background;
+    }
+
+    /// Open synchronously, for tests: the desktop app goes through
+    /// [`StartupShell::start_in_background`].
+    #[cfg(test)]
+    pub(crate) fn start_with(
+        action: Option<WorkspaceAction>,
+        location: Option<WorkspaceLocationFile>,
+        environment: Option<OsString>,
+    ) -> Self {
+        let (saved, problem) = location
+            .as_ref()
+            .map(WorkspaceLocationFile::load_checked)
+            .unwrap_or_default();
+        let normal = Attempt::normal(environment.clone(), &saved);
+        let attempt = match action {
+            None => normal,
+            Some(action) => Attempt::interactive(action, &normal, environment.clone(), &saved),
+        };
+        Self::open(attempt, location, environment, &saved, problem)
     }
 
     fn open(
@@ -150,6 +316,7 @@ impl StartupShell {
         location: Option<WorkspaceLocationFile>,
         environment: Option<OsString>,
         saved: &SavedWorkspaces,
+        problem: Option<PreferenceProblem>,
     ) -> Self {
         let mut choices = saved.recent.clone();
         choices.extend(crate::storage_paths::default_state_path());
@@ -176,13 +343,36 @@ impl StartupShell {
                 location,
                 environment,
                 attempt,
+                background: None,
             };
         }
-        let contents = match App::try_from_state_path(attempt.path.as_deref()) {
+        let mode = if attempt.must_exist {
+            crate::core::WorkspaceOpenMode::ExistingOnly
+        } else {
+            crate::core::WorkspaceOpenMode::CreateIfMissing
+        };
+        let contents = match App::try_from_state_path_with_mode(attempt.path.as_deref(), None, mode)
+        {
             Ok(mut app) => {
                 app.workspace_source = attempt.source;
                 app.workspace_choices = unique;
                 app.workspace_location = location.clone();
+                // The saved choice exists but could not be used, so this is
+                // the default workspace: say so, rather than let it look as
+                // if every earlier migration had disappeared.
+                if environment.is_none()
+                    && let (Some(problem), Some(file)) = (&problem, &location)
+                {
+                    let message = app
+                        .language
+                        .message("ui.workspace-preference-problem")
+                        .replace("{file}", &file.path().display().to_string())
+                        .replace(
+                            "{problem}",
+                            &describe_preference_problem(app.language, problem),
+                        );
+                    app.set_status(message, crate::StatusSeverity::Warning);
+                }
                 // Remember a chosen workspace only once it opened durably:
                 // a temporary fallback must never become the next start.
                 if attempt.remember
@@ -198,6 +388,16 @@ impl StartupShell {
                     app.set_status(message, crate::StatusSeverity::Warning);
                 }
                 StartupContents::Running(Box::new(prepare(app)))
+            }
+            // The ledger disappeared after the check above (the storage was
+            // disconnected meanwhile): the same screen, nothing created.
+            Err(failure) if failure.ledger_missing => {
+                let mut screen = BootstrapFailureScreen::missing(
+                    crate::ui::AppearancePreferences::load().language,
+                    attempt.path.clone().unwrap_or_default(),
+                );
+                screen.workspace_choices = unique;
+                StartupContents::Failed(screen)
             }
             Err(failure) => {
                 eprintln!("{failure}");
@@ -215,6 +415,7 @@ impl StartupShell {
             location,
             environment,
             attempt,
+            background: None,
         }
     }
 
@@ -226,18 +427,44 @@ impl StartupShell {
             StartupContents::Failed(BootstrapFailureScreen::placeholder()),
         );
         drop(previous);
-        let saved = self
+        let (saved, problem) = self
             .location
             .as_ref()
-            .map(WorkspaceLocationFile::load)
+            .map(WorkspaceLocationFile::load_checked)
             .unwrap_or_default();
         let attempt = Attempt::interactive(action, &self.attempt, self.environment.clone(), &saved);
+        if let Some(check) = self.background {
+            self.attempt = attempt.clone();
+            self.contents = StartupContents::Opening(OpeningScreen::start(
+                crate::ui::AppearancePreferences::load().language,
+                attempt,
+                check,
+            ));
+            return;
+        }
         *self = Self::open(
             attempt,
             self.location.clone(),
             self.environment.clone(),
             &saved,
+            problem,
         );
+    }
+}
+
+/// Why the saved workspace choice could not be used, in the person's
+/// language (the underlying error is the operating system's text).
+fn describe_preference_problem(language: UiLanguage, problem: &PreferenceProblem) -> String {
+    match problem {
+        PreferenceProblem::Unreadable(error) => language
+            .message("ui.workspace-preference-unreadable")
+            .replace("{error}", error),
+        PreferenceProblem::Invalid(error) => language
+            .message("ui.workspace-preference-invalid")
+            .replace("{error}", error),
+        PreferenceProblem::Oversized => language
+            .message("ui.workspace-preference-oversized")
+            .to_owned(),
     }
 }
 
@@ -251,8 +478,14 @@ fn prepare(mut app: App) -> App {
 
 impl eframe::App for StartupShell {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if let StartupContents::Running(app) = &mut self.contents {
-            app.logic(ctx, frame);
+        self.advance_opening();
+        match &mut self.contents {
+            StartupContents::Running(app) => app.logic(ctx, frame),
+            // Keep checking whether the storage answered.
+            StartupContents::Opening(_) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            StartupContents::Failed(_) => {}
         }
     }
 
@@ -263,6 +496,7 @@ impl eframe::App for StartupShell {
                 app.take_workspace_restart_request()
             }
             StartupContents::Failed(screen) => screen.show(ui),
+            StartupContents::Opening(screen) => screen.show(ui),
         };
         if let Some(action) = request {
             self.restart(action);
@@ -477,10 +711,7 @@ impl BootstrapFailureScreen {
     /// The screen for a workspace used before whose ledger is gone.
     pub(crate) fn missing(language: UiLanguage, state_path: PathBuf) -> Self {
         let mut screen = Self::new(
-            BootstrapFailure {
-                durable: format!("Workspace ledger not found: {}", state_path.display()),
-                temporary: String::new(),
-            },
+            BootstrapFailure::ledger_missing(&state_path),
             language,
             Some(state_path),
         );
@@ -493,6 +724,7 @@ impl BootstrapFailureScreen {
             BootstrapFailure {
                 durable: String::new(),
                 temporary: String::new(),
+                ledger_missing: false,
             },
             UiLanguage::English,
             None,
@@ -614,6 +846,7 @@ mod tests {
             BootstrapFailure {
                 durable: "Persistent SQLite state unavailable: disk I/O error".into(),
                 temporary: "SQLite in-memory store unavailable: out of memory".into(),
+                ledger_missing: false,
             },
             UiLanguage::English,
             Some(PathBuf::from(
@@ -955,6 +1188,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// MSS-1211-02: the ledger disappears between the shell's check and
+    /// the open (storage disconnected at that moment). The open itself must
+    /// refuse to create anything: here the check is skipped entirely and
+    /// bootstrap is called directly in ExistingOnly mode.
+    #[test]
+    fn opening_an_existing_only_workspace_never_creates_a_ledger_or_folder() {
+        let (root, ledger, _) = remembered_workspace("existing-only");
+        let workspace_folder = ledger.parent().unwrap().to_owned();
+
+        // The ledger file is gone but its folder is still there.
+        eventually(|| std::fs::remove_file(&ledger));
+        let failure = App::try_from_state_path_with_mode(
+            Some(&ledger),
+            None,
+            crate::core::WorkspaceOpenMode::ExistingOnly,
+        )
+        .err()
+        .expect("a missing ledger is not opened");
+        assert!(failure.ledger_missing, "{failure}");
+        assert!(!ledger.exists(), "no empty ledger was created");
+
+        // The whole folder is gone (the drive was unmounted).
+        eventually(|| std::fs::remove_dir_all(&workspace_folder));
+        let failure = App::try_from_state_path_with_mode(
+            Some(&ledger),
+            None,
+            crate::core::WorkspaceOpenMode::ExistingOnly,
+        )
+        .err()
+        .expect("a missing workspace is not opened");
+        assert!(failure.ledger_missing, "{failure}");
+        assert!(!workspace_folder.exists(), "its folder was not recreated");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The database layer on its own: without SQLITE_OPEN_CREATE a missing
+    /// ledger fails to open, whatever happened before.
+    #[test]
+    fn the_state_store_refuses_to_create_an_existing_only_ledger() {
+        let (root, ledger, _) = remembered_workspace("store-existing-only");
+        eventually(|| std::fs::remove_file(&ledger));
+        assert!(
+            crate::core::StateStore::open_with_mode(
+                &ledger,
+                crate::core::WorkspaceOpenMode::ExistingOnly
+            )
+            .is_err()
+        );
+        assert!(!ledger.exists());
+        // Creating is still possible when asked for.
+        assert!(
+            crate::core::StateStore::open_with_mode(
+                &ledger,
+                crate::core::WorkspaceOpenMode::CreateIfMissing
+            )
+            .is_ok()
+        );
+        assert!(ledger.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Once the storage is back, Try again opens the original ledger.
     #[test]
     fn a_remembered_workspace_opens_again_once_its_storage_returns() {
@@ -1093,6 +1387,145 @@ mod tests {
         );
         drop(app);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// MSS-1211-04: a damaged saved choice opens the default workspace with
+    /// a warning naming the file, never silently.
+    #[test]
+    fn a_damaged_saved_choice_is_announced_when_the_default_opens() {
+        let (root, _, location) = remembered_workspace("damaged-choice");
+        std::fs::write(location.path(), "current = [damaged").unwrap();
+        let shell = StartupShell::start_with(None, Some(location.clone()), None);
+        if let StartupContents::Running(app) = &shell.contents {
+            assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+            assert!(
+                app.status
+                    .text
+                    .contains(&location.path().display().to_string()),
+                "{}",
+                app.status.text
+            );
+            let damaged = UiLanguage::English
+                .message("ui.workspace-preference-invalid")
+                .split('{')
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned();
+            assert!(app.status.text.contains(&damaged), "{}", app.status.text);
+        }
+        // Whether the default location could open here or not, the damaged
+        // file is left for the person to inspect.
+        assert!(location.path().exists());
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// MSS-1211-03: a workspace whose storage does not answer (a hung
+    /// network share) must not freeze the window. Opening waits on a worker;
+    /// meanwhile another workspace can be chosen, and nothing is created at
+    /// the unresponsive location.
+    #[test]
+    fn a_hung_storage_check_keeps_the_window_responsive() {
+        static RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn check(path: &Path) {
+            if path.to_string_lossy().contains("hung-share") {
+                while !RELEASE.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        let (root, remembered, location) = remembered_workspace("hung-storage");
+        let hung = workspace_in_folder(&root.join("hung-share"));
+        let mut shell = StartupShell::start_in_background(
+            Some(WorkspaceAction::CreateNew(hung.clone())),
+            Some(location.clone()),
+            None,
+            check,
+        );
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            shell.advance_opening();
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the window never waits on the storage"
+        );
+        assert!(matches!(shell.contents, StartupContents::Opening(_)));
+
+        // The person picks the workspace they used before instead.
+        shell.restart(WorkspaceAction::OpenExisting(remembered.clone()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while matches!(shell.contents, StartupContents::Opening(_))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            shell.advance_opening();
+        }
+        let StartupContents::Running(app) = &shell.contents else {
+            panic!("the other workspace must open");
+        };
+        assert_eq!(app.state_path.as_deref(), Some(remembered.as_path()));
+        assert!(
+            !root.join("hung-share").join("MailSwiftSync").exists(),
+            "nothing was created at the unresponsive location"
+        );
+        RELEASE.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_slow_opening_offers_a_way_out() {
+        let mut screen = OpeningScreen {
+            language: UiLanguage::English,
+            attempt: Attempt {
+                path: Some(PathBuf::from("/mnt/share/MailSwiftSync/state.db")),
+                source: WorkspaceSource::Chosen,
+                must_exist: true,
+                remember: false,
+            },
+            started: std::time::Instant::now()
+                .checked_sub(OpeningScreen::SLOW * 2)
+                .unwrap(),
+            answered: std::sync::mpsc::channel().1,
+        };
+        let context = crate::ui::styled_test_context();
+        context.enable_accesskit();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut request = None;
+            let output = context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| request = screen.show(ui),
+            );
+            (request, output.platform_output.accesskit_update)
+        };
+        let (request, update) = frame(Vec::new());
+        assert!(request.is_none());
+        let label = UiLanguage::English
+            .message("ui.workspace-opening-default")
+            .to_owned();
+        let button = update
+            .expect("accessibility tree")
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label.as_str())
+            })
+            .map(|(id, _)| id)
+            .expect("a way back to the default workspace");
+        let (request, _) = frame(vec![egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: button,
+                data: None,
+            },
+        )]);
+        assert_eq!(request, Some(WorkspaceAction::ReturnToDefault));
     }
 
     #[test]
