@@ -1645,7 +1645,8 @@ impl App {
                 &p.destination_user,
             ]
         }
-        .map(String::as_str);
+        .map(Clone::clone);
+        let current = current.each_ref().map(String::as_str);
         let mut proposed = current;
         match &review.change {
             EndpointChange::Preset { preset, auth } => {
