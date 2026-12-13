@@ -75,6 +75,8 @@
   work. Previously a hand-made `file://` address was given to the web
   browser opener and could point elsewhere or nowhere. When the folder
   cannot be opened, the status line says why and where the folder is.
+- Verification deadlines now report wall time, IMAP I/O, local stage reads
+  and writes, and message parsing and fingerprinting separately.
 - A new First-user journey workflow installs the published app and engine
   the way the guide does, then drives one person's whole first migration
   through the GUI against a disposable Dovecot IMAPS server: wrong

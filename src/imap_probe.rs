@@ -188,6 +188,11 @@ pub(crate) struct MessageFetchBudget<'a> {
     pub(super) deadline: Instant,
     pub(super) cancel: &'a AtomicBool,
     verification_limits: bool,
+    started: Instant,
+    reads: StageTime,
+    writes: StageTime,
+    network: StageTime,
+    parsing: StageTime,
 }
 
 /// Shared admission accounting for transient fetched pages on both sides of
@@ -604,12 +609,47 @@ impl StageMessageSink<'_> {
     }
 }
 
+#[derive(Default)]
+struct StageTime(std::sync::atomic::AtomicU64);
+
+impl StageTime {
+    fn measure<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = operation();
+        self.0.fetch_add(
+            u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        result
+    }
+    fn elapsed(&self) -> Duration {
+        Duration::from_nanos(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 impl<'a> MessageFetchBudget<'a> {
+    // Operations on concurrent connections can overlap in wall time.
+    pub(super) fn time_spent(&self) -> String {
+        format!(
+            "(wall {:.3} s, IMAP I/O {:.3} s, local stage reads {:.3} s, local stage writes {:.3} s, parsing and fingerprinting {:.3} s)",
+            self.started.elapsed().as_secs_f64(),
+            self.network.elapsed().as_secs_f64(),
+            self.reads.elapsed().as_secs_f64(),
+            self.writes.elapsed().as_secs_f64(),
+            self.parsing.elapsed().as_secs_f64()
+        )
+    }
+
     pub(crate) fn new(timeout: Duration, cancel: &'a AtomicBool) -> Self {
         Self {
             deadline: Instant::now() + timeout,
             cancel,
             verification_limits: true,
+            started: Instant::now(),
+            reads: Default::default(),
+            writes: Default::default(),
+            network: Default::default(),
+            parsing: Default::default(),
         }
     }
 
@@ -618,6 +658,11 @@ impl<'a> MessageFetchBudget<'a> {
             deadline: Instant::now() + timeout,
             cancel,
             verification_limits: false,
+            started: Instant::now(),
+            reads: Default::default(),
+            writes: Default::default(),
+            network: Default::default(),
+            parsing: Default::default(),
         }
     }
 
@@ -649,13 +694,14 @@ impl<'a> MessageFetchBudget<'a> {
             ));
         }
         if Instant::now() >= self.deadline {
+            let detail = if self.verification_limits {
+                "message-level verification exceeded its execution deadline"
+            } else {
+                "IMAP probe exceeded its total execution deadline"
+            };
             return Err(self.limit_error(
                 crate::core::VerificationLimit::Deadline,
-                if self.verification_limits {
-                    "message-level verification exceeded its execution deadline".into()
-                } else {
-                    "IMAP probe exceeded its total execution deadline".into()
-                },
+                format!("{detail} {}", self.time_spent()),
             ));
         }
         Ok(())
@@ -1626,11 +1672,13 @@ fn fetch_mailbox_with_existing_stream<S: Read + Write, C: MessageSink>(
                         host,
                     ));
                 }
-                let mut page_messages = parse_message_fetch_metadata_response_bytes_with_mailbox(
-                    &raw_response,
-                    std::sync::Arc::clone(&mailbox_context),
-                    Some(start_uidvalidity),
-                )?;
+                let mut page_messages = budget.parsing.measure(|| {
+                    parse_message_fetch_metadata_response_bytes_with_mailbox(
+                        &raw_response,
+                        std::sync::Arc::clone(&mailbox_context),
+                        Some(start_uidvalidity),
+                    )
+                })?;
                 validate_fetch_page_coverage(&page_messages, uid_page, host, mailbox)?;
                 if !matches!(start_modseq, Some(ModseqSnapshot::Tracked(_))) {
                     // Servers may send unsolicited FETCH updates. Never let an
@@ -1643,13 +1691,15 @@ fn fetch_mailbox_with_existing_stream<S: Read + Write, C: MessageSink>(
                 let body_page = match body_hash {
                     None => None,
                     Some(options) => {
-                        let mut prefixes = parse_message_fetch_body_prefixes_response_bytes(
-                            &raw_response,
-                            mailbox,
-                            Some(start_uidvalidity),
-                            options.max_body_bytes,
-                            Some(INLINE_BODY_BYTES),
-                        )?;
+                        let mut prefixes = budget.parsing.measure(|| {
+                            parse_message_fetch_body_prefixes_response_bytes(
+                                &raw_response,
+                                mailbox,
+                                Some(start_uidvalidity),
+                                options.max_body_bytes,
+                                Some(INLINE_BODY_BYTES),
+                            )
+                        })?;
                         options.budget.reserve(prefixes.total_bytes)?;
                         // Continue larger bodies in ranges, in UID order.
                         let mut unfinished = prefixes
@@ -1665,7 +1715,7 @@ fn fetch_mailbox_with_existing_stream<S: Read + Write, C: MessageSink>(
                                 budget,
                             )?;
                         }
-                        Some(prefixes.finish())
+                        Some(budget.parsing.measure(|| prefixes.finish()))
                     }
                 };
                 if let Some(body_page) = body_page.as_ref()
@@ -1847,13 +1897,119 @@ fn fetch_body_remainder<S: Read + Write>(
                 host,
             ));
         }
-        let chunk = parse_body_chunk_response(&response, mailbox, uid, origin, BODY_CHUNK_BYTES)
-            .map_err(|error| format!("{host}: folder {mailbox}: {error}"))?;
+        let chunk = budget.parsing.measure(|| {
+            parse_body_chunk_response(&response, mailbox, uid, origin, BODY_CHUNK_BYTES)
+                .map_err(|error| format!("{host}: folder {mailbox}: {error}"))
+        })?;
         drop(response);
-        extend_body(progress, &chunk, BODY_CHUNK_BYTES, options.max_body_bytes)?;
+        budget
+            .parsing
+            .measure(|| extend_body(progress, &chunk, BODY_CHUNK_BYTES, options.max_body_bytes))?;
         options.budget.reserve(chunk.len())?;
     }
     Ok(ranges)
+}
+
+/// Measure the stage operations separately from network and parsing.
+struct TimedSink<'s, 'b, C: MessageSink> {
+    inner: &'s mut C,
+    budget: &'s MessageFetchBudget<'b>,
+}
+
+impl<C: MessageSink> TimedSink<'_, '_, C> {
+    fn timed<T>(&mut self, write: impl FnOnce(&mut C) -> T) -> T {
+        self.budget.writes.measure(|| write(self.inner))
+    }
+}
+
+impl<C: MessageSink> MessageSink for TimedSink<'_, '_, C> {
+    fn insert_batch(&mut self, messages: &crate::core::ExtractedMessages) -> Result<(), ImapError> {
+        self.timed(|sink| sink.insert_batch(messages))
+    }
+    fn insert_batch_with_fingerprints(
+        &mut self,
+        messages: &crate::core::ExtractedMessages,
+        fingerprints: &HashMap<crate::core::MailboxMessageKey, String>,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.insert_batch_with_fingerprints(messages, fingerprints))
+    }
+    fn insert_page_and_checkpoint(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+        last_uid: u64,
+        messages: &crate::core::ExtractedMessages,
+        fingerprints: &HashMap<crate::core::MailboxMessageKey, String>,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| {
+            sink.insert_page_and_checkpoint(mailbox, snapshot, last_uid, messages, fingerprints)
+        })
+    }
+    fn rollback_mailbox(&mut self, mailbox: &str) -> Result<(), ImapError> {
+        self.timed(|sink| sink.rollback_mailbox(mailbox))
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn has_durable_stage(&self) -> bool {
+        self.inner.has_durable_stage()
+    }
+    fn mailbox_len(&self, mailbox: &str, uidvalidity: u64) -> Result<u64, ImapError> {
+        self.budget
+            .reads
+            .measure(|| self.inner.mailbox_len(mailbox, uidvalidity))
+    }
+    fn begin_mailbox_scan(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.begin_mailbox_scan(mailbox, snapshot))
+    }
+    fn reuse_completed_mailbox(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+    ) -> Result<bool, ImapError> {
+        self.budget
+            .reads
+            .measure(|| self.inner.reuse_completed_mailbox(mailbox, snapshot))
+    }
+    fn resume_mailbox_prefix(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+    ) -> Result<Option<(u64, u64)>, ImapError> {
+        self.budget
+            .reads
+            .measure(|| self.inner.resume_mailbox_prefix(mailbox, snapshot))
+    }
+    fn checkpoint_page(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+        last_uid: u64,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.checkpoint_page(mailbox, snapshot, last_uid))
+    }
+    fn complete_mailbox(
+        &mut self,
+        mailbox: &str,
+        snapshot: crate::core::FolderSnapshot,
+        last_uid: u64,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.complete_mailbox(mailbox, snapshot, last_uid))
+    }
+    fn record_permanent_flags(
+        &mut self,
+        mailbox: &str,
+        permanent_flags: Option<&str>,
+    ) -> Result<(), ImapError> {
+        self.timed(|sink| sink.record_permanent_flags(mailbox, permanent_flags))
+    }
+    fn retain_mailboxes(&mut self, mailboxes: &HashSet<String>) -> Result<(), ImapError> {
+        self.timed(|sink| sink.retain_mailboxes(mailboxes))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1867,6 +2023,11 @@ fn fetch_mailbox_with_stability_retry<S: Read + Write, C: MessageSink>(
     condstore_enabled: bool,
     sink: &mut C,
 ) -> Result<u64, MailboxFetchError> {
+    let mut sink = TimedSink {
+        inner: sink,
+        budget,
+    };
+    let sink = &mut sink;
     let mut last_error = None;
     for attempt in 0..MAX_MAILBOX_STABILITY_ATTEMPTS {
         match fetch_mailbox_with_existing_stream(
@@ -2759,3 +2920,54 @@ mod resume_tests;
 #[cfg(test)]
 #[path = "imap_probe_flag_tests.rs"]
 mod flag_tests;
+
+#[cfg(test)]
+mod deadline_attribution_tests {
+    use super::*;
+
+    #[test]
+    fn slow_sink_consumes_the_deadline_and_separates_reads_from_writes() {
+        struct Slow;
+        impl MessageSink for Slow {
+            fn insert_batch(
+                &mut self,
+                _: &crate::core::ExtractedMessages,
+            ) -> Result<(), ImapError> {
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(())
+            }
+            fn rollback_mailbox(&mut self, _: &str) -> Result<(), ImapError> {
+                Ok(())
+            }
+            fn len(&self) -> usize {
+                0
+            }
+            fn mailbox_len(&self, _: &str, _: u64) -> Result<u64, ImapError> {
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(0)
+            }
+        }
+        let cancelled = AtomicBool::new(false);
+        let budget = MessageFetchBudget::new(Duration::from_millis(20), &cancelled);
+        let mut sink = TimedSink {
+            inner: &mut Slow,
+            budget: &budget,
+        };
+        sink.mailbox_len("INBOX", 1).unwrap();
+        assert_eq!(budget.writes.elapsed(), Duration::ZERO);
+        sink.insert_batch(&Default::default()).unwrap();
+        assert!(budget.reads.elapsed() >= Duration::from_millis(5));
+        assert!(budget.writes.elapsed() >= Duration::from_millis(30));
+        let error = budget.check().unwrap_err().to_string();
+        for field in [
+            "execution deadline",
+            "wall",
+            "IMAP I/O",
+            "local stage reads",
+            "local stage writes",
+            "parsing and fingerprinting",
+        ] {
+            assert!(error.contains(field), "{error}");
+        }
+    }
+}
