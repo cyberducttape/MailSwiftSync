@@ -103,6 +103,13 @@
   platform, ledger path and errors; no credentials). Recovery never resets,
   moves or deletes the existing ledger, and restarting waits until no
   migration runs.
+- When an account already has a typed password or a saved sign-in, a
+  server found by the mail settings lookup, a suggested server or provider,
+  or a suggested user name is no longer applied straight away. The account
+  card shows the new settings and explains that using them signs the
+  account out, with **Use these settings and sign in again** and **Keep
+  current settings**. A password is still never reused for a changed server;
+  previously it was cleared first and the status line said so afterwards.
 - Each account card has its own mail settings lookup, so a slow lookup for
   one account no longer blocks the other. A pending lookup shows what it is
   looking up and a Cancel button.
