@@ -592,22 +592,76 @@ pub(crate) fn startup_diagnostic_report(state_path: Option<&Path>, errors: &[&st
     report
 }
 
-/// Show the folder that contains `path` in the system file manager.
-/// The error, for the status line, says why it could not be opened.
-pub(crate) fn open_containing_folder(path: &Path) -> Result<(), String> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
-    let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
-    if !folder.is_dir() {
-        return Err(format!("{} does not exist", folder.display()));
+/// The verdict of a request to show a folder, which may arrive later: an
+/// opener can take seconds to fail, and the window never waits for it.
+pub(crate) struct FolderOpening(
+    std::sync::mpsc::Receiver<Result<(), String>>,
+    std::time::Instant,
+);
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl FolderOpening {
+    fn spawn(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        Self(receiver, std::time::Instant::now())
     }
-    open_folder(&folder)
+
+    #[cfg(test)]
+    fn finished(result: Result<(), String>) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _ = sender.send(result);
+        Self(receiver, std::time::Instant::now())
+    }
+
+    /// `None` while the opener is still running; then its final verdict.
+    pub(crate) fn poll(&self) -> Option<Result<(), String>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.1.elapsed() >= OPEN_TIMEOUT => {
+                Some(Err("folder opener timed out".into()))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("the folder opener ended without a result".into()))
+            }
+        }
+    }
+}
+
+/// Show the folder that contains `path` in the system file manager. The
+/// returned handle reports, when known, why it could not be opened.
+pub(crate) fn open_containing_folder(path: &Path) -> FolderOpening {
+    let path = path.to_owned();
+    let started = std::time::Instant::now();
+    FolderOpening::spawn(move || {
+        // Keep ownership even when the window times out on a disconnected mount.
+        #[cfg(not(test))]
+        static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(not(test))]
+        let _guard = ACTIVE
+            .try_lock()
+            .map_err(|_| "a folder is still opening".to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
+        let folder = std::path::absolute(parent).map_err(|error| error.to_string())?;
+        if !folder.is_dir() {
+            return Err(format!("{} does not exist", folder.display()));
+        }
+        if started.elapsed() >= OPEN_TIMEOUT {
+            return Err("folder opener timed out".into());
+        }
+        open_folder(&folder)
+    })
 }
 
 /// Windows: the shell opens the folder in Explorer. The path is passed as
 /// it is, never through a command line, so commas, spaces, `%` and
-/// non-ASCII names need no quoting.
+/// non-ASCII names need no quoting. `ShellExecuteW` hands the folder to
+/// Explorer and returns its verdict straight away.
 #[cfg(windows)]
 fn open_folder(folder: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -645,19 +699,18 @@ fn open_folder(folder: &Path) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    run_folder_opener(program, folder, std::time::Duration::from_secs(2))
+    wait_for_opener(program, folder)
 }
 
-/// Start `program` with the folder as its only argument (no shell, no
-/// URL) and wait up to `limit` for its verdict: openers hand the folder to
-/// the file manager and exit, and a non-zero exit means no handler opened
-/// it. One still running after `limit` is left to finish on its own.
+#[cfg(all(test, not(windows)))]
+fn run_folder_opener(program: &str, folder: &Path) -> FolderOpening {
+    let program = program.to_owned();
+    let folder = folder.to_owned();
+    FolderOpening::spawn(move || wait_for_opener(&program, &folder))
+}
+
 #[cfg(not(windows))]
-fn run_folder_opener(
-    program: &str,
-    folder: &Path,
-    limit: std::time::Duration,
-) -> Result<(), String> {
+fn wait_for_opener(program: &str, folder: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(program)
         .arg(folder)
@@ -666,21 +719,17 @@ fn run_folder_opener(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("could not start {program}: {error}"))?;
-    let deadline = std::time::Instant::now() + limit;
+    let started = std::time::Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("{program} could not open it ({status})")),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+        match child.try_wait().map_err(|error| error.to_string())? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("{program} could not open it ({status})")),
+            None if started.elapsed() >= OPEN_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} timed out"));
             }
-            Ok(None) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
-            }
-            Err(error) => return Err(error.to_string()),
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
     }
 }
@@ -740,6 +789,8 @@ pub(crate) struct BootstrapFailureScreen {
     missing: bool,
     /// Why Open workspace folder did not work, shown until the next try.
     open_folder_error: Option<String>,
+    /// An opener that has not reported back yet.
+    folder_opening: Option<FolderOpening>,
 }
 
 /// The status text when the folder could not be shown: the reason and the
@@ -765,6 +816,7 @@ impl BootstrapFailureScreen {
             workspace_choices: Vec::new(),
             missing: false,
             open_folder_error: None,
+            folder_opening: None,
         }
     }
 
@@ -835,6 +887,20 @@ impl BootstrapFailureScreen {
                 ui.monospace(&self.failure.temporary);
             }
             ui.add_space(12.0);
+            if let Some(opening) = &self.folder_opening {
+                match opening.poll() {
+                    None => ui
+                        .ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(200)),
+                    Some(result) => {
+                        self.folder_opening = None;
+                        if let (Err(error), Some(path)) = (result, &self.state_path) {
+                            self.open_folder_error =
+                                Some(folder_open_failure(language, path, &error));
+                        }
+                    }
+                }
+            }
             if let Some(error) = &self.open_folder_error {
                 ui.colored_label(ui.visuals().warn_fg_color, error);
             }
@@ -853,13 +919,13 @@ impl BootstrapFailureScreen {
                     request = Some(WorkspaceAction::CreateNew(path));
                 }
                 if let Some(path) = &self.state_path
+                    && self.folder_opening.is_none()
                     && ui
                         .button(language.text("ui.workspace-open-folder"))
                         .clicked()
                 {
-                    self.open_folder_error = open_containing_folder(path)
-                        .err()
-                        .map(|error| folder_open_failure(language, path, &error));
+                    self.open_folder_error = None;
+                    self.folder_opening = Some(open_containing_folder(path));
                 }
                 if ui
                     .button(language.text("ui.copy-diagnostic-report"))
@@ -934,6 +1000,21 @@ mod tests {
         assert!(report.contains("out of memory"));
     }
 
+    /// The opener's final verdict, waiting for it as the window would not.
+    fn verdict(opening: FolderOpening) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(result) = opening.poll() {
+                return result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the opener never reported"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// The folder reaches the opener exactly, as one argument, whatever its
     /// name: no URL encoding or shell quoting is involved.
     #[cfg(unix)]
@@ -966,12 +1047,7 @@ mod tests {
         ] {
             let folder = root.join(name);
             std::fs::create_dir_all(&folder).unwrap();
-            run_folder_opener(
-                opener.to_str().unwrap(),
-                &folder,
-                std::time::Duration::from_secs(5),
-            )
-            .unwrap();
+            verdict(run_folder_opener(opener.to_str().unwrap(), &folder)).unwrap();
             let recorded = std::fs::read_to_string(&record).unwrap();
             assert_eq!(recorded, format!("1\n{}\n", folder.display()), "{name}");
         }
@@ -982,16 +1058,66 @@ mod tests {
     #[test]
     fn an_opener_that_fails_or_is_missing_is_reported() {
         let folder = std::env::temp_dir();
-        let error =
-            run_folder_opener("false", &folder, std::time::Duration::from_secs(5)).unwrap_err();
+        let error = verdict(run_folder_opener("false", &folder)).unwrap_err();
         assert!(error.contains("could not open it"), "{error}");
-        let error = run_folder_opener(
-            "mailswiftsync-no-such-opener",
-            &folder,
-            std::time::Duration::from_secs(5),
-        )
-        .unwrap_err();
+        let error =
+            verdict(run_folder_opener("mailswiftsync-no-such-opener", &folder)).unwrap_err();
         assert!(error.contains("could not start"), "{error}");
+    }
+
+    /// MSS-1211-06: an opener that fails only after several seconds. The
+    /// window does not wait for it, and its failure is still reported when
+    /// it comes (it used to count as success after two seconds).
+    #[cfg(unix)]
+    #[test]
+    fn an_opener_that_fails_late_is_reported_without_blocking() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "mailswiftsync-late-opener-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let opener = root.join("slow-failing-opener");
+        std::fs::write(&opener, "#!/bin/sh\nsleep 3\nexit 4\n").unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let opening = run_folder_opener(opener.to_str().unwrap(), &root);
+        assert!(opening.poll().is_none(), "still running");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "starting the opener does not wait for it"
+        );
+        let error = verdict(opening).unwrap_err();
+        assert!(error.contains("could not open it"), "{error}");
+        assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The application reports a late failure in the status line.
+    #[test]
+    fn a_failed_folder_opening_reaches_the_status_line() {
+        let directory = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!(
+                "mailswiftsync-opening-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+        crate::credentials::ensure_private_directory(&directory).unwrap();
+        let ledger = directory.join("state.db");
+        let mut app = App::from_state_path(Some(&ledger));
+        app.folder_opening = Some((
+            ledger.clone(),
+            FolderOpening::finished(Err("xdg-open could not open it".into())),
+        ));
+        assert!(app.background_work_pending());
+        app.poll_folder_opening();
+        assert!(app.folder_opening.is_none());
+        assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+        assert!(app.status.text.contains("xdg-open could not open it"));
+        assert!(app.status.text.contains(&directory.display().to_string()));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// On the Windows and macOS CI runners the real handler opens a real
@@ -1008,7 +1134,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&folder).unwrap();
-        open_containing_folder(&folder.join("state.db")).unwrap();
+        verdict(open_containing_folder(&folder.join("state.db"))).unwrap();
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1020,7 +1146,8 @@ mod tests {
                 uuid::Uuid::new_v4().simple()
             ))
             .join("state.db");
-        let error = open_containing_folder(&missing).unwrap_err();
+        let opening = open_containing_folder(&missing);
+        let error = verdict(opening).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
         let text = folder_open_failure(UiLanguage::English, &missing, &error);
         assert!(

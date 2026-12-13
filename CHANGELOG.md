@@ -63,6 +63,10 @@
   and can remove an entry from the list without touching its data.
 - The remembered workspace list is rejected, not truncated, when it is
   larger than 16 KiB, and a list that large is never written.
+- **Open workspace folder** no longer waits up to two seconds for the file
+  manager, and an opener that fails later (even after several seconds) is
+  still reported in the status line; previously one still running after two
+  seconds counted as a success.
 - **Open workspace folder** (startup recovery and the temporary-workspace
   warning) now asks the system file manager to open the folder itself:
   Explorer through the Windows shell, Finder through `open` on macOS, and
