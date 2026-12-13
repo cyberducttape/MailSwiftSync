@@ -258,6 +258,11 @@ pub(crate) struct App {
     /// edit are stale even when the account is later changed back. A lookup
     /// is pending exactly while its request is set.
     pub(crate) autoconfig_requests: [Option<AutoconfigRequest>; 2],
+    /// Each account's most recent lookup worker, kept after Cancel until the
+    /// worker has really ended so a new lookup waits for it.
+    pub(crate) autoconfig_controls: [Option<crate::mail_autoconfig::LookupControl>; 2],
+    /// Bounds how many lookup workers run at once.
+    pub(crate) autoconfig_slots: crate::mail_autoconfig::LookupSlots,
     /// Keyring IDs created by the account card's "Remember" button (0 =
     /// source) while their store is pending, so a failed store can remove
     /// the reference again and say the password is kept for this session.
@@ -965,6 +970,8 @@ impl App {
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
             || self.autoconfig_receivers.iter().any(Option::is_some)
+            || self.autoconfig_stopping(true)
+            || self.autoconfig_stopping(false)
             || self
                 .run_telemetry
                 .has_live_countdowns(std::time::Instant::now())

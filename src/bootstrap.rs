@@ -559,6 +559,14 @@ impl App {
             focus_source_user_after_navigation: false,
             autoconfig_receivers: [None, None],
             autoconfig_requests: [None, None],
+            autoconfig_controls: [None, None],
+            // Unit tests build many applications in parallel; each gets its
+            // own counter so they cannot hold up one another.
+            autoconfig_slots: if cfg!(test) {
+                crate::mail_autoconfig::LookupSlots::default()
+            } else {
+                crate::mail_autoconfig::LookupSlots::application()
+            },
             remember_credential_ids: [None, None],
             autoconfig_username_suggestions: [None, None],
             account_checks: [None, None],
