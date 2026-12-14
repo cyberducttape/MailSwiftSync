@@ -1385,7 +1385,28 @@ fn imap_fuzz_workflow_runs_targets_with_nightly() {
 
 #[test]
 fn workflows_use_a_pinned_rust_toolchain_action_and_verify_action_lock() {
-    let rust_toolchain_action = "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8";
+    let action_lock = std::fs::read_to_string(".github/workflows/actions.lock")
+        .expect("action lock should be checked in");
+    let rust_toolchain_action = action_lock
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("- '")
+                .and_then(|line| line.strip_suffix("'"))
+                .filter(|action| action.starts_with("dtolnay/rust-toolchain@"))
+        })
+        .expect("Rust toolchain action should be pinned in the lockfile");
+    let commit = rust_toolchain_action
+        .strip_prefix("dtolnay/rust-toolchain@")
+        .expect("the lockfile should pin the Rust toolchain action");
+    assert_eq!(
+        commit.len(),
+        40,
+        "the Rust toolchain action must use a full commit SHA"
+    );
+    assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(action_lock.contains(&format!("'{rust_toolchain_action}':")));
+    assert!(action_lock.contains(&format!("sha1-{commit}")));
     for path in [
         ".github/workflows/ci.yml",
         ".github/workflows/codeql.yml",
@@ -1407,10 +1428,6 @@ fn workflows_use_a_pinned_rust_toolchain_action_and_verify_action_lock() {
         }
     }
 
-    let action_lock = std::fs::read_to_string(".github/workflows/actions.lock")
-        .expect("action lock should be checked in");
-    assert!(action_lock.contains(rust_toolchain_action));
-    assert!(action_lock.contains("sha1-683b588c487a69d01f6c6ddf40f036ff682cc2c8"));
     let verify = std::fs::read_to_string(".github/workflows/verify-actions-lock.yml")
         .expect("action lock verification workflow should exist");
     assert!(verify.contains("gh actions-lock --verify"));
