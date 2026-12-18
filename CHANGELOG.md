@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Installing is now download-and-double-click. Releases name their
+  installers for people rather than build targets:
+  `MailSwiftSync-Windows-Setup.exe`, `MailSwiftSync-Mac-AppleSilicon.dmg`
+  and `MailSwiftSync-Mac-Intel.dmg`. Each release page now starts with a
+  **Which file do I download?** table and explains the one-time warning that
+  an unsigned preview gets from Windows or macOS. The Windows setup installs
+  the mail-copy engine (imapsync 2.314) as part of setup, through a task that
+  is ticked by default; if that fails, for example offline, setup still
+  finishes and the app offers the engine when it opens. Setup no longer asks
+  for an install folder, offers to open MailSwiftSync when it finishes, and
+  shows the app's icon in the uninstall list. The Mac app now has its
+  icon in Finder and the Dock.
+- A Mac without Homebrew can now install the mail-copy engine with one click
+  (**Install imapsync 2.314**) instead of being told to install Homebrew
+  first. MailSwiftSync copies the self-contained macOS build of imapsync
+  2.314 out of the official tarball it already pins and verifies. That build
+  is an Intel program, so on Apple silicon Apple's Rosetta is installed first
+  if it is missing, after the macOS password prompt. Macs with Homebrew keep
+  using it as before.
+
 - Cancelling a mail settings lookup now stops its worker before its next
   HTTPS request and between response chunks, instead of only discarding the
   result. Until that worker has ended, the account card shows **Stopping the

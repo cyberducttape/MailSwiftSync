@@ -17,8 +17,14 @@
 //!   imapsync package is never installed, so its version cannot drift.
 //! - Windows: the verified portable zip is unpacked into a private per-user
 //!   engines directory; no elevation is needed.
-//! - macOS: Homebrew supplies the Perl dependencies, while the engine script
-//!   comes from the verified 2.314 tarball in the private engines directory.
+//! - macOS with Homebrew: Homebrew supplies the Perl dependencies, while the
+//!   engine script comes from the verified 2.314 tarball in the private
+//!   engines directory.
+//! - macOS without Homebrew: the official tarball also carries a
+//!   self-contained macOS build of imapsync 2.314, which is copied into the
+//!   private engines directory. It is an Intel build, so on Apple silicon
+//!   Apple's Rosetta is installed first if it is missing (the macOS password
+//!   dialog from the desktop, `sudo` from a terminal).
 //! - Elsewhere the installer explains the supported manual route instead of
 //!   guessing at a Perl module installation.
 
@@ -65,6 +71,10 @@ pub(crate) const SOURCE_TARBALL: Artifact = Artifact {
 /// The engine script inside the official tarball.
 const TARBALL_SCRIPT: &str = "imapsync-2.314/imapsync";
 const MAX_SCRIPT_BYTES: u64 = 8 * 1024 * 1024;
+/// The self-contained macOS engine inside the same verified tarball.
+const TARBALL_MACOS_BINARY: &str = "imapsync-2.314/imapsync_bin_Darwin_x86_64";
+const MACOS_BINARY_NAME: &str = "imapsync_bin_Darwin_x86_64";
+const MAX_MACOS_BINARY_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Perl modules the 2.314 script loads, by the `perl(Module)` names Fedora
 /// and RHEL packages provide. `procps-ng` supplies the `ps` it calls.
@@ -160,6 +170,9 @@ pub(crate) enum InstallMethod {
     PacmanPerlScript,
     /// Homebrew's imapsync formula on macOS.
     Homebrew,
+    /// The self-contained macOS engine from the verified tarball, for Macs
+    /// without Homebrew.
+    MacosStandalone,
 }
 
 impl InstallMethod {
@@ -191,6 +204,9 @@ impl InstallMethod {
             Self::Homebrew => {
                 "install Homebrew's Perl dependencies and place the verified 2.314 engine in MailSwiftSync's private engines directory (no password needed)"
             }
+            Self::MacosStandalone => {
+                "place the self-contained 2.314 engine from it in MailSwiftSync's private engines directory (on Apple silicon, Apple's Rosetta is installed first if it is missing, which asks for your password)"
+            }
         }
     }
 
@@ -199,7 +215,10 @@ impl InstallMethod {
         match self {
             Self::DebianPackage => Some(&DEBIAN_PACKAGE),
             Self::WindowsPortable => Some(&WINDOWS_PORTABLE),
-            Self::DnfPerlScript | Self::PacmanPerlScript | Self::Homebrew => Some(&SOURCE_TARBALL),
+            Self::DnfPerlScript
+            | Self::PacmanPerlScript
+            | Self::Homebrew
+            | Self::MacosStandalone => Some(&SOURCE_TARBALL),
         }
     }
 }
@@ -217,7 +236,8 @@ pub(crate) enum InstallPlan {
 pub(crate) enum Elevation {
     /// `sudo`, prompting on the controlling terminal.
     Sudo,
-    /// `pkexec`, prompting with the desktop's polkit agent.
+    /// `pkexec`, prompting with the desktop's polkit agent. On macOS, where
+    /// only Rosetta needs root, the system's administrator password dialog.
     Pkexec,
 }
 
@@ -236,12 +256,12 @@ pub(crate) struct InstalledEngine {
     pub(crate) version: String,
 }
 
-const MACOS_GUIDANCE: &str = "Automatic installation on macOS uses Homebrew, which is not installed. Install Homebrew from https://brew.sh and run `mailswiftsync install-engine` again, or install imapsync 2.314 from the official tarball (https://imapsync.lamiral.info/dist2/imapsync-2.314.tgz) following its INSTALL.d/INSTALL.Darwin.txt, then enter the imapsync path in MailSwiftSync.";
-const OTHER_GUIDANCE: &str = "Automatic installation supports Debian/Ubuntu (apt), Fedora/RHEL (dnf), Arch (pacman), macOS (Homebrew), and Windows. Install imapsync 2.314 from the official distribution (https://imapsync.lamiral.info/dist2/) using your platform's INSTALL.d instructions, or run the pinned MailSwiftSync container image, then enter the imapsync path in MailSwiftSync.";
+const OTHER_GUIDANCE: &str = "Automatic installation supports Debian/Ubuntu (apt), Fedora/RHEL (dnf), Arch (pacman), macOS, and Windows. Install imapsync 2.314 from the official distribution (https://imapsync.lamiral.info/dist2/) using your platform's INSTALL.d instructions, or run the pinned MailSwiftSync container image, then enter the imapsync path in MailSwiftSync.";
 
 const APT_GET: &str = "/usr/bin/apt-get";
 const DNF: &str = "/usr/bin/dnf";
 const PACMAN: &str = "/usr/bin/pacman";
+const SOFTWAREUPDATE: &str = "/usr/sbin/softwareupdate";
 /// Homebrew's default prefixes on Apple silicon and Intel Macs.
 const BREW_CANDIDATES: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 
@@ -336,7 +356,7 @@ fn plan_for(os: &str, host: HostFacts) -> InstallPlan {
             InstallPlan::Automatic(InstallMethod::PacmanPerlScript)
         }
         "macos" if host.brew => InstallPlan::Automatic(InstallMethod::Homebrew),
-        "macos" => InstallPlan::Manual(MACOS_GUIDANCE),
+        "macos" => InstallPlan::Automatic(InstallMethod::MacosStandalone),
         _ => InstallPlan::Manual(OTHER_GUIDANCE),
     }
 }
@@ -662,7 +682,9 @@ fn package_manager_argv(method: InstallMethod, package: &Path) -> Vec<std::ffi::
                 "--noconfirm".into(),
             ]
         }
-        InstallMethod::WindowsPortable | InstallMethod::Homebrew => Vec::new(),
+        InstallMethod::WindowsPortable
+        | InstallMethod::Homebrew
+        | InstallMethod::MacosStandalone => Vec::new(),
     };
     match method {
         InstallMethod::DnfPerlScript => argv.extend(DNF_REQUIREMENTS.iter().map(Into::into)),
@@ -930,15 +952,47 @@ pub(crate) fn extract_tarball_script(
     archive: &Path,
     destination: &Path,
 ) -> Result<PathBuf, String> {
+    extract_tarball_executable(
+        archive,
+        TARBALL_SCRIPT,
+        MAX_SCRIPT_BYTES,
+        destination,
+        "imapsync",
+    )
+}
+
+/// Copy the self-contained macOS engine out of the verified official tarball
+/// into `destination`, executable by the owner. Only the one regular file at
+/// [`TARBALL_MACOS_BINARY`] is read.
+pub(crate) fn extract_tarball_macos_binary(
+    archive: &Path,
+    destination: &Path,
+) -> Result<PathBuf, String> {
+    extract_tarball_executable(
+        archive,
+        TARBALL_MACOS_BINARY,
+        MAX_MACOS_BINARY_BYTES,
+        destination,
+        MACOS_BINARY_NAME,
+    )
+}
+
+fn extract_tarball_executable(
+    archive: &Path,
+    member: &str,
+    max_bytes: u64,
+    destination: &Path,
+    name: &str,
+) -> Result<PathBuf, String> {
     let file = std::fs::File::open(archive)
         .map_err(|error| format!("could not open {}: {error}", archive.display()))?;
     let mut tar = flate2::read::GzDecoder::new(std::io::BufReader::new(file));
-    let script = read_tar_member(&mut tar, TARBALL_SCRIPT, MAX_SCRIPT_BYTES)?
-        .ok_or_else(|| format!("{TARBALL_SCRIPT} is missing from the engine tarball"))?;
+    let script = read_tar_member(&mut tar, member, max_bytes)?
+        .ok_or_else(|| format!("{member} is missing from the engine tarball"))?;
     crate::credentials::ensure_private_directory(destination)
         .map_err(|error| format!("could not prepare {}: {error}", destination.display()))?;
-    let executable = destination.join("imapsync");
-    let partial = destination.join(format!(".imapsync.{}.partial", Uuid::new_v4()));
+    let executable = destination.join(name);
+    let partial = destination.join(format!(".{name}.{}.partial", Uuid::new_v4()));
     let written = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -1041,6 +1095,68 @@ fn read_tar_member(
             return Err(corrupt("truncated entry"));
         }
     }
+}
+
+/// Whether this Mac can run Intel programs: always on Intel, and on Apple
+/// silicon only once Rosetta is installed.
+fn rosetta_available() -> bool {
+    std::env::consts::ARCH != "aarch64"
+        || Command::new("/usr/bin/arch")
+            .args(["-x86_64", "/usr/bin/true"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
+/// The command that installs Rosetta: through the macOS administrator
+/// password dialog from the desktop, or `sudo` from a terminal.
+fn rosetta_install_command(elevation: Elevation) -> Command {
+    match elevation {
+        Elevation::Sudo => {
+            let mut command = Command::new("sudo");
+            command.args([SOFTWAREUPDATE, "--install-rosetta", "--agree-to-license"]);
+            command
+        }
+        Elevation::Pkexec => {
+            let mut command = Command::new("/usr/bin/osascript");
+            command.args([
+                "-e",
+                &format!(
+                    "do shell script \"{SOFTWAREUPDATE} --install-rosetta --agree-to-license\" with administrator privileges"
+                ),
+            ]);
+            command
+        }
+    }
+}
+
+/// Install Rosetta if this Mac needs it to run the Intel engine.
+fn ensure_rosetta(
+    elevation: Elevation,
+    progress: &mut impl FnMut(InstallProgress),
+    cancellation: Option<&AtomicBool>,
+) -> Result<(), String> {
+    if rosetta_available() {
+        return Ok(());
+    }
+    let manual = format!("sudo {SOFTWAREUPDATE} --install-rosetta --agree-to-license");
+    progress(InstallProgress::PackageManager(
+        "Installing Apple's Rosetta, which the engine needs on Apple silicon. Approve the password prompt.".into(),
+    ));
+    let status = run_supervised_package_command(
+        rosetta_install_command(elevation),
+        "Rosetta installation",
+        progress,
+        cancellation,
+    )
+    .map_err(|error| format!("{error}; run it yourself in Terminal: {manual}"))?;
+    if !status.success() || !rosetta_available() {
+        return Err(format!(
+            "Apple's Rosetta could not be installed ({status}). Run this in Terminal, then try again: {manual}"
+        ));
+    }
+    Ok(())
 }
 
 /// The first run after installation can be the slowest the engine ever has:
@@ -1159,6 +1275,15 @@ fn install_inner(
             progress(InstallProgress::Checking);
             confirm_qualified(&wrapper)
         }
+        InstallMethod::MacosStandalone => {
+            let archive = fetch_verified(&SOURCE_TARBALL, &directory, &mut *progress)?;
+            progress(InstallProgress::Installing);
+            ensure_rosetta(elevation, progress, cancellation)?;
+            let destination = directory.join(format!("imapsync-{QUALIFIED_IMAPSYNC_VERSION}"));
+            let executable = extract_tarball_macos_binary(&archive, &destination)?;
+            progress(InstallProgress::Checking);
+            confirm_qualified(&executable)
+        }
         InstallMethod::WindowsPortable => {
             let archive = fetch_verified(&WINDOWS_PORTABLE, &directory, &mut *progress)?;
             progress(InstallProgress::Installing);
@@ -1255,8 +1380,9 @@ mod tests {
             plan_for("macos", host(|facts| facts.brew = true)),
             InstallPlan::Automatic(InstallMethod::Homebrew)
         );
-        assert!(
-            matches!(plan_for("macos", HostFacts::default()), InstallPlan::Manual(text) if text.contains("2.314") && text.contains("brew.sh"))
+        assert_eq!(
+            plan_for("macos", HostFacts::default()),
+            InstallPlan::Automatic(InstallMethod::MacosStandalone)
         );
         assert_eq!(
             plan_for("windows", HostFacts::default()),
@@ -1274,6 +1400,12 @@ mod tests {
             assert!(method.needs_elevation());
         }
         assert!(!InstallMethod::Homebrew.needs_elevation());
+        assert!(!InstallMethod::MacosStandalone.needs_elevation());
+        assert!(InstallMethod::MacosStandalone.saves_engine_path());
+        assert_eq!(
+            InstallMethod::MacosStandalone.artifact(),
+            Some(&super::SOURCE_TARBALL)
+        );
         assert!(!InstallMethod::WindowsPortable.needs_elevation());
         assert!(!InstallMethod::DebianPackage.saves_engine_path());
         assert!(InstallMethod::DnfPerlScript.saves_engine_path());
@@ -1399,6 +1531,105 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[test]
+    fn macos_extraction_takes_only_the_self_contained_engine() {
+        let directory = private_directory("engine-tarball-macos");
+        let mut tar = Vec::new();
+        tar.extend(tar_entry("imapsync-2.314/imapsync", b'0', b"script"));
+        tar.extend(tar_entry(
+            "imapsync-2.314/imapsync_bin_Darwin_x86_64",
+            b'2',
+            b"",
+        ));
+        tar.extend(tar_entry(
+            "imapsync-2.314/imapsync_bin_Darwin_i386",
+            b'0',
+            b"old",
+        ));
+        tar.extend(tar_entry(
+            "imapsync-2.314/imapsync_bin_Darwin_x86_64",
+            b'0',
+            b"\xcf\xfa\xed\xfe engine",
+        ));
+        tar.extend([0_u8; 1024]);
+        let archive = directory.join("imapsync-2.314.tgz");
+        std::fs::write(&archive, gzip(&tar)).unwrap();
+
+        let destination = directory.join("imapsync-2.314");
+        let executable = super::extract_tarball_macos_binary(&archive, &destination).unwrap();
+        assert_eq!(executable, destination.join("imapsync_bin_Darwin_x86_64"));
+        assert_eq!(
+            std::fs::read(&executable).unwrap(),
+            b"\xcf\xfa\xed\xfe engine"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&executable).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
+
+        let missing = directory.join("missing.tgz");
+        std::fs::write(
+            &missing,
+            gzip(&tar_entry("imapsync-2.314/imapsync", b'0', b"x")),
+        )
+        .unwrap();
+        assert!(
+            super::extract_tarball_macos_binary(&missing, &directory.join("m"))
+                .unwrap_err()
+                .contains("missing")
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn windows_setup_installs_the_qualified_engine_version() {
+        let script = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("packaging/windows/MailSwiftSync.iss"),
+        )
+        .unwrap();
+        assert!(script.contains(&format!(
+            "#define ImapsyncVersion \"{}\"",
+            super::QUALIFIED_IMAPSYNC_VERSION
+        )));
+        assert!(script.contains("'install-engine --yes'"));
+        // The engine task is offered checked: it has no `unchecked` flag.
+        let task = script
+            .lines()
+            .find(|line| line.starts_with("Name: \"engine\""))
+            .unwrap();
+        assert!(!task.contains("unchecked"));
+    }
+
+    #[test]
+    fn rosetta_is_installed_through_a_password_prompt() {
+        let terminal = super::rosetta_install_command(super::Elevation::Sudo);
+        assert_eq!(terminal.get_program(), "sudo");
+        assert_eq!(
+            terminal.get_args().collect::<Vec<_>>(),
+            [
+                "/usr/sbin/softwareupdate",
+                "--install-rosetta",
+                "--agree-to-license"
+            ]
+        );
+        let desktop = super::rosetta_install_command(super::Elevation::Pkexec);
+        assert_eq!(desktop.get_program(), "/usr/bin/osascript");
+        let script = desktop
+            .get_args()
+            .nth(1)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            script,
+            "do shell script \"/usr/sbin/softwareupdate --install-rosetta --agree-to-license\" with administrator privileges"
+        );
+    }
+
     /// Opt-in network check that the pinned official tarball still contains
     /// the 2.314 script: `MAILSWIFTSYNC_TEST_ENGINE_DOWNLOAD=1 cargo test --
     /// --ignored real_tarball`.
@@ -1415,6 +1646,14 @@ mod tests {
         let text = std::fs::read_to_string(script).unwrap();
         assert!(text.starts_with("#!/usr/bin/env perl"));
         assert!(text.contains("2.314"));
+        let binary =
+            super::extract_tarball_macos_binary(&archive, &directory.join("imapsync-2.314"))
+                .unwrap();
+        // A 64-bit Mach-O executable.
+        assert_eq!(
+            std::fs::read(binary).unwrap()[..4],
+            [0xcf, 0xfa, 0xed, 0xfe]
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 
