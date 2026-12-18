@@ -20,7 +20,8 @@ Download the installer for your computer from the
 top of each release page lists which file to pick:
 
 - **Windows:** `MailSwiftSync-Windows-Setup.exe`. Double-click it and follow
-  the setup; it can open MailSwiftSync when it finishes.
+  the setup. Keep **Install the mail-copy engine** ticked and setup installs
+  imapsync 2.314 for you; it can open MailSwiftSync when it finishes.
 - **Mac:** `MailSwiftSync-Mac-AppleSilicon.dmg` (M1 or newer) or
   `MailSwiftSync-Mac-Intel.dmg`. Open it and drag **MailSwiftSync** into
   **Applications**.

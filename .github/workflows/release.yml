@@ -471,39 +471,11 @@ jobs:
           choco install innosetup --yes --no-progress
           $version = $env:GITHUB_REF_NAME -replace '^v', '' -replace '[-+].*$', ''
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Release tag has no numeric installer version: $version" }
-          @"
-          [Setup]
-          AppId={{E02FAE9B-0261-4B65-A3DF-233E75A7C53D}
-          AppName=MailSwiftSync
-          AppVersion=$version
-          AppPublisher=Cyberducttape
-          DefaultDirName={localappdata}\Programs\MailSwiftSync
-          DefaultGroupName=MailSwiftSync
-          PrivilegesRequired=lowest
-          OutputDir=dist
-          OutputBaseFilename=MailSwiftSync-${{ matrix.friendly }}-Setup
-          Compression=lzma2
-          SolidCompression=yes
-          Uninstallable=yes
-          WizardStyle=modern
-          DisableDirPage=yes
-          DisableProgramGroupPage=yes
-          SetupIconFile=assets\icons\mailswiftsync.ico
-          UninstallDisplayName=MailSwiftSync
-          UninstallDisplayIcon={app}\mailswiftsync-${{ matrix.target }}.exe
-          CloseApplications=yes
-          [Files]
-          Source: "bundle\mailswiftsync-${{ matrix.target }}.exe"; DestDir: "{app}"; Flags: ignoreversion
-          [Icons]
-          Name: "{group}\MailSwiftSync"; Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"
-          Name: "{autodesktop}\MailSwiftSync"; Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"; Tasks: desktopicon
-          [Tasks]
-          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-          [Run]
-          Filename: "{app}\mailswiftsync-${{ matrix.target }}.exe"; Description: "Open MailSwiftSync now"; Flags: nowait postinstall skipifsilent
-          "@ | Set-Content -Encoding ascii installer.iss
+          # packaging/windows/MailSwiftSync.iss also installs the engine by
+          # default; engine-install-smoke.yml compiles and runs it on PRs.
+          $source = (Resolve-Path 'bundle/mailswiftsync-${{ matrix.target }}.exe').Path
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          & $iscc installer.iss
+          & $iscc "/DAppVersion=$version" "/DSourceExe=$source" '/DOutputName=MailSwiftSync-${{ matrix.friendly }}-Setup' "/O$PWD\dist" packaging\windows\MailSwiftSync.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows setup executable creation failed' }
           $installer = Get-Item 'dist/MailSwiftSync-${{ matrix.friendly }}-Setup.exe'
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()

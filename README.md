@@ -14,7 +14,7 @@
 
 | Your computer | Download | Then |
 |---|---|---|
-| Windows 10 or 11 | `MailSwiftSync-Windows-Setup.exe` | Double-click it and follow the setup. |
+| Windows 10 or 11 | `MailSwiftSync-Windows-Setup.exe` | Double-click it and follow the setup. It installs the mail-copy engine too. |
 | Mac with Apple silicon (M1 or newer) | `MailSwiftSync-Mac-AppleSilicon.dmg` | Open it and drag **MailSwiftSync** into **Applications**. |
 | Mac with an Intel processor | `MailSwiftSync-Mac-Intel.dmg` | Open it and drag **MailSwiftSync** into **Applications**. |
 | Ubuntu, Debian or Linux Mint | the file ending in `_amd64.deb` (`_arm64.deb` on ARM) | Double-click it to open your software installer. |
@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/in
 
 They prefer a published stable release and select the newest preview while the project has no stable release. Run one again at any time to update. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them.
 
-**2. Open MailSwiftSync** from your applications menu, Start menu or Applications folder. The first time, it offers to install the mail-copy engine (imapsync 2.314): click **Install imapsync 2.314** and approve the password prompt if one appears.
+**2. Open MailSwiftSync** from your applications menu, Start menu or Applications folder. MailSwiftSync copies mail with the imapsync 2.314 engine. The Windows setup and the command-line installers install it for you. After a Mac or Linux package install, MailSwiftSync offers it the first time it opens: click **Install imapsync 2.314** and approve the password prompt if one appears.
 
 **3. Migrate one mailbox:** on **Overview**, click **Configure first mailbox**
 and fill in the source and destination accounts. Then click the one blue

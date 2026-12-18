@@ -37,7 +37,7 @@ def guide(files: list[str], tag: str, repository: str) -> str:
     rows: list[tuple[str, str, str]] = []
     choices = [
         ("Windows 10 or 11", find(files, exact="MailSwiftSync-Windows-Setup.exe"),
-         "Double-click it and follow the setup."),
+         "Double-click it and follow the setup. It installs the mail-copy engine too."),
         ("Mac with Apple silicon (M1 or newer)", find(files, exact="MailSwiftSync-Mac-AppleSilicon.dmg"),
          "Open it and drag **MailSwiftSync** into **Applications**."),
         ("Mac with an Intel processor", find(files, exact="MailSwiftSync-Mac-Intel.dmg"),
@@ -67,8 +67,9 @@ def guide(files: list[str], tag: str, repository: str) -> str:
         "Not sure which Mac you have? Open the Apple menu and choose **About This Mac**. "
         "**Chip: Apple M…** means Apple silicon; **Processor: Intel** means Intel.",
         "",
-        "The first time you open MailSwiftSync, it offers to install the mail-copy engine "
-        "(imapsync 2.314). Click **Install imapsync 2.314** and approve the password prompt if one appears.",
+        "MailSwiftSync copies mail with the imapsync 2.314 engine. The Windows setup installs it for you. "
+        "On a Mac or Linux, MailSwiftSync offers it the first time it opens: click **Install imapsync 2.314** "
+        "and approve the password prompt if one appears.",
         "",
         "**If your computer warns you the first time.** Preview builds may not be signed yet.",
         "",

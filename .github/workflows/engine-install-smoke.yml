@@ -13,6 +13,7 @@ on:
       - "src/cli/provider.rs"
       - "src/doctor.rs"
       - "src/runner/engine_identity.rs"
+      - "packaging/windows/**"
       - ".github/workflows/engine-install-smoke.yml"
   push:
     branches: [main]
@@ -21,6 +22,7 @@ on:
       - "src/cli/provider.rs"
       - "src/doctor.rs"
       - "src/runner/engine_identity.rs"
+      - "packaging/windows/**"
       - ".github/workflows/engine-install-smoke.yml"
   schedule:
     - cron: "17 5 * * 3"
@@ -190,6 +192,63 @@ jobs:
           printf '%s\n' "$report"
           printf '%s' "$report" | tr -d '\n' |
             grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+
+  windows-setup:
+    # The double-click Setup.exe installs the engine by default, so a new
+    # user never installs it by hand. Compile the same setup script the
+    # release uses, run it silently on a fresh VM, and require a qualified
+    # engine afterwards.
+    name: Windows setup installs the engine
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - name: Initialize MSVC build environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - name: Select the MSVC linker explicitly
+        shell: pwsh
+        run: |
+          $linker = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe'
+          if (-not (Test-Path $linker)) { throw "Could not locate the x64 MSVC linker at $linker" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build
+        run: cargo build --locked --release
+      - name: Compile the setup program
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $source = (Resolve-Path target\release\mailswiftsync.exe).Path
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc /DAppVersion=0.0.0 "/DSourceExe=$source" /DOutputName=MailSwiftSync-Windows-Setup "/O$PWD\dist" packaging\windows\MailSwiftSync.iss
+          if ($LASTEXITCODE -ne 0) { throw 'setup compilation failed' }
+      - name: Install silently and confirm the engine is qualified
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist\MailSwiftSync-Windows-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$PWD\setup.log" -Wait -PassThru
+          Get-Content setup.log | Select-Object -Last 40
+          if ($setup.ExitCode -ne 0) { throw "setup exited with $($setup.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\MailSwiftSync\mailswiftsync.exe'
+          if (-not (Test-Path $exe)) { throw 'setup did not install mailswiftsync.exe' }
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\MailSwiftSync\MailSwiftSync.lnk'
+          if (-not (Test-Path $shortcut)) { throw 'setup did not add the Start menu shortcut' }
+          $json = & $exe doctor --json | Out-String
+          Write-Host $json
+          $check = ($json | ConvertFrom-Json).checks | Where-Object { $_.name -eq 'imapsync executable' }
+          if ($check.status -ne 'qualified') { throw "imapsync executable is '$($check.status)' after setup: $($check.detail)" }
+      - name: Uninstall silently
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:LOCALAPPDATA 'Programs\MailSwiftSync'
+          Start-Process (Join-Path $directory 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          # The uninstaller hands off to a temporary copy of itself and exits.
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Test-Path (Join-Path $directory 'mailswiftsync.exe')) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if (Test-Path (Join-Path $directory 'mailswiftsync.exe')) { throw 'uninstall left mailswiftsync.exe behind' }
 
   windows:
     name: install-engine (Windows portable)

@@ -1585,6 +1585,26 @@ mod tests {
     }
 
     #[test]
+    fn windows_setup_installs_the_qualified_engine_version() {
+        let script = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("packaging/windows/MailSwiftSync.iss"),
+        )
+        .unwrap();
+        assert!(script.contains(&format!(
+            "#define ImapsyncVersion \"{}\"",
+            super::QUALIFIED_IMAPSYNC_VERSION
+        )));
+        assert!(script.contains("'install-engine --yes'"));
+        // The engine task is offered checked: it has no `unchecked` flag.
+        let task = script
+            .lines()
+            .find(|line| line.starts_with("Name: \"engine\""))
+            .unwrap();
+        assert!(!task.contains("unchecked"));
+    }
+
+    #[test]
     fn rosetta_is_installed_through_a_password_prompt() {
         let terminal = super::rosetta_install_command(super::Elevation::Sudo);
         assert_eq!(terminal.get_program(), "sudo");

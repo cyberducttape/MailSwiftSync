@@ -62,6 +62,7 @@ class DownloadGuideTests(unittest.TestCase):
         self.assertIn("Which file do I download?", out)
         self.assertIn("Open Anyway", out)
         self.assertIn("Run anyway", out)
+        self.assertIn("The Windows setup installs it for you", out)
         self.assertEqual(out.count("\n| "), 8)  # header row plus seven installers
 
     def test_missing_installers_are_left_out_not_invented(self):
