@@ -155,6 +155,42 @@ jobs:
           printf '%s' "$report" | tr -d '\n' |
             grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
 
+  macos-without-homebrew:
+    # Most Macs have no Homebrew: the self-contained engine from the pinned
+    # tarball must install with nothing else present (Rosetta is installed
+    # first on Apple silicon if the runner lacks it).
+    name: install-engine (macOS without Homebrew)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.92.0
+      - name: Build
+        run: cargo build --locked --release
+      - name: Hide Homebrew
+        run: |
+          set -euo pipefail
+          for brew in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+            if [ -e "$brew" ]; then sudo mv "$brew" "$brew.hidden"; fi
+          done
+      - name: Install the engine and confirm it is qualified
+        run: |
+          set -euo pipefail
+          state="$(mktemp -d)"
+          chmod 700 "$state"
+          export MAILSWIFTSYNC_STATE_PATH="$state/state.db"
+          target/release/mailswiftsync install-engine --yes 2>&1 | tee "$state/install.log"
+          grep -q 'self-contained 2.314 engine' "$state/install.log"
+          test -x "$state/engines/imapsync-2.314/imapsync_bin_Darwin_x86_64"
+          report="$(target/release/mailswiftsync doctor --json)"
+          printf '%s\n' "$report"
+          printf '%s' "$report" | tr -d '\n' |
+            grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+
   windows:
     name: install-engine (Windows portable)
     runs-on: windows-latest

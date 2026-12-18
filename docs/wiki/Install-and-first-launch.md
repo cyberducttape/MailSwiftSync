@@ -15,8 +15,25 @@
 
 ## Start MailSwiftSync
 
-For a release, verify the adjacent checksum, extract the archive, and run the
-platform binary. The exact verification commands are in the
+Download the installer for your computer from the
+[Releases page](https://github.com/cyberducttape/MailSwiftSync/releases). The
+top of each release page lists which file to pick:
+
+- **Windows:** `MailSwiftSync-Windows-Setup.exe`. Double-click it and follow
+  the setup; it can open MailSwiftSync when it finishes.
+- **Mac:** `MailSwiftSync-Mac-AppleSilicon.dmg` (M1 or newer) or
+  `MailSwiftSync-Mac-Intel.dmg`. Open it and drag **MailSwiftSync** into
+  **Applications**.
+- **Linux:** the `.deb` (Ubuntu, Debian, Mint) or `.rpm` (Fedora, RHEL)
+  package. Double-click it to open your software installer.
+
+Preview builds may not be signed yet. If Windows shows **Windows protected
+your PC**, click **More info**, then **Run anyway**. If macOS says
+MailSwiftSync was not opened, open **System Settings → Privacy & Security**
+and click **Open Anyway**.
+
+Portable archives, checksum and signature checks, and the command-line
+installers are in the
 [distribution installation guide](../distribution/INSTALL.md).
 
 For a source checkout only, build and start with:

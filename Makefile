@@ -31,6 +31,7 @@ script-check:
 	python3 tests/check_critical_coverage_test.py
 	python3 tests/scale_maildir_test.py
 	python3 tests/scale_docker_wait_test.py
+	python3 tests/release_download_guide_test.py
 
 evidence-check:
 	python3 tests/provider_evidence_generator_test.py

@@ -161,7 +161,7 @@ then, install the verified package files directly.
 
 5. Install the engine required by the migration:
    - arbitrary IMAP-to-IMAP on Debian/Ubuntu, Fedora/RHEL, Arch, macOS
-     (with Homebrew) or Windows: run `mailswiftsync install-engine` (or
+     or Windows: run `mailswiftsync install-engine` (or
      **Install imapsync 2.314** in **Choose migration engine**). It
      asks for confirmation first; pass `--yes` for a non-interactive install.
      Then, per platform:
@@ -175,15 +175,19 @@ then, install the verified package files directly.
        directory. The distribution's own imapsync package is never installed.
        RHEL, CentOS Stream, Rocky and AlmaLinux need EPEL and CRB enabled;
        Arch should be up to date (`sudo pacman -Syu`).
-     - macOS: Homebrew provides the Perl dependencies; the installer runs the
-       SHA-256-pinned imapsync 2.314 script from MailSwiftSync's private engine
-       directory.
+     - macOS with Homebrew: Homebrew provides the Perl dependencies; the
+       installer runs the SHA-256-pinned imapsync 2.314 script from
+       MailSwiftSync's private engine directory.
+     - macOS without Homebrew: copies the self-contained macOS build of
+       imapsync 2.314 out of the same pinned tarball into the private
+       `engines` directory. It is an Intel build: on Apple silicon the
+       installer first installs Apple's Rosetta if it is missing (the macOS
+       password dialog from the desktop, `sudo` from a terminal).
      - Windows: unpacks the verified portable engine into the private
        `engines` directory.
 
      Every route then runs the engine and accepts it only if it reports 2.314.
-   - arbitrary IMAP-to-IMAP on other platforms, or macOS without Homebrew:
-     install imapsync 2.314 manually from the official distribution
+   - arbitrary IMAP-to-IMAP on other platforms: install imapsync 2.314 manually from the official distribution
      (<https://imapsync.lamiral.info/dist2/>) following its `INSTALL.d`
      instructions, or use the pinned container image. `install-engine` prints
      this guidance on these platforms and changes nothing.
