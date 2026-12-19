@@ -142,6 +142,10 @@
 - Update `serde`, `serde_core` and `serde_derive` 1.0.229 → 1.0.230 in both
   lockfiles; 1.0.229 was yanked, which failed the `cargo deny` dependency
   policy on every pull request.
+- Move the container's Debian snapshot to 20261216T120000Z for shadow
+  1:4.13.1+dfsg1-0+deb12u1 (`login` and `passwd`, CVE-2026-150246, HIGH),
+  which failed the runtime image scan on every pull request. Dovecot stays
+  at `deb12u7`.
 - Move the container's Debian snapshot to 20261209T120000Z for util-linux
   2.38.1-5+deb12u4 (CVE-2026-53613) and glibc 2.36-9+deb12u15
   (CVE-2026-136270), both HIGH, which failed the runtime image scan.
