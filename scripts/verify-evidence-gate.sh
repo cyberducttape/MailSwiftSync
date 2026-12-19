@@ -290,7 +290,7 @@ try:
     import jsonschema
     has_jsonschema = True
 except ImportError:
-    raise SystemExit("jsonschema is required; install requirements-provider-evidence.txt")
+    raise SystemExit("jsonschema is required; install tests/provider-evidence/requirements.txt with pip --require-hashes")
 
 schema_file, pair, source_provider, destination_provider, expected_engine, expected_version, expected_source_auth, expected_destination_auth, minimum_mailboxes, minimum_messages, minimum_folders, minimum_bytes, scenarios_by_phase_json, scenario_requirements_json, phases_csv, *files = sys.argv[1:]
 required_scenarios_by_phase = json.loads(scenarios_by_phase_json)
