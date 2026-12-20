@@ -48,8 +48,8 @@ function Confirm-Step([string]$Question) {
     return ($answer -eq '' -or $answer -match '^(y|yes)$')
 }
 
-function Test-StableTag([string]$Tag) { return $Tag -cmatch '^v\d+\.\d+\.\d+$' }
-function Test-PreviewTag([string]$Tag) { return $Tag -cmatch '^v\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$' }
+function Test-StableTag([string]$Tag) { return $Tag -cmatch '^(v)?\d+\.\d+\.\d+$' }
+function Test-PreviewTag([string]$Tag) { return $Tag -cmatch '^(v)?\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$' }
 function Test-ReleaseMetadata($Release) {
     if ($Release.draft -isnot [bool] -or $Release.prerelease -isnot [bool] -or
         [string]::IsNullOrWhiteSpace($Release.tag_name)) {
