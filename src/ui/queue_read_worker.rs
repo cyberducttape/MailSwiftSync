@@ -29,6 +29,7 @@ pub(crate) struct QueueReadWorker {
     last_sent: Option<QueueReadRequest>,
     desired: Option<QueueReadRequest>,
     retry_after: Option<std::time::Instant>,
+    force_filter: bool,
 }
 
 fn worker_loop(path: PathBuf, requests: Receiver<QueueReadRequest>, responses: Sender<Response>) {
@@ -50,6 +51,7 @@ fn worker_loop(path: PathBuf, requests: Receiver<QueueReadRequest>, responses: S
                     selected_ids: Vec::new(),
                     all_selected: false,
                     selection_summary_requested: false,
+                    force_filter: false,
                 },
                 result: Err(format!(
                     "Could not open mailbox queue read connection: {error}"
@@ -95,6 +97,7 @@ impl QueueReadWorker {
             last_sent: None,
             desired: None,
             retry_after: None,
+            force_filter: false,
         })
     }
 
@@ -107,7 +110,7 @@ impl QueueReadWorker {
         if self.in_flight.is_some() {
             return true;
         }
-        let Some(request) = self.desired.clone() else {
+        let Some(mut request) = self.desired.clone() else {
             return true;
         };
         if self
@@ -116,7 +119,12 @@ impl QueueReadWorker {
         {
             return true;
         }
-        if self.last_sent.as_ref() == Some(&request) {
+        if self.force_filter {
+            request.force_filter = true;
+        }
+        let mut comparable = request.clone();
+        comparable.force_filter = false;
+        if self.last_sent.as_ref() == Some(&comparable) {
             return true;
         }
         if self
@@ -126,11 +134,12 @@ impl QueueReadWorker {
             .send(request.clone())
             .is_err()
         {
-            self.last_sent = Some(request);
+            self.last_sent = Some(comparable);
             return false;
         }
         self.in_flight = Some(request.clone());
-        self.last_sent = Some(request);
+        self.last_sent = Some(comparable);
+        self.force_filter = false;
         self.retry_after = None;
         true
     }
@@ -158,23 +167,30 @@ impl QueueReadWorker {
                             );
                             outcome = QueueReadPoll::Failed(error.clone());
                         } else {
-                            if projection
+                            let summary_failed = projection
                                 .selection_summary
                                 .as_ref()
-                                .is_some_and(Result::is_err)
-                            {
+                                .is_some_and(Result::is_err);
+                            if summary_failed {
                                 self.last_sent = None;
                                 self.retry_after = Some(
                                     std::time::Instant::now()
                                         + std::time::Duration::from_millis(500),
                                 );
+                                outcome = QueueReadPoll::Failed(
+                                    "mailbox selection summary could not be loaded".to_owned(),
+                                );
+                            } else {
+                                self.retry_after = None;
+                                outcome = QueueReadPoll::Applied;
                             }
                             queue.apply_read_projection(projection);
-                            self.retry_after = None;
-                            outcome = QueueReadPoll::Applied;
                         }
                     }
-                    Ok(_) => {}
+                    Ok(_) => {
+                        self.force_filter = true;
+                        self.last_sent = None;
+                    }
                     Err(error) => {
                         self.last_sent = None;
                         self.retry_after =
@@ -244,6 +260,7 @@ mod tests {
             selected_ids: vec!["mailbox-1".into()],
             all_selected: false,
             selection_summary_requested: true,
+            force_filter: false,
         }
     }
 

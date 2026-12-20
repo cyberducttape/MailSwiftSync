@@ -49,6 +49,21 @@ function Confirm-Step([string]$Question) {
 }
 
 function Test-StableTag([string]$Tag) { return $Tag -cmatch '^v\d+\.\d+\.\d+$' }
+function Test-PreviewTag([string]$Tag) { return $Tag -cmatch '^v\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$' }
+function Test-ReleaseMetadata($Release) {
+    if ($Release.draft -isnot [bool] -or $Release.prerelease -isnot [bool] -or
+        [string]::IsNullOrWhiteSpace($Release.tag_name)) {
+        throw 'GitHub returned malformed release metadata; refusing to choose a verification policy.'
+    }
+    if ($Release.draft) { return $false }
+    $stableTag = Test-StableTag $Release.tag_name
+    $previewTag = Test-PreviewTag $Release.tag_name
+    if (($stableTag -and $Release.prerelease) -or ($previewTag -and -not $Release.prerelease) -or
+        (-not $stableTag -and -not $previewTag)) {
+        throw "GitHub returned conflicting or unsupported release metadata for $($Release.tag_name)."
+    }
+    return $true
+}
 
 function Assert-Publisher([string]$Path, [string]$Tag) {
     $stable = Test-StableTag $Tag
@@ -84,18 +99,18 @@ function Find-AssetUrl([string]$Asset) {
     # would then hold a single item; the pipeline enumerates it so each
     # release (and its draft flag and tag) is examined on its own.
     $releases = @($response | ForEach-Object { $_ })
-    $stableReleaseExists = @($releases | Where-Object {
-        $_.draft -eq $false -and
-        (Test-StableTag $_.tag_name)
+    foreach ($release in $releases) { [void](Test-ReleaseMetadata $release) }
+    $published = @($releases | Where-Object { Test-ReleaseMetadata $_ })
+    $stableReleaseExists = @($published | Where-Object {
+        -not $_.prerelease -and (Test-StableTag $_.tag_name)
     }).Count -gt 0
     $previewFallback = -not $Prerelease -and -not $Version -and -not $stableReleaseExists
     if ($previewFallback) {
         Write-Host 'No stable release is published; selecting the newest preview build.'
     }
-    $published = @($releases | Where-Object { $_.draft -eq $false })
     if ($Version) {
         $requested = @($published | Where-Object { $_.tag_name -ceq $Version })
-        if ($requested.Count -gt 0 -and -not $Prerelease -and -not (Test-StableTag $Version)) {
+        if ($requested.Count -gt 0 -and -not $Prerelease -and $requested[0].prerelease) {
             $matchingAssets = @($requested[0].assets | Where-Object { $_.name -ceq $Asset })
             if ($matchingAssets.Count -gt 0) {
                 throw "Release $Version is a preview. Re-run with -Version $Version -Prerelease to install it."
@@ -103,12 +118,12 @@ function Find-AssetUrl([string]$Asset) {
         }
     }
     if ($Prerelease) {
-        $candidateReleases = @($published | Where-Object { -not (Test-StableTag $_.tag_name) }) +
-            @($published | Where-Object { Test-StableTag $_.tag_name })
+        $candidateReleases = @($published | Where-Object { $_.prerelease }) +
+            @($published | Where-Object { -not $_.prerelease })
     } elseif ($previewFallback) {
-        $candidateReleases = @($published | Where-Object { -not (Test-StableTag $_.tag_name) })
+        $candidateReleases = @($published | Where-Object { $_.prerelease })
     } else {
-        $candidateReleases = @($published | Where-Object { Test-StableTag $_.tag_name })
+        $candidateReleases = @($published | Where-Object { -not $_.prerelease -and (Test-StableTag $_.tag_name) })
     }
     foreach ($release in $candidateReleases) {
         if ($Version -and $release.tag_name -cne $Version) { continue }

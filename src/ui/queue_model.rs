@@ -40,6 +40,9 @@ pub(crate) struct QueueReadRequest {
     pub(crate) selected_ids: Vec<String>,
     pub(crate) all_selected: bool,
     pub(crate) selection_summary_requested: bool,
+    /// Ask the worker to resend the full filter even when its private cache
+    /// considers that filter unchanged.
+    pub(crate) force_filter: bool,
 }
 
 pub(crate) struct QueueReadProjection {
@@ -617,7 +620,8 @@ impl MailboxQueue {
             &request.state_filter,
             request.page_matches,
         );
-        let filter_changed = filter_result.as_ref().is_ok_and(|changed| *changed);
+        let filter_changed =
+            request.force_filter || filter_result.as_ref().is_ok_and(|changed| *changed);
         let mut filter_error = filter_result.as_ref().err().cloned();
         let (page_start, page, mut rows, selection_summary) = if filter_error.is_none() {
             let range = request.page_range.clone();
@@ -843,6 +847,7 @@ mod tests {
             selected_ids,
             all_selected: false,
             selection_summary_requested: true,
+            force_filter: false,
         };
 
         let mut worker_queue = MailboxQueue::default();
@@ -883,6 +888,7 @@ mod tests {
             selected_ids: Vec::new(),
             all_selected: false,
             selection_summary_requested: false,
+            force_filter: false,
         };
 
         let mut worker_queue = MailboxQueue::default();

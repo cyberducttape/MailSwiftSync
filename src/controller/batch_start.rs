@@ -112,12 +112,15 @@ impl App {
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        // A missing deadline only means an earlier backoff is not honoured;
-        // it is not a reason to refuse the run.
-        let retry_deadlines = self
-            .store
-            .pending_retry_deadlines(&project_id, now_unix)
-            .unwrap_or_default();
+        let retry_deadlines = match self.store.pending_retry_deadlines(&project_id, now_unix) {
+            Ok(deadlines) => deadlines,
+            Err(error) => {
+                self.bulk_message = format!(
+                    "Could not read retry deadlines from the durable migration ledger: {error}"
+                );
+                return;
+            }
+        };
         let selected_job_ids = prepared.selected_job_ids.clone();
         let job_count = selected_job_ids.len();
         let concurrency =
