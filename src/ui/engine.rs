@@ -561,7 +561,7 @@ impl App {
 }
 
 /// Whether the desktop can install the qualified engine itself: always when
-/// no root is needed (Windows, Homebrew), and through the system package
+/// no root is needed (Windows, macOS), and through the system package
 /// manager only when a graphical elevation prompt exists.
 fn desktop_install_available(plan: InstallPlan) -> bool {
     match plan {

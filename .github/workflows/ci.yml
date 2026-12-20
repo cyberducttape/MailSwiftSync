@@ -117,6 +117,8 @@ jobs:
           bash tests/install-sh.sh
       - name: Verify release archive root layout
         run: python3 tests/release_bundle_layout_test.py
+      - name: Test the release page's download guide
+        run: python3 tests/release_download_guide_test.py
       - name: Test release archive extraction safeguards
         run: python3 tests/archive_validation_test.py
       - name: Test runtime image scan gating and the pinned Trivy installer

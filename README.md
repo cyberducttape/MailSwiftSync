@@ -10,9 +10,24 @@
 
 ## Quick start
 
-**1. Install** from the [GitHub Releases page](https://github.com/cyberducttape/MailSwiftSync/releases). The command-line installers prefer a published stable release, and automatically select the newest published preview while the project has no stable release. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them. Linux package installation may ask for administrator authorization.
+**1. Download and install.** Open the [Releases page](https://github.com/cyberducttape/MailSwiftSync/releases), pick the newest release, and download the file for your computer. Each release page starts with the same table.
 
-Administrators and headless users can use the command-line installers below; they verify the release download's SHA-256 checksum:
+| Your computer | Download | Then |
+|---|---|---|
+| Windows 10 or 11 | `MailSwiftSync-Windows-Setup.exe` | Double-click it and follow the setup. It installs the mail-copy engine too. |
+| Mac with Apple silicon (M1 or newer) | `MailSwiftSync-Mac-AppleSilicon.dmg` | Open it and drag **MailSwiftSync** into **Applications**. |
+| Mac with an Intel processor | `MailSwiftSync-Mac-Intel.dmg` | Open it and drag **MailSwiftSync** into **Applications**. |
+| Ubuntu, Debian or Linux Mint | the file ending in `_amd64.deb` (`_arm64.deb` on ARM) | Double-click it to open your software installer. |
+| Fedora, RHEL, Rocky or AlmaLinux | the file ending in `.x86_64.rpm` (`.aarch64.rpm` on ARM) | Double-click it to open your software installer. |
+
+Not sure which Mac you have? Open the Apple menu and choose **About This Mac**: **Chip: Apple M…** means Apple silicon; **Processor: Intel** means Intel.
+
+Preview builds may not be signed yet, so your computer can warn you the first time:
+
+- **Windows:** if you see **Windows protected your PC**, click **More info**, then **Run anyway**.
+- **Mac:** if macOS says MailSwiftSync was not opened, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to MailSwiftSync.
+
+Prefer the command line? These installers pick the right build, check its SHA-256 checksum, put `mailswiftsync` on your PATH, add it to your applications menu or Start menu, and offer to install the mail-copy engine:
 
 ```bash
 # Linux and macOS
@@ -24,12 +39,9 @@ curl -fsSL https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/in
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/cyberducttape/MailSwiftSync/main/install.ps1)))
 ```
 
-The command installer puts `mailswiftsync` on your PATH, adds it to your applications
-menu or Start menu, and offers to install the qualified imapsync 2.314
-engine that copies the mail. Installing the engine may ask for an administrator
-password on Linux. Run the app installer again at any time to update MailSwiftSync.
+They prefer a published stable release and select the newest preview while the project has no stable release. Run one again at any time to update. Publisher signatures and notarization are available only when the release signing environment is configured; verify the specific release artifacts before relying on them.
 
-**2. Open MailSwiftSync** from your applications menu, or run `mailswiftsync`.
+**2. Open MailSwiftSync** from your applications menu, Start menu or Applications folder. MailSwiftSync copies mail with the imapsync 2.314 engine. The Windows setup and the command-line installers install it for you. After a Mac or Linux package install, MailSwiftSync offers it the first time it opens: click **Install imapsync 2.314** and approve the password prompt if one appears.
 
 **3. Migrate one mailbox:** on **Overview**, click **Configure first mailbox**
 and fill in the source and destination accounts. Then click the one blue
@@ -203,7 +215,7 @@ MailSwiftSync's trusted imapsync verification contract is qualified only for
 output is fail-closed and cannot become trusted MailSwiftSync verification
 evidence. Use the exact qualified version when migration proof matters.
 
-**One command (Debian/Ubuntu, Fedora/RHEL, Arch, macOS with Homebrew, and Windows):**
+**One command (Debian/Ubuntu, Fedora/RHEL, Arch, macOS, and Windows):**
 
 ```bash
 mailswiftsync install-engine
@@ -215,18 +227,23 @@ MailSwiftSync (the same pin as the container image), installs it — with
 `apt-get` via `sudo` on Debian/Ubuntu; on Fedora/RHEL and Arch by installing
 its Perl modules with `dnf` or `pacman` and placing the verified 2.314 script
 in MailSwiftSync's private per-user `engines` directory; with
-`brew install imapsync` on macOS; or by unpacking the portable engine into the
+Homebrew's Perl modules and the verified script on a Mac with Homebrew; by
+copying the self-contained macOS engine from the same verified tarball into the
+`engines` directory on a Mac without Homebrew (installing Apple's Rosetta
+first on Apple silicon if it is missing, which asks for your password); or by
+unpacking the portable engine into the
 `engines` directory on Windows — and then confirms that the engine reports
 2.314. The desktop offers the same
 action as **Install imapsync 2.314** in **Choose migration engine**
-(using `pkexec` for the package manager on Linux), next to **Check installed
+(using `pkexec` for the package manager on Linux and the macOS password
+dialog for Rosetta), next to **Check installed
 engine**. `mailswiftsync doctor` points to the command whenever the configured
 engine is missing or unqualified.
 
 Manual installation remains available:
 
 - **Ubuntu/Debian:** download the **2.314** `.deb` from the official imapsync distribution, then install it with `sudo apt install ./imapsync-*.deb`. Do not substitute the current package when trusted verification is required.
-- **macOS without Homebrew:** install 2.314 from the official tarball following its `INSTALL.d/INSTALL.Darwin.txt`, or use the pinned container image.
+- **macOS:** install 2.314 from the official tarball following its `INSTALL.d/INSTALL.Darwin.txt`, or use the pinned container image.
 - **Windows:** install the official Windows package and enter the full path to `imapsync.exe` in MailSwiftSync.
 
 Verify an imapsync installation in a terminal before configuring accounts:

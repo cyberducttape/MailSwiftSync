@@ -10,6 +10,22 @@ It prints a checklist of the engine, keyring, saved plan, and database, with
 what to do for anything that is not ready. Add `--connect` to also test the
 TLS connection to the saved plan's servers (it does not sign in).
 
+## “Windows protected your PC” or “MailSwiftSync Not Opened”
+
+Preview builds may not be signed yet, so Windows and macOS warn the first time
+you open them. On Windows, click **More info**, then **Run anyway**. On a Mac,
+open **System Settings → Privacy & Security**, scroll down and click
+**Open Anyway** next to MailSwiftSync. You only need to do this once.
+
+## “Apple's Rosetta could not be installed”
+
+On a Mac with Apple silicon and no Homebrew, MailSwiftSync's engine is an
+Intel program that runs through Apple's Rosetta. Installing the engine
+installs Rosetta first and asks for your password. If that was cancelled or
+failed, open Terminal, run
+`sudo softwareupdate --install-rosetta --agree-to-license`, then click
+**Install imapsync 2.314** again.
+
 ## “imapsync … is installed, but not the qualified version”
 
 Mail would still be copied, but MailSwiftSync could not verify the result.
