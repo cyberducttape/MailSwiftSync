@@ -209,8 +209,9 @@ select_release_asset() {
         next if $release->{draft};
         die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
         die "invalid release prerelease flag\n" unless exists $release->{prerelease} && ($release->{prerelease} eq JSON::PP::true || $release->{prerelease} eq JSON::PP::false);
-        my $stable_tag = $release->{tag_name} =~ /\Av\d+\.\d+\.\d+\z/;
-        die "conflicting release metadata\n" if $stable_tag == ($release->{prerelease} ? 1 : 0);
+        my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+        my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
+        die "conflicting release metadata\n" if ($stable_tag && $release->{prerelease}) || ($preview_tag && !$release->{prerelease}) || (!$stable_tag && !$preview_tag);
         next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
         my $stable = $stable_tag && !$release->{prerelease};
         next if $allow_prerelease && ($preview_pass ? $stable : !$stable);
@@ -243,8 +244,9 @@ has_published_stable_release() {
       next if $release->{draft};
       next unless defined($release->{tag_name}) && !ref($release->{tag_name});
       die "invalid release prerelease flag\n" unless exists($release->{prerelease}) && ($release->{prerelease} eq JSON::PP::true || $release->{prerelease} eq JSON::PP::false);
-      my $stable_tag = $release->{tag_name} =~ /\Av\d+\.\d+\.\d+\z/;
-      die "conflicting release metadata\n" if $stable_tag == ($release->{prerelease} ? 1 : 0);
+      my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+      my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
+      die "conflicting release metadata\n" if ($stable_tag && $release->{prerelease}) || ($preview_tag && !$release->{prerelease}) || (!$stable_tag && !$preview_tag);
       exit 0 if $stable_tag && !$release->{prerelease};
     }
     exit 1;
@@ -479,7 +481,7 @@ KEY
 
 # Whether a release tag is a stable release rather than a preview.
 is_stable_tag() {
-  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  printf '%s\n' "$1" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
 # verify_checksum_signature TAG CHECKSUM SIGNATURE|""
