@@ -7,8 +7,11 @@ if [[ -z "$tag" ]]; then
   exit 2
 fi
 
-if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]]; then
+if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo stable
+elif [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]]; then
   echo preview
 else
-  echo stable
+  echo "invalid release tag: $tag" >&2
+  exit 2
 fi

@@ -566,6 +566,7 @@ impl App {
             selected_ids,
             all_selected: self.bulk_all_selected,
             selection_summary_requested,
+            force_filter: false,
         }
     }
 
