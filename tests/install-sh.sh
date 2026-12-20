@@ -231,13 +231,14 @@ classification="$(classify "$work/other-platform.json" mailswiftsync-x86_64-unkn
 [ "$classification" = no_compatible_assets ] || fail "wrong platform was classified as '$classification'"
 printf '[{"tag_name":"1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.invalid/app.tar.gz"}]}]' >"$work/no-v-stable.json"
 selected="$( load; select_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
-[ -z "$selected" ] || fail "a no-v tag bypassed stable-release signature policy"
-if ( load; is_stable_tag 1.0.0 ); then
-  fail "an unprefixed numeric tag was considered stable for signature enforcement"
+[ "$selected" = "https://example.invalid/app.tar.gz" ] ||
+  fail "a valid unprefixed stable tag was not selected"
+if ! ( load; is_stable_tag 1.0.0 ); then
+  fail "an unprefixed numeric stable tag was not protected by signature enforcement"
 fi
 selected="$( load; select_default_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
 [ "$selected" = "https://example.invalid/app.tar.gz" ] ||
-  fail "an unprefixed numeric tag was not treated as preview in default selection"
+  fail "an unprefixed numeric stable tag was not selected by default"
 
 # --- token handling --------------------------------------------------------
 # shellcheck disable=SC2034 # read by github_token_usable
