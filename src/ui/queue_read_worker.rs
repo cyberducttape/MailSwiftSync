@@ -161,6 +161,7 @@ impl QueueReadWorker {
                             && projection.generation == current.generation =>
                     {
                         if let Some(error) = projection.filter_error.as_ref() {
+                            self.force_filter = true;
                             self.last_sent = None;
                             self.retry_after = Some(
                                 std::time::Instant::now() + std::time::Duration::from_millis(500),

@@ -50,7 +50,7 @@ function Confirm-Step([string]$Question) {
 
 function Test-StableTag([string]$Tag) { return $Tag -cmatch '^(v)?\d+\.\d+\.\d+$' }
 function Test-PreviewTag([string]$Tag) { return $Tag -cmatch '^(v)?\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$' }
-function Test-ReleaseMetadata($Release) {
+function Test-ReleaseMetadata($Release, [bool]$Explicit = $false) {
     if ($Release.draft -isnot [bool] -or $Release.prerelease -isnot [bool] -or
         [string]::IsNullOrWhiteSpace($Release.tag_name)) {
         throw 'GitHub returned malformed release metadata; refusing to choose a verification policy.'
@@ -60,7 +60,8 @@ function Test-ReleaseMetadata($Release) {
     $previewTag = Test-PreviewTag $Release.tag_name
     if (($stableTag -and $Release.prerelease) -or ($previewTag -and -not $Release.prerelease) -or
         (-not $stableTag -and -not $previewTag)) {
-        throw "GitHub returned conflicting or unsupported release metadata for $($Release.tag_name)."
+        if ($Explicit) { throw "GitHub returned conflicting or unsupported release metadata for $($Release.tag_name)." }
+        return $false
     }
     return $true
 }
@@ -99,7 +100,10 @@ function Find-AssetUrl([string]$Asset) {
     # would then hold a single item; the pipeline enumerates it so each
     # release (and its draft flag and tag) is examined on its own.
     $releases = @($response | ForEach-Object { $_ })
-    foreach ($release in $releases) { [void](Test-ReleaseMetadata $release) }
+    if ($Version) {
+        $explicitRelease = @($releases | Where-Object { $_.tag_name -ceq $Version })
+        if ($explicitRelease.Count -gt 0) { [void](Test-ReleaseMetadata $explicitRelease[0] $true) }
+    }
     $published = @($releases | Where-Object { Test-ReleaseMetadata $_ })
     $stableReleaseExists = @($published | Where-Object {
         -not $_.prerelease -and (Test-StableTag $_.tag_name)

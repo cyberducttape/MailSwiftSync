@@ -85,6 +85,18 @@ impl App {
                 return;
             }
         };
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let retry_deadlines = match self.store.pending_retry_deadlines(&project_id, now_unix) {
+            Ok(deadlines) => deadlines,
+            Err(error) => {
+                self.bulk_message = format!(
+                    "Could not read retry deadlines from the durable migration ledger: {error}"
+                );
+                return;
+            }
+        };
         let admission = match admit_batch_launch(BatchLaunchRequest {
             store: &self.store,
             project_id: &project_id,
@@ -109,18 +121,6 @@ impl App {
             }
         };
         let prepared = admission.prepared;
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let retry_deadlines = match self.store.pending_retry_deadlines(&project_id, now_unix) {
-            Ok(deadlines) => deadlines,
-            Err(error) => {
-                self.bulk_message = format!(
-                    "Could not read retry deadlines from the durable migration ledger: {error}"
-                );
-                return;
-            }
-        };
         let selected_job_ids = prepared.selected_job_ids.clone();
         let job_count = selected_job_ids.len();
         let concurrency =
