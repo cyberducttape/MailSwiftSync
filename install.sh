@@ -205,13 +205,17 @@ select_release_asset() {
     for my $preview_pass (@passes) {
       for my $release (@releases) {
         die "invalid release object\n" unless ref($release) eq "HASH";
-        die "invalid release draft flag\n" unless exists $release->{draft} && ($release->{draft} eq JSON::PP::true || $release->{draft} eq JSON::PP::false);
+        die "invalid release draft flag\n" unless exists $release->{draft} && JSON::PP::is_bool($release->{draft});
         next if $release->{draft};
         die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
-        die "invalid release prerelease flag\n" unless exists $release->{prerelease} && ($release->{prerelease} eq JSON::PP::true || $release->{prerelease} eq JSON::PP::false);
+        die "invalid release prerelease flag\n" unless exists $release->{prerelease} && JSON::PP::is_bool($release->{prerelease});
         my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
         my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
-        die "conflicting release metadata\n" if ($stable_tag && $release->{prerelease}) || ($preview_tag && !$release->{prerelease}) || (!$stable_tag && !$preview_tag);
+        my $valid = ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
+        if (!$valid) {
+          die "conflicting release metadata for requested tag\n" if length($wanted_tag) && $release->{tag_name} eq $wanted_tag;
+          next;
+        }
         next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
         my $stable = $stable_tag && !$release->{prerelease};
         next if $allow_prerelease && ($preview_pass ? $stable : !$stable);
@@ -240,13 +244,13 @@ has_published_stable_release() {
     my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
     for my $release (@releases) {
       die "invalid release object\n" unless ref($release) eq "HASH";
-      die "invalid release draft flag\n" unless exists($release->{draft}) && ($release->{draft} eq JSON::PP::true || $release->{draft} eq JSON::PP::false);
+      die "invalid release draft flag\n" unless exists($release->{draft}) && JSON::PP::is_bool($release->{draft});
       next if $release->{draft};
       next unless defined($release->{tag_name}) && !ref($release->{tag_name});
-      die "invalid release prerelease flag\n" unless exists($release->{prerelease}) && ($release->{prerelease} eq JSON::PP::true || $release->{prerelease} eq JSON::PP::false);
+      die "invalid release prerelease flag\n" unless exists($release->{prerelease}) && JSON::PP::is_bool($release->{prerelease});
       my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
       my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
-      die "conflicting release metadata\n" if ($stable_tag && $release->{prerelease}) || ($preview_tag && !$release->{prerelease}) || (!$stable_tag && !$preview_tag);
+      next unless ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
       exit 0 if $stable_tag && !$release->{prerelease};
     }
     exit 1;
@@ -284,12 +288,20 @@ classify_missing_release_asset() {
     $expected_suffix =~ s/\Amailswiftsync-(?:x86_64|aarch64)-//;
     for my $release (@releases) {
       die "invalid release object\n" unless ref($release) eq "HASH";
-      die "invalid release draft flag\n" unless exists $release->{draft};
+      die "invalid release draft flag\n" unless exists $release->{draft} && JSON::PP::is_bool($release->{draft});
       next if $release->{draft};
       die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name});
+      die "invalid release prerelease flag\n" unless exists $release->{prerelease} && JSON::PP::is_bool($release->{prerelease});
+      my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+      my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
+      my $valid = ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
+      if (!$valid) {
+        die "conflicting release metadata for requested tag\n" if length($wanted_tag) && $release->{tag_name} eq $wanted_tag;
+        next;
+      }
       next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
       $published++;
-      my $is_preview = $release->{tag_name} !~ /\Av\d+\.\d+\.\d+\z/;
+      my $is_preview = $release->{prerelease};
       $stable++ unless $is_preview;
       die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
       for my $item (@{$release->{assets}}) {
