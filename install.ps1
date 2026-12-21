@@ -181,7 +181,7 @@ function Install-VerifiedExecutable([string]$Source, [string]$Executable) {
                     try {
                         Move-Item -LiteralPath $Executable -Destination $previous -Force -ErrorAction Stop
                     } catch {
-                        throw "Could not install the new MailSwiftSync ($installError). The restored executable failed verification and could not be preserved at $previous: $($_.Exception.Message)"
+                        throw "Could not install the new MailSwiftSync ($installError). The restored executable failed verification and could not be preserved at $($previous): $($_.Exception.Message)"
                     }
                     throw "Could not install the new MailSwiftSync ($installError). The previous executable failed verification and is preserved at $previous."
                 }
