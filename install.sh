@@ -206,9 +206,9 @@ select_release_asset() {
       for my $release (@releases) {
         die "invalid release object\n" unless ref($release) eq "HASH";
         die "invalid release draft flag\n" unless exists $release->{draft} && JSON::PP::is_bool($release->{draft});
-        next if $release->{draft};
-        die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
+        die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && $release->{tag_name} =~ /\S/;
         die "invalid release prerelease flag\n" unless exists $release->{prerelease} && JSON::PP::is_bool($release->{prerelease});
+        next if $release->{draft};
         my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
         my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
         my $valid = ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
@@ -245,9 +245,9 @@ has_published_stable_release() {
     for my $release (@releases) {
       die "invalid release object\n" unless ref($release) eq "HASH";
       die "invalid release draft flag\n" unless exists($release->{draft}) && JSON::PP::is_bool($release->{draft});
-      next if $release->{draft};
-      next unless defined($release->{tag_name}) && !ref($release->{tag_name});
+      die "invalid release tag\n" unless defined($release->{tag_name}) && !ref($release->{tag_name}) && $release->{tag_name} =~ /\S/;
       die "invalid release prerelease flag\n" unless exists($release->{prerelease}) && JSON::PP::is_bool($release->{prerelease});
+      next if $release->{draft};
       my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
       my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
       next unless ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
@@ -289,9 +289,9 @@ classify_missing_release_asset() {
     for my $release (@releases) {
       die "invalid release object\n" unless ref($release) eq "HASH";
       die "invalid release draft flag\n" unless exists $release->{draft} && JSON::PP::is_bool($release->{draft});
-      next if $release->{draft};
-      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name});
+      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && $release->{tag_name} =~ /\S/;
       die "invalid release prerelease flag\n" unless exists $release->{prerelease} && JSON::PP::is_bool($release->{prerelease});
+      next if $release->{draft};
       my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
       my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
       my $valid = ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});

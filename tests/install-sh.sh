@@ -112,6 +112,53 @@ if ( load --dir "$newline_dir" ) 2>/dev/null; then
 fi
 
 # --- release selection and failure classification --------------------------
+while IFS= read -r fixture; do
+  expected="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expected"])' "$fixture")"
+  tag="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tag_name"])' "$fixture")"
+  python3 - "$fixture" "$work/shared-release-fixture.json" <<'PY'
+import json
+import sys
+
+release = json.loads(sys.argv[1])
+release.pop("expected")
+release["assets"] = [{
+    "name": "mailswiftsync-x86_64-unknown-linux-gnu.tar.gz",
+    "browser_download_url": "https://example.invalid/shared-fixture.tar.gz",
+}]
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    json.dump([release], output)
+PY
+  case "$expected" in
+    stable)
+      selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+      [ "$selected" = "https://example.invalid/shared-fixture.tar.gz" ] ||
+        fail "Bash did not classify shared stable fixture $tag as stable"
+      ;;
+    preview)
+      selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+      [ -z "$selected" ] || fail "Bash selected shared preview fixture $tag without opt-in"
+      selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
+      [ "$selected" = "https://example.invalid/shared-fixture.tar.gz" ] ||
+        fail "Bash did not classify shared preview fixture $tag as preview"
+      ;;
+    draft|unsupported)
+      for allow_preview in 0 1; do
+        selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' "$allow_preview" )"
+        [ -z "$selected" ] || fail "Bash selected shared $expected fixture $tag"
+      done
+      if [ "$expected" = unsupported ] &&
+        ( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu "$tag" 1 ) >/dev/null 2>&1; then
+        fail "Bash accepted explicitly requested unsupported fixture $tag"
+      fi
+      ;;
+    malformed)
+      if ( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 ) >/dev/null 2>&1; then
+        fail "Bash accepted malformed shared release metadata for $tag"
+      fi
+      ;;
+  esac
+done < <(python3 -c 'import json,sys; [print(json.dumps(row)) for row in json.load(open(sys.argv[1], encoding="utf-8"))]' "$root/tests/release-metadata-fixtures.json")
+
 cat >"$work/releases.json" <<'JSON'
 [{"tag_name":"v9.9.9","draft":true,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/untagged-1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
  {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
