@@ -155,6 +155,16 @@ fn cleanup_persisted_unattached_oauth_credential(
         .map_err(|error| format!("could not clear completed cleanup state: {error}"))
 }
 
+fn validate_oauth_cleanup_target(credential_id: &str) -> Result<(), String> {
+    crate::oauth_authorize::validate_keyring_id(credential_id)?;
+    if !crate::oauth_authorize::is_generated_refresh_credential_id(credential_id) {
+        return Err(
+            "OAuth authorization requires a fresh MailSwiftSync-generated keyring ID so an unattached credential can be cleaned up safely. Start a new authorization to generate one.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn deliver_oauth_persistence_result(
     sender: std::sync::mpsc::Sender<crate::ui::app_state::OAuthAuthorizationMessage>,
     persisted: crate::ui::app_state::OAuthAuthorizationPersisted,
@@ -2445,7 +2455,7 @@ impl App {
         // can therefore never overwrite a credential if settings change while
         // keyring IPC is in progress.
         let target = self.oauth_keyring_target(result.source).to_owned();
-        if let Err(error) = crate::oauth_authorize::validate_keyring_id(&target) {
+        if let Err(error) = validate_oauth_cleanup_target(&target) {
             result.detail = Some(format!(
                 "The mailbox authenticated, but its OAuth credential reference is invalid: {error}"
             ));
@@ -3070,7 +3080,7 @@ fn oauth_authorization_marker(
 mod tests {
     use super::{
         authorization_missing, deliver_oauth_persistence_result, manual_oauth_refresh_marker,
-        oauth_authorization_marker,
+        oauth_authorization_marker, validate_oauth_cleanup_target,
     };
     use crate::migration_plan::Form;
 
@@ -3250,5 +3260,16 @@ mod tests {
         );
         drop(store);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn oauth_cleanup_rejects_operator_ids_that_are_not_freshly_generated() {
+        let generated = format!(
+            "mailswiftsync-source-alice@example.org-{}",
+            uuid::Uuid::new_v4()
+        );
+        assert!(validate_oauth_cleanup_target(&generated).is_ok());
+        let error = validate_oauth_cleanup_target("operator-managed-refresh-token").unwrap_err();
+        assert!(error.contains("fresh MailSwiftSync-generated keyring ID"));
     }
 }
