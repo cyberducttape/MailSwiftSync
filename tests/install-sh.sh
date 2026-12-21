@@ -127,9 +127,8 @@ selected="$( load; select_default_release_asset "$work/releases.json" mailswifts
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "default selection did not prefer a published stable release"
 printf '[{"tag_name":"v1.0.0","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$work/stable-tag-prerelease.json"
-if ( load; select_release_asset "$work/stable-tag-prerelease.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 ) >/dev/null 2>&1; then
-  fail "stable-only selection accepted a stable tag marked prerelease"
-fi
+selected="$( load; select_release_asset "$work/stable-tag-prerelease.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ -z "$selected" ] || fail "stable-only selection accepted a stable tag marked prerelease"
 cat >"$work/historical-release-catalog.json" <<'JSON'
 [{"tag_name":"1.0.0","draft":true,"prerelease":false,"assets":[]},
  {"tag_name":"v0.1.0-alpha.4","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v0.1.0-alpha.4/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
