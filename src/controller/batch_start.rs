@@ -330,4 +330,59 @@ mod tests {
         assert!(!app.bulk_live_confirmed);
         assert!(app.receiver.is_none() && app.run_id.is_none() && app.active_run.is_none());
     }
+
+    #[test]
+    fn retry_deadline_read_failure_does_not_commit_batch_admission() {
+        let mut test = app_with_rows(1);
+        let app = &mut test.app;
+        app.bulk_mode = BatchExecutionMode::Preflight;
+        let project_id = app.queue.project_id().unwrap().to_owned();
+        let connection = rusqlite::Connection::open(
+            app.state_path
+                .as_ref()
+                .expect("test app has a durable ledger"),
+        )
+        .unwrap();
+        let job_id: String = connection
+            .query_row(
+                "SELECT id FROM mailbox_jobs WHERE project_id=?1 LIMIT 1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runs(id, project_id, job_id, engine, status) VALUES ('retry-read-fault-run', ?1, ?2, 'imapsync', 'completed')",
+                [&project_id, &job_id],
+            )
+            .unwrap();
+        // SQLite permits a blob in a TEXT column. Reading it as a Rust String
+        // makes pending_retry_deadlines fail while normal ledger writes remain
+        // usable, matching the failure that must be handled before admission.
+        connection
+            .execute(
+                "INSERT INTO events(project_id, run_id, kind, detail) VALUES (?1, 'retry-read-fault-run', 'retry_scheduled', x'80')",
+                [&project_id],
+            )
+            .unwrap();
+        assert!(app.store.pending_retry_deadlines(&project_id, 0).is_err());
+
+        app.start_bulk();
+
+        assert!(app.bulk_message.contains("Could not read retry deadlines"));
+        assert!(app.receiver.is_none());
+        assert!(app.run_id.is_none());
+        assert!(app.active_run.is_none());
+        let durable_runs: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE project_id=?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            durable_runs, 1,
+            "failed preparation must not create additional runs"
+        );
+    }
 }
