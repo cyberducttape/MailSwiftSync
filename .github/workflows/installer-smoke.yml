@@ -8,6 +8,7 @@ on:
     paths:
       - "install.sh"
       - "install.ps1"
+      - "tests/install-ps1-transaction.ps1"
       - "docs/distribution/INSTALL.md"
       - "docs/distribution/release-manifest-preview.txt"
       - "scripts/test-install-docs.py"
@@ -21,6 +22,7 @@ on:
     paths:
       - "install.sh"
       - "install.ps1"
+      - "tests/install-ps1-transaction.ps1"
       - "docs/distribution/INSTALL.md"
       - "docs/distribution/release-manifest-preview.txt"
       - "scripts/test-install-docs.py"
@@ -161,6 +163,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test Windows installer replacement and rollback failures
+        shell: pwsh
+        run: ./tests/install-ps1-transaction.ps1
       - name: Install into a temporary directory
         shell: pwsh
         env:
