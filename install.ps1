@@ -52,7 +52,7 @@ function Test-StableTag([string]$Tag) { return $Tag -cmatch '^(v)?\d+\.\d+\.\d+$
 function Test-PreviewTag([string]$Tag) { return $Tag -cmatch '^(v)?\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$' }
 function Test-ReleaseMetadata($Release, [bool]$Explicit = $false) {
     if ($Release.draft -isnot [bool] -or $Release.prerelease -isnot [bool] -or
-        [string]::IsNullOrWhiteSpace($Release.tag_name)) {
+        $Release.tag_name -isnot [string] -or [string]::IsNullOrWhiteSpace($Release.tag_name)) {
         throw 'GitHub returned malformed release metadata; refusing to choose a verification policy.'
     }
     if ($Release.draft) { return $false }
