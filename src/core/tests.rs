@@ -7438,7 +7438,8 @@ fn ledger_write_workload_benchmark() {
         directory_root.display()
     );
     let directory = directory_root.join(format!("mailswiftsync-ledger-bench-{}", Uuid::new_v4()));
-    crate::credentials::ensure_private_directory(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    crate::credentials::restrict_directory_permissions(&directory).unwrap();
     let path = directory.join("state.db");
     let wal = directory.join("state.db-wal");
     let db = StateStore::open(&path).unwrap();

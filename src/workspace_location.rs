@@ -417,7 +417,8 @@ mod tests {
         let (file, directory) = location();
         assert_eq!(file.load_checked(), (SavedWorkspaces::default(), None));
 
-        crate::credentials::ensure_private_directory(&directory.join("config")).unwrap();
+        std::fs::create_dir(directory.join("config")).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory.join("config")).unwrap();
         std::fs::write(&file.0, "current = [damaged").unwrap();
         assert!(matches!(
             file.load_checked().1,

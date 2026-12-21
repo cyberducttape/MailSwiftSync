@@ -640,9 +640,11 @@ mod oauth_refresh_lock_tests {
         let runtime_base = crate::credentials::secret_runtime_base();
         crate::credentials::remove_empty_secret_directory(&runtime_directory).unwrap();
         let directory = runtime_base.join(format!("test-oauth-recovery-{}", uuid::Uuid::new_v4()));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let recovery_directory = directory.join("oauth-refresh-recovery");
-        crate::credentials::ensure_private_directory(&recovery_directory).unwrap();
+        std::fs::create_dir(&recovery_directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&recovery_directory).unwrap();
         let recovery_path =
             oauth_refresh_recovery_path(&recovery_directory, "shared-refresh-credential");
         let run_config_path = directory.join("run-refresh.json");

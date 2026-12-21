@@ -1103,7 +1103,8 @@ mod tests {
                 "mailswiftsync-opening-{}",
                 uuid::Uuid::new_v4().simple()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let ledger = directory.join("state.db");
         let mut app = App::from_state_path(Some(&ledger));
         app.folder_opening = Some((
@@ -1516,7 +1517,8 @@ mod tests {
                 "mailswiftsync-switch-{}",
                 uuid::Uuid::new_v4().simple()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let mut app = App::from_state_path(Some(&directory.join("state.db")));
         assert!(app.workspace_switch_allowed());
 
