@@ -362,4 +362,72 @@ mod tests {
         drop(worker);
         let _ = std::fs::remove_dir_all(directory);
     }
+
+    #[test]
+    fn a_row_read_failure_retries_the_filter_after_the_database_recovers() {
+        use crate::bulk_import::{BulkImportResult, BulkJob};
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-queue-read-retry-{}",
+            uuid::Uuid::new_v4()
+        ));
+        crate::credentials::ensure_private_directory(&directory).unwrap();
+        let path = directory.join("state.db");
+        let mut app = crate::App::from_state_path(Some(&path));
+        let mut form = app.form.clone_without_credentials();
+        form.profile.source_host = "source.example".into();
+        form.profile.destination_host = "destination.example".into();
+        form.profile.source_user = "alice@example.org".into();
+        form.profile.destination_user = "alice@example.net".into();
+        let job = BulkJob::from_form("Alice".into(), form, "test import".into());
+        app.apply_bulk_import_result(Ok(BulkImportResult::Jobs(vec![job])));
+        let project_id = app.queue.project_id().unwrap().to_owned();
+        let mut queue = MailboxQueue::default();
+        queue.attach(project_id.clone(), 1);
+        let mut request = request();
+        request.project_id = Some(project_id);
+        request.len = 1;
+        request.generation = queue.generation();
+        request.search.clear();
+        request.state_filter.clear();
+        request.page_range = 0..1;
+
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let mut worker = QueueReadWorker::spawn(path.clone()).unwrap();
+        connection
+            .execute_batch("ALTER TABLE mailbox_jobs RENAME TO hidden_mailbox_jobs")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_read_failure = false;
+        while !saw_read_failure {
+            assert!(
+                Instant::now() < deadline,
+                "queue read failure was not reported"
+            );
+            saw_read_failure =
+                matches!(worker.poll(&mut queue, &request), QueueReadPoll::Failed(_));
+            if !saw_read_failure {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        connection
+            .execute_batch("ALTER TABLE hidden_mailbox_jobs RENAME TO mailbox_jobs")
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut applied = false;
+        while !applied {
+            assert!(Instant::now() < deadline, "queue filter was not restored");
+            applied = matches!(worker.poll(&mut queue, &request), QueueReadPoll::Applied);
+            if !applied {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(queue.current_filter_matches("", "", false));
+        assert_eq!(queue.visible_count(), 1);
+        assert_eq!(queue.cached_visible_page(0..1).unwrap().len(), 1);
+        drop(worker);
+        drop(connection);
+        drop(app);
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
