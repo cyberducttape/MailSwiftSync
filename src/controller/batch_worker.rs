@@ -153,9 +153,11 @@ pub(crate) struct BatchExecutionContext {
 /// one controller-owned operation. Callers only retain the handles needed to
 /// render state and request cancellation; channel sizing and worker startup
 /// policy do not leak into the egui composition root.
-pub(crate) fn launch_batch_worker(context: BatchExecutionContext) -> BatchWorkerLaunch {
+pub(crate) fn launch_batch_worker_with_cancel(
+    context: BatchExecutionContext,
+    cancel: Arc<AtomicBool>,
+) -> BatchWorkerLaunch {
     let (tx, receiver) = mpsc::sync_channel(MAX_BATCH_PENDING_EVENTS);
-    let cancel = Arc::new(AtomicBool::new(false));
     spawn_batch_worker(context, tx, Arc::clone(&cancel));
     BatchWorkerLaunch { cancel, receiver }
 }

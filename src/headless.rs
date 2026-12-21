@@ -1272,6 +1272,7 @@ fn headless_batch_execute_selected_inner(
     app.form.dry_run = true;
     app.bulk_mode = BatchExecutionMode::Preflight;
     app.start_bulk();
+    wait_for_batch_admission_until(&mut app, stop)?;
     if app.receiver.is_none() {
         return Err(format!(
             "batch preflight was not admitted; refusing success: {}",
@@ -1324,6 +1325,7 @@ fn headless_batch_execute_selected_inner(
     app.bulk_mode = BatchExecutionMode::Live;
     app.bulk_live_confirmed = true;
     app.start_bulk();
+    wait_for_batch_admission_until(&mut app, stop)?;
     if app.receiver.is_none() {
         return Err(format!(
             "batch live execution was not admitted; refusing success: {}",
@@ -1611,6 +1613,19 @@ fn supervisor_should_retry_storage_error(error: &rusqlite::Error) -> bool {
 
 pub(crate) fn wait_for_headless_controller(app: &mut App) -> Result<(), String> {
     wait_for_headless_controller_until(app, None)
+}
+
+fn wait_for_batch_admission_until(app: &mut App, stop: Option<&AtomicBool>) -> Result<(), String> {
+    while app.batch_admission_receiver.is_some() {
+        app.poll();
+        if stop.is_some_and(|stop| stop.load(Ordering::Acquire))
+            && let Some(cancel) = &app.batch_admission_cancel
+        {
+            cancel.store(true, Ordering::Release);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 /// Why a run ended early when its caller raised the stop flag.

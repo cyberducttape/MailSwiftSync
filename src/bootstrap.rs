@@ -663,6 +663,8 @@ impl App {
             pending_sheet_import: None,
             bulk_sheet_index: 0,
             bulk_import_receiver: None,
+            batch_admission_receiver: None,
+            batch_admission_cancel: None,
             bulk_live_run: false,
             bulk_retry_scope: BulkRetryScope::default(),
             verification_exception_operator: String::new(),

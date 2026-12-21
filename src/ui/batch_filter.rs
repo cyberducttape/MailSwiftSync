@@ -266,7 +266,7 @@ pub(crate) mod tests {
         app.bulk_mode = crate::controller::BatchExecutionMode::Preflight;
         app.bulk_retry_scope = crate::controller::BulkRetryScope::All;
         app.start_bulk();
-        assert!(app.receiver.is_some(), "{}", app.bulk_message);
+        assert!(app.running(), "{}", app.bulk_message);
         crate::headless::wait_for_headless_controller(&mut app).unwrap();
         let mut states = Vec::new();
         app.store

@@ -418,6 +418,11 @@ pub(crate) struct App {
     pub(crate) pending_sheet_import: Option<PendingSheetImport>,
     pub(crate) bulk_sheet_index: usize,
     pub(crate) bulk_import_receiver: Option<Receiver<Result<BulkImportResult, String>>>,
+    /// Full queue admission runs away from the render thread; the token is
+    /// honoured before durable admission and by the execution worker after it.
+    pub(crate) batch_admission_receiver:
+        Option<Receiver<Result<crate::controller::BatchAdmissionCompletion, String>>>,
+    pub(crate) batch_admission_cancel: Option<Arc<AtomicBool>>,
     pub(crate) bulk_live_run: bool,
     /// Live retry scope defaults to unresolved rows and is process-local UI
     /// state; durable child/run IDs remain the execution identity.
@@ -915,7 +920,7 @@ impl App {
     }
 
     pub(crate) fn running(&self) -> bool {
-        self.receiver.is_some()
+        self.receiver.is_some() || self.batch_admission_receiver.is_some()
     }
 
     /// Whether the workspace can be replaced now without losing work.
