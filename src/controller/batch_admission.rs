@@ -70,6 +70,14 @@ pub(crate) struct BatchLaunchRequest<'a> {
     /// identity ambiguity. This must not satisfy the destination case gate.
     pub(crate) acknowledge_ambiguous_mailbox_identity: bool,
     pub(crate) run_id: &'a str,
+    /// Cancellation is honoured before durable admission commits. Once the
+    /// parent and child runs are committed, the same token is handed to the
+    /// execution worker so cancellation settles those durable rows safely.
+    pub(crate) cancel: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+fn admission_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// Decode a persisted batch row without ever substituting a default plan.
@@ -112,7 +120,11 @@ pub(crate) fn admit_batch_launch(
         acknowledge_ambiguous_destination_case,
         acknowledge_ambiguous_mailbox_identity,
         run_id,
+        cancel,
     } = request;
+    if admission_cancelled(cancel) {
+        return Err("Batch admission was cancelled before it began.".into());
+    }
     let concurrency =
         crate::migration_plan::effective_batch_concurrency(fallback_profile.batch_concurrency);
     let organization_policy = crate::organization_policy::OrganizationPolicy::load()
@@ -144,6 +156,9 @@ pub(crate) fn admit_batch_launch(
         .map_err(|error| {
             format!("Could not read the durable batch queue; batch was not started: {error}")
         })?;
+    if admission_cancelled(cancel) {
+        return Err("Batch admission was cancelled; no batch was started.".into());
+    }
     if let Some(expected_hash) = expected_action_plan_hash
         && plan.finish().identity_hash != expected_hash
     {
@@ -191,6 +206,9 @@ pub(crate) fn admit_batch_launch(
     let mut ambiguous_case_collision = false;
     let mut ambiguous_mailbox_identity = false;
     for chunk in selected_ids.chunks(500) {
+        if admission_cancelled(cancel) {
+            return Err("Batch admission was cancelled; no batch was started.".into());
+        }
         let plans = store
             .queue_plans(project_id, chunk)
             .map_err(|error| format!("Could not read durable batch plans: {error}"))?;
@@ -201,6 +219,9 @@ pub(crate) fn admit_batch_launch(
             );
         }
         for row in plans {
+            if admission_cancelled(cancel) {
+                return Err("Batch admission was cancelled; no batch was started.".into());
+            }
             let label = row.label.clone();
             let mut form = crate::controller::queue::job_from_plan_with_batch_policy(
                 &row,
@@ -307,6 +328,9 @@ pub(crate) fn admit_batch_launch(
     )?;
     validate_batch_throttle_with_policy(fallback_profile, concurrency, &organization_policy)?;
     let prepared = preparation.finish()?;
+    if admission_cancelled(cancel) {
+        return Err("Batch admission was cancelled; no batch was started.".into());
+    }
     let active_run = admit_batch_run(store, project_id, run_id, mode, prepared.clone())?;
     Ok(BatchLaunchAdmission {
         prepared,
@@ -792,7 +816,32 @@ mod tests {
             acknowledge_ambiguous_destination_case: false,
             acknowledge_ambiguous_mailbox_identity: false,
             run_id,
+            cancel: None,
         })
+    }
+
+    #[test]
+    fn cancelled_admission_does_not_create_durable_runs() {
+        let store = crate::core::StateStore::in_memory().unwrap();
+        let (project_id, _ids, secrets) = queue(&store, 1);
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let result = admit_batch_launch(BatchLaunchRequest {
+            store: &store,
+            project_id: &project_id,
+            selection_scope: &SelectionScope::all_matching(),
+            retry_scope: BulkRetryScope::All,
+            mode: BatchExecutionMode::Preflight,
+            fallback_profile: &Form::default().profile,
+            expected_credential_fingerprints: &HashMap::new(),
+            session_secrets: &secrets,
+            expected_action_plan_hash: None,
+            acknowledge_ambiguous_destination_case: false,
+            acknowledge_ambiguous_mailbox_identity: false,
+            run_id: "cancelled-before-admission",
+            cancel: Some(&cancelled),
+        });
+        assert!(matches!(result, Err(error) if error.contains("cancelled")));
+        assert!(store.recent_runs(&project_id, 10).unwrap().is_empty());
     }
 
     #[test]

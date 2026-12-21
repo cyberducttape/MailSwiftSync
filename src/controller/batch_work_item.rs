@@ -1126,47 +1126,45 @@ impl BatchAttemptRunner {
                 return AttemptOutcome::Finished;
             }
         }
-        if live {
-            if let Err(SidedProbeError { side, error }) = fresh_dual_imaps_readiness(&task.form) {
-                let failure =
-                    ClassifiedFailure::imap(&error, side, task.form.endpoint_provider(side));
-                let error = String::from(error);
-                if failure.should_retry(attempt, self.retry_count) {
-                    let penalized = self
-                        .provider_limiter
-                        .observe_classified(&admission, &failure);
-                    adapt_launch_rate(&self.launch_limiter, &penalized);
-                    report_cooldowns(&self.tx, &self.provider_limiter, penalized);
-                    drop(admission);
-                    return self.retry_later(
-                        task,
-                        &failure,
-                        &error,
-                        "transient fresh authentication probe failure",
-                    );
-                }
+        if live && let Err(SidedProbeError { side, error }) = fresh_dual_imaps_readiness(&task.form)
+        {
+            let failure = ClassifiedFailure::imap(&error, side, task.form.endpoint_provider(side));
+            let error = String::from(error);
+            if failure.should_retry(attempt, self.retry_count) {
+                let penalized = self
+                    .provider_limiter
+                    .observe_classified(&admission, &failure);
+                adapt_launch_rate(&self.launch_limiter, &penalized);
+                report_cooldowns(&self.tx, &self.provider_limiter, penalized);
                 drop(admission);
-                self.failed.store(true, Ordering::Relaxed);
-                self.line(
-                    &task,
-                    format!(
-                        "[{}] fresh live endpoint readiness failed before launch: {error}",
-                        task.index + 1
-                    ),
+                return self.retry_later(
+                    task,
+                    &failure,
+                    &error,
+                    "transient fresh authentication probe failure",
                 );
-                // Classify the raw probe result. Prefixing it with
-                // "authentication failed" would incorrectly mask a DNS,
-                // TCP, TLS-disconnect, or provider-capacity failure.
-                self.terminal(
-                    &task,
-                    "Failed",
-                    "failed",
-                    failure.durable_detail(&redact_child_text(&task.form, &error)),
-                    None,
-                );
-                self.finish_transcript(&task);
-                return AttemptOutcome::Finished;
             }
+            drop(admission);
+            self.failed.store(true, Ordering::Relaxed);
+            self.line(
+                &task,
+                format!(
+                    "[{}] fresh live endpoint readiness failed before launch: {error}",
+                    task.index + 1
+                ),
+            );
+            // Classify the raw probe result. Prefixing it with
+            // "authentication failed" would incorrectly mask a DNS,
+            // TCP, TLS-disconnect, or provider-capacity failure.
+            self.terminal(
+                &task,
+                "Failed",
+                "failed",
+                failure.durable_detail(&redact_child_text(&task.form, &error)),
+                None,
+            );
+            self.finish_transcript(&task);
+            return AttemptOutcome::Finished;
         }
         if !task.claimed {
             match claim_batch_job(
