@@ -249,6 +249,7 @@ fn same_view(left: &QueueReadRequest, right: &QueueReadRequest) -> bool {
 mod tests {
     use super::{QueueReadPoll, QueueReadWorker, same_view};
     use crate::ui::queue_model::{MailboxQueue, QueueReadRequest};
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     fn request() -> QueueReadRequest {
@@ -268,6 +269,14 @@ mod tests {
             selection_summary_requested: true,
             force_filter: false,
         }
+    }
+
+    fn private_test_directory(prefix: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("mailswiftsync-{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        directory
     }
 
     #[test]
@@ -293,11 +302,7 @@ mod tests {
 
     #[test]
     fn a_discarded_filter_projection_is_retransmitted_with_the_mailbox_page() {
-        let directory = std::env::temp_dir().join(format!(
-            "mailswiftsync-queue-read-worker-{}",
-            uuid::Uuid::new_v4()
-        ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        let directory = private_test_directory("queue-read-worker");
         let path = directory.join("state.db");
         use crate::bulk_import::{BulkImportResult, BulkJob};
         let mut app = crate::App::from_state_path(Some(&path));
@@ -370,11 +375,7 @@ mod tests {
     #[test]
     fn a_row_read_failure_retries_the_filter_after_the_database_recovers() {
         use crate::bulk_import::{BulkImportResult, BulkJob};
-        let directory = std::env::temp_dir().join(format!(
-            "mailswiftsync-queue-read-retry-{}",
-            uuid::Uuid::new_v4()
-        ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        let directory = private_test_directory("queue-read-retry");
         let path = directory.join("state.db");
         let mut app = crate::App::from_state_path(Some(&path));
         let mut form = app.form.clone_without_credentials();
