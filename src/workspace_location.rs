@@ -222,8 +222,9 @@ struct AvailabilityEntry {
 /// on its own worker thread and reported as soon as that check answers: a
 /// stale network mount can make a file check hang, and that must neither
 /// freeze the window nor hold up the other workspaces. A path whose check
-/// has not answered never gets a second worker, so at most one worker per
-/// listed path exists at any time.
+/// has not answered never gets a second worker while it remains listed.
+/// Abandoned checks retain one of two probe-wide slots until their filesystem
+/// calls return, so retries cannot accumulate an unbounded number of threads.
 #[derive(Default)]
 pub(crate) struct AvailabilityProbe {
     entries: std::collections::HashMap<PathBuf, AvailabilityEntry>,
