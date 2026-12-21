@@ -305,7 +305,8 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join(format!("mailswiftsync-artifact-{}", uuid::Uuid::new_v4()));
-        crate::credentials::ensure_private_directory(&temp_dir)?;
+        fs::create_dir(&temp_dir)?;
+        crate::credentials::restrict_directory_permissions(&temp_dir)?;
         let path = temp_dir.join(format!("mailswiftsync-test-{}.txt", uuid::Uuid::new_v4()));
         let result = (|| {
             write_private_atomic(&path, "hello")?;
@@ -334,7 +335,8 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join(format!("mailswiftsync-artifact-{}", uuid::Uuid::new_v4()));
-        crate::credentials::ensure_private_directory(&temp_dir)?;
+        fs::create_dir(&temp_dir)?;
+        crate::credentials::restrict_directory_permissions(&temp_dir)?;
         let path = temp_dir.join(format!("mailswiftsync-test-{}.txt", uuid::Uuid::new_v4()));
 
         let result = (|| {
@@ -358,7 +360,8 @@ mod tests {
                 "mailswiftsync-artifact-{label}-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory)?;
+        fs::create_dir(&directory)?;
+        crate::credentials::restrict_directory_permissions(&directory)?;
         Ok(directory)
     }
 
@@ -447,7 +450,8 @@ mod tests {
                 "mailswiftsync-artifact-error-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&temp_dir)?;
+        fs::create_dir(&temp_dir)?;
+        crate::credentials::restrict_directory_permissions(&temp_dir)?;
         let path = temp_dir.join("destination");
         fs::create_dir(&path)?;
 
@@ -470,7 +474,8 @@ mod tests {
                 "mailswiftsync-artifact-cleanup-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&temp_dir)?;
+        fs::create_dir(&temp_dir)?;
+        crate::credentials::restrict_directory_permissions(&temp_dir)?;
         let temporary = temp_dir.join("stuck-temporary");
         fs::create_dir(&temporary)?;
 

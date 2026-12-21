@@ -37,7 +37,8 @@ impl Harness {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join(format!("mailswiftsync-a11y-{}", uuid::Uuid::new_v4()));
-        crate::credentials::ensure_private_directory(&state_directory).unwrap();
+        std::fs::create_dir(&state_directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&state_directory).unwrap();
         let mut app = App::from_state_path(Some(&state_directory.join("state.db")));
         app.ui_scale = scale;
         if high_contrast {

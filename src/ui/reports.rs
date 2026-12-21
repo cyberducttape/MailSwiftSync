@@ -188,7 +188,8 @@ mod tests {
                 "mailswiftsync-report-export-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let path = directory.join("state.db");
         let mut app = App::from_state_path(Some(&path));
         assert!(app.persistence_available);
