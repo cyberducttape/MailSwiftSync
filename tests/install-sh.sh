@@ -155,6 +155,12 @@ PY
       if ( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 ) >/dev/null 2>&1; then
         fail "Bash accepted malformed shared release metadata for $tag"
       fi
+      if ( load; has_published_stable_release "$work/shared-release-fixture.json" ) >/dev/null 2>&1; then
+        fail "Bash stable-release detection accepted malformed metadata for $tag"
+      fi
+      if ( load; classify_missing_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 ) >/dev/null 2>&1; then
+        fail "Bash missing-asset classification accepted malformed metadata for $tag"
+      fi
       ;;
   esac
 done < <(python3 -c 'import json,sys; [print(json.dumps(row)) for row in json.load(open(sys.argv[1], encoding="utf-8"))]' "$root/tests/release-metadata-fixtures.json")
