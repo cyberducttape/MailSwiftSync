@@ -312,7 +312,10 @@ pub(crate) fn admit_batch_launch(
             } else {
                 None
             };
-            preparation.add(row.id, &form, checkpoint)?;
+            let fairness_key = crate::controller::batch_worker::rate_domain_path(&form)
+                .fairness_key()
+                .to_owned();
+            preparation.add(row.id, &form, checkpoint, fairness_key)?;
         }
     }
     validate_destination_case_acknowledgement(
@@ -649,9 +652,9 @@ pub(crate) struct BatchRunPreparation {
     selected_job_ids: Vec<String>,
     queue_checkpoints: Vec<Option<String>>,
     batch_plan_fingerprints: Vec<String>,
+    fairness_keys: Vec<String>,
     child_plans: Vec<core::BatchChildPlan>,
     total_snapshot_bytes: usize,
-    batch_digest: Sha256,
     imapsync_executables: std::collections::BTreeSet<String>,
 }
 
@@ -669,9 +672,9 @@ impl BatchRunPreparation {
             selected_job_ids: Vec::with_capacity(capacity),
             queue_checkpoints: Vec::with_capacity(capacity),
             batch_plan_fingerprints: Vec::with_capacity(capacity),
+            fairness_keys: Vec::with_capacity(capacity),
             child_plans: Vec::with_capacity(capacity),
             total_snapshot_bytes: 0,
-            batch_digest: Sha256::new(),
             imapsync_executables: std::collections::BTreeSet::new(),
         }
     }
@@ -682,6 +685,7 @@ impl BatchRunPreparation {
         job_id: String,
         form: &crate::Form,
         checkpoint: Option<String>,
+        fairness_key: String,
     ) -> Result<(), String> {
         if self.mode.is_live()
             && form.engine() == core::Engine::Dovecot
@@ -703,13 +707,11 @@ impl BatchRunPreparation {
                 "Batch plan snapshots exceed the aggregate {MAX_TOTAL_PERSISTED_PROFILE_BYTES}-byte budget"
             ));
         }
-        self.batch_digest
-            .update((plan_snapshot.len() as u64).to_le_bytes());
-        self.batch_digest.update(plan_snapshot.as_bytes());
         self.batch_plan_fingerprints
             .push(crate::plan_identity::fingerprint_digest(
                 &form.plan_fingerprint(),
             ));
+        self.fairness_keys.push(fairness_key);
         self.child_plans.push(core::BatchChildPlan {
             engine: form.engine().label().to_owned(),
             plan_snapshot,
@@ -730,28 +732,71 @@ impl BatchRunPreparation {
                 "Batch admission resolved zero selected durable jobs; refusing to start.".into(),
             );
         }
-        let batch_plan_digest = self
-            .batch_digest
+        let mut groups = std::collections::BTreeMap::<
+            String,
+            std::collections::VecDeque<(String, Option<String>, String, core::BatchChildPlan)>,
+        >::new();
+        for (((job_id, checkpoint), fingerprint), (fairness_key, child_plan)) in self
+            .selected_job_ids
+            .into_iter()
+            .zip(self.queue_checkpoints)
+            .zip(self.batch_plan_fingerprints)
+            .zip(self.fairness_keys.into_iter().zip(self.child_plans))
+        {
+            groups.entry(fairness_key).or_default().push_back((
+                job_id,
+                checkpoint,
+                fingerprint,
+                child_plan,
+            ));
+        }
+        let mut selected_job_ids = Vec::new();
+        let mut queue_checkpoints = Vec::new();
+        let mut batch_plan_fingerprints = Vec::new();
+        let mut child_plans = Vec::new();
+        loop {
+            let mut scheduled = false;
+            for rows in groups.values_mut() {
+                if let Some((job_id, checkpoint, fingerprint, child_plan)) = rows.pop_front() {
+                    selected_job_ids.push(job_id);
+                    queue_checkpoints.push(checkpoint);
+                    batch_plan_fingerprints.push(fingerprint);
+                    child_plans.push(child_plan);
+                    scheduled = true;
+                }
+            }
+            if !scheduled {
+                break;
+            }
+        }
+        let batch_plan_digest = child_plans
+            .iter()
+            .map(|child| child.plan_snapshot.as_str())
+            .fold(Sha256::new(), |mut digest, snapshot| {
+                digest.update((snapshot.len() as u64).to_le_bytes());
+                digest.update(snapshot.as_bytes());
+                digest
+            })
             .finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         let plan_snapshot = format!(
             "batch_plan_count={}\nbatch_plan_sha256={batch_plan_digest}\n",
-            self.child_plans.len()
+            child_plans.len()
         );
         Ok(PreparedBatchRun {
             imapsync_executables: self.imapsync_executables.into_iter().collect(),
             expected_plans: if self.mode.is_live() {
-                self.batch_plan_fingerprints.clone()
+                batch_plan_fingerprints.clone()
             } else {
                 Vec::new()
             },
-            selected_job_ids: self.selected_job_ids,
-            queue_checkpoints: self.queue_checkpoints,
-            batch_plan_fingerprints: self.batch_plan_fingerprints,
+            selected_job_ids,
+            queue_checkpoints,
+            batch_plan_fingerprints,
             plan_snapshot,
-            child_plans: self.child_plans,
+            child_plans,
             provider_rate_ceilings: self.provider_rate_ceilings,
             organization_policy: self.organization_policy,
         })
@@ -893,6 +938,70 @@ mod tests {
             // Every row stays in the one durable project.
             assert_eq!(store.queue_len(&project_id).unwrap(), 4);
         }
+    }
+
+    #[test]
+    fn admission_round_robins_source_tenants_before_bounded_scheduling() {
+        let store = crate::core::StateStore::in_memory().unwrap();
+        let users = [
+            "a1@tenant-a.example",
+            "a2@tenant-a.example",
+            "a3@tenant-a.example",
+            "b1@tenant-b.example",
+            "c1@tenant-c.example",
+        ];
+        let jobs = users
+            .iter()
+            .map(|user| {
+                let mut form = Form::default();
+                form.profile.source_host = "source.example".into();
+                form.profile.destination_host = "destination.example".into();
+                form.profile.source_user = (*user).into();
+                form.profile.destination_user = format!("destination-{user}");
+                form.source_password = "source-secret".into();
+                form.destination_password = "destination-secret".into();
+                BulkJob::from_form((*user).into(), form, "imported".into())
+            })
+            .collect::<Vec<_>>();
+        let imported = persist_imported_queue(&store, jobs, &Form::default().profile).unwrap();
+        let ids = store.mailbox_ids(&imported.project_id).unwrap();
+        let admission = admit(
+            &store,
+            &imported.project_id,
+            &SelectionScope::all_matching(),
+            BatchExecutionMode::Preflight,
+            &imported.session_secrets,
+            None,
+            "fair-source-tenant-order",
+        )
+        .unwrap();
+        let labels_by_id = store
+            .queue_plans(&imported.project_id, &ids)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.label))
+            .collect::<HashMap<_, _>>();
+        let scheduled_labels = admission
+            .prepared
+            .selected_job_ids
+            .iter()
+            .map(|id| labels_by_id[id].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scheduled_labels,
+            [
+                "a1@tenant-a.example",
+                "b1@tenant-b.example",
+                "c1@tenant-c.example",
+                "a2@tenant-a.example",
+                "a3@tenant-a.example",
+            ]
+        );
+        assert_eq!(
+            admission.prepared.child_plans.len(),
+            admission.prepared.selected_job_ids.len(),
+            "round-robin ordering must retain child plan positional identity"
+        );
     }
 
     #[test]
