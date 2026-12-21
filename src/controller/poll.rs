@@ -34,6 +34,9 @@ pub(crate) fn poll_worker<T>(slot: &mut Option<Receiver<T>>) -> WorkerPoll<T> {
 
 impl App {
     pub(crate) fn poll(&mut self) {
+        while let Ok(failure) = self.oauth_cleanup_receiver.try_recv() {
+            self.set_status(failure.detail, crate::StatusSeverity::Warning);
+        }
         self.poll_folder_opening();
         let queue_request = self.queue_read_request();
         let queue_filter_was_current = self.queue.current_filter_matches(
@@ -1041,6 +1044,7 @@ mod tests {
                     crate::ui::OAuthAuthorizationPersisted {
                         result,
                         credential_id: "test-unattached-oauth-reference".into(),
+                        cleanup_ledger_path: app.state_path.clone().unwrap(),
                         cleanup_if_unattached: false,
                         keyring_result: Err("simulated keyring failure".into()),
                         registrations: Default::default(),

@@ -91,6 +91,7 @@ pub(crate) enum OAuthAuthorizationStage {
 pub(crate) struct OAuthAuthorizationPersisted {
     pub(crate) result: OAuthAuthorizationResult,
     pub(crate) credential_id: String,
+    pub(crate) cleanup_ledger_path: PathBuf,
     /// True only for the UUID-scoped credential created by this authorization
     /// request, so stale cleanup can never delete a pre-existing entry.
     pub(crate) cleanup_if_unattached: bool,
@@ -102,6 +103,10 @@ pub(crate) enum OAuthAuthorizationMessage {
     Progress(OAuthAuthorizationStage),
     Finished(OAuthAuthorizationResult),
     Persisted(OAuthAuthorizationPersisted),
+}
+
+pub(crate) struct OAuthCleanupFailure {
+    pub(crate) detail: String,
 }
 
 /// The application's full in-memory state. This struct lives in `ui` (rather
@@ -334,6 +339,8 @@ pub(crate) struct App {
     pub(crate) oauth_authorization_active_request: Option<(String, bool, String)>,
     pub(crate) oauth_authorization_cancel: Option<Arc<AtomicBool>>,
     pub(crate) oauth_authorization_stage: Option<OAuthAuthorizationStage>,
+    pub(crate) oauth_cleanup_sender: std::sync::mpsc::Sender<OAuthCleanupFailure>,
+    pub(crate) oauth_cleanup_receiver: std::sync::mpsc::Receiver<OAuthCleanupFailure>,
     pub(crate) oauth_authorization_provider: String,
     pub(crate) oauth_authorization_tenant: String,
     pub(crate) oauth_authorization_client_id: String,

@@ -449,6 +449,113 @@ impl App {
                     .into(),
             );
         }
+        let (oauth_cleanup_sender, oauth_cleanup_receiver) = std::sync::mpsc::channel();
+        if persistence_warning.is_none()
+            && let Some(path) = state_path.clone()
+        {
+            match store.pending_oauth_cleanup() {
+                Ok(records) if !records.is_empty() => {
+                    let record_count = records.len();
+                    let attached = [
+                        form.profile
+                            .source_oauth_refresh_credential_id
+                            .trim()
+                            .to_owned(),
+                        form.profile
+                            .destination_oauth_refresh_credential_id
+                            .trim()
+                            .to_owned(),
+                    ]
+                    .into_iter()
+                    .filter(|id| !id.is_empty())
+                    .collect::<std::collections::HashSet<_>>();
+                    let profile_available = profile_warning.is_none();
+                    let sender = oauth_cleanup_sender.clone();
+                    let spawn = std::thread::Builder::new()
+                        .name("mailswiftsync-oauth-cleanup-recovery".into())
+                        .spawn(move || {
+                            let report = |detail: String| {
+                                let _ = sender.send(crate::ui::OAuthCleanupFailure {
+                                    detail,
+                                });
+                            };
+                            let cleanup_store =
+                                match core::StateStore::open_for_control(&path) {
+                                    Ok(store) => store,
+                                    Err(error) => {
+                                        report(format!(
+                                            "OAuth credential cleanup could not reopen the durable ledger; {} remains recorded: {error}",
+                                            records.len()
+                                        ));
+                                        return;
+                                    }
+                                };
+                            for (credential_id, phase) in records {
+                                if phase != "cleanup_required" {
+                                    if !profile_available {
+                                        report(format!(
+                                            "OAuth credential {credential_id} remains recorded because the saved profile could not be verified."
+                                        ));
+                                        continue;
+                                    }
+                                    if attached.contains(&credential_id) {
+                                        if let Err(error) = cleanup_store
+                                            .clear_oauth_cleanup_record(&credential_id)
+                                        {
+                                            report(format!(
+                                                "Could not clear the attached OAuth credential record for {credential_id}: {error}"
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    if let Err(error) = cleanup_store
+                                        .set_oauth_cleanup_phase(&credential_id, "cleanup_required")
+                                    {
+                                        report(format!(
+                                            "Could not mark unattached OAuth credential {credential_id} for cleanup: {error}"
+                                        ));
+                                        continue;
+                                    }
+                                }
+                                match crate::oauth_authorize::delete_unattached_refresh_config(
+                                    &credential_id,
+                                ) {
+                                    Ok(()) => {
+                                        if let Err(error) = cleanup_store
+                                            .clear_oauth_cleanup_record(&credential_id)
+                                        {
+                                            report(format!(
+                                                "OAuth credential {credential_id} was deleted, but its cleanup record could not be cleared: {error}"
+                                            ));
+                                        }
+                                    }
+                                    Err(error) => report(format!(
+                                        "Could not remove unattached OAuth credential {credential_id}; cleanup remains queued: {error}"
+                                    )),
+                                }
+                            }
+                        });
+                    if let Err(error) = spawn {
+                        let _ = oauth_cleanup_sender.send(
+                            crate::ui::OAuthCleanupFailure {
+                                detail: format!(
+                                    "Could not start recovery for {} pending OAuth credential cleanup record(s): {error}",
+                                    record_count
+                                ),
+                            },
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = oauth_cleanup_sender.send(crate::ui::OAuthCleanupFailure {
+                        detail: format!(
+                            "Could not read pending OAuth credential cleanup records: {error}"
+                        ),
+                    });
+                }
+            }
+        }
         Ok(Self {
             form,
             output: initial_output,
@@ -586,6 +693,8 @@ impl App {
             oauth_authorization_active_request: None,
             oauth_authorization_cancel: None,
             oauth_authorization_stage: None,
+            oauth_cleanup_sender,
+            oauth_cleanup_receiver,
             oauth_authorization_provider: "google".into(),
             oauth_authorization_tenant: String::new(),
             oauth_authorization_client_id: String::new(),

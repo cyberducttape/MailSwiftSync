@@ -850,11 +850,19 @@ crate::ui::name_modal(ui, &modal_heading);
                             .clicked()
                         {
                             match self.form.save() {
-                                Ok(()) => self.set_status(
-                                    self.language
-                                        .text("Profile saved without credential material."),
-                                    StatusSeverity::Success,
-                                ),
+                                Ok(()) => match self.clear_saved_oauth_cleanup_records() {
+                                    Ok(()) => self.set_status(
+                                        self.language
+                                            .text("Profile saved without credential material."),
+                                        StatusSeverity::Success,
+                                    ),
+                                    Err(error) => self.set_status(
+                                        format!(
+                                            "Profile saved, but OAuth cleanup records could not be cleared and will be checked on the next launch: {error}"
+                                        ),
+                                        StatusSeverity::Warning,
+                                    ),
+                                },
                                 Err(error) => self.set_status(
                                     format!(
                                         "{}: {error}",

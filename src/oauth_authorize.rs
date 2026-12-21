@@ -19,6 +19,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// How long the operator has to complete consent in the browser.
@@ -700,9 +701,14 @@ pub(crate) fn delete_unattached_refresh_config(keyring_id: &str) -> Result<(), S
     validate_keyring_id(keyring_id)?;
     let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
         .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
-    entry
-        .delete_credential()
-        .map_err(|error| format!("Could not remove the unattached OAuth credential: {error}"))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => {
+            return Err(format!(
+                "Could not remove the unattached OAuth credential: {error}"
+            ));
+        }
+    }
     crate::migration_plan::forget_oauth_identity(keyring_id);
     Ok(())
 }
@@ -712,6 +718,23 @@ pub(crate) fn validate_keyring_id(id: &str) -> Result<(), String> {
         return Err("the keyring ID must be 1-256 characters without control characters".into());
     }
     Ok(())
+}
+
+/// Only UUID-scoped IDs created by this authorization flow may enter the
+/// cleanup ledger. This prevents a recovery record from deleting a manually
+/// configured or previously attached keyring entry.
+pub(crate) fn is_generated_refresh_credential_id(id: &str) -> bool {
+    let Some(uuid_start) = id.len().checked_sub(36) else {
+        return false;
+    };
+    if uuid_start == 0 || id.as_bytes().get(uuid_start - 1) != Some(&b'-') {
+        return false;
+    }
+    let prefix = &id[..uuid_start - 1];
+    (prefix.starts_with("mailswiftsync-source-")
+        || prefix.starts_with("mailswiftsync-destination-"))
+        && validate_keyring_id(id).is_ok()
+        && Uuid::parse_str(&id[uuid_start..]).is_ok()
 }
 
 #[cfg(test)]
