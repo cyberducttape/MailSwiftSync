@@ -66,6 +66,137 @@ function Test-ReleaseMetadata($Release, [bool]$Explicit = $false) {
     return $true
 }
 
+function Enter-InstallLock([string]$Path) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ($true) {
+        try {
+            return [IO.File]::Open($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                throw "Another MailSwiftSync installation is still active; could not acquire $Path."
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
+function Test-ExecutableVersion([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $probe = Join-Path ([IO.Path]::GetTempPath()) ("mailswiftsync-version-" + [Guid]::NewGuid())
+    $stdout = "$probe.out"
+    $stderr = "$probe.err"
+    try {
+        $process = Start-Process -FilePath $Path -ArgumentList '--version' -NoNewWindow -PassThru `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        if (-not $process.WaitForExit(15000)) {
+            try { $process.Kill() } catch { }
+            return $false
+        }
+        return $process.ExitCode -eq 0 -and (Test-Path -LiteralPath $stdout) -and
+            -not [string]::IsNullOrWhiteSpace((Get-Content -Raw -LiteralPath $stdout))
+    } catch {
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Recover-InterruptedInstall([string]$InstallDirectory, [string]$Executable) {
+    Get-ChildItem -LiteralPath $InstallDirectory -Filter 'mailswiftsync.exe.new.*' -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $backups = @(Get-ChildItem -LiteralPath $InstallDirectory -Filter 'mailswiftsync.exe.backup.*' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending)
+    if (Test-ExecutableVersion $Executable) {
+        foreach ($backup in $backups) {
+            Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
+    foreach ($backup in $backups) {
+        if (-not (Test-ExecutableVersion $backup.FullName)) { continue }
+        $failed = $null
+        if (Test-Path -LiteralPath $Executable) {
+            $failed = "$Executable.failed.$([Guid]::NewGuid())"
+            try {
+                Move-Item -LiteralPath $Executable -Destination $failed -Force -ErrorAction Stop
+            } catch {
+                throw "An interrupted install left a nonworking executable and a verified backup at $($backup.FullName), but the failed file could not be moved: $($_.Exception.Message)"
+            }
+        }
+        try {
+            Move-Item -LiteralPath $backup.FullName -Destination $Executable -Force -ErrorAction Stop
+        } catch {
+            throw "An interrupted install was found. The verified backup remains at $($backup.FullName), but recovery failed: $($_.Exception.Message)"
+        }
+        if (Test-ExecutableVersion $Executable) {
+            if ($failed) { Remove-Item -LiteralPath $failed -Force -ErrorAction SilentlyContinue }
+            foreach ($older in $backups | Where-Object { $_.FullName -ne $backup.FullName }) {
+                Remove-Item -LiteralPath $older.FullName -Force -ErrorAction SilentlyContinue
+            }
+            Write-Host "    Recovered the previous MailSwiftSync installation from $($backup.Name)."
+            return
+        }
+        try { Move-Item -LiteralPath $Executable -Destination $backup.FullName -Force -ErrorAction Stop } catch { }
+        throw "The backup at $($backup.FullName) could not be verified after recovery; it has been preserved for manual recovery."
+    }
+}
+
+function Install-VerifiedExecutable([string]$Source, [string]$Executable) {
+    $staged = "$Executable.new.$([Guid]::NewGuid())"
+    $previous = "$Executable.backup.$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')).$([Guid]::NewGuid())"
+    try {
+        Copy-Item -LiteralPath $Source -Destination $staged -ErrorAction Stop
+        $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Source).Hash
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $staged).Hash -ne $sourceHash) {
+            throw 'The staged copy of MailSwiftSync does not match the download; nothing was changed.'
+        }
+        if (-not (Test-ExecutableVersion $staged)) {
+            throw 'The staged MailSwiftSync binary could not report its version; the existing installation was left unchanged.'
+        }
+        $hadPrevious = Test-Path -LiteralPath $Executable -PathType Leaf
+        if ($hadPrevious) {
+            try {
+                Move-Item -LiteralPath $Executable -Destination $previous -Force -ErrorAction Stop
+            } catch {
+                throw "Could not move the installed MailSwiftSync aside ($($_.Exception.Message)); the existing installation was left unchanged."
+            }
+        }
+        try {
+            Move-Item -LiteralPath $staged -Destination $Executable -Force -ErrorAction Stop
+            if (-not (Test-ExecutableVersion $Executable)) {
+                throw 'The installed executable failed its version check.'
+            }
+        } catch {
+            $installError = $_.Exception.Message
+            if (Test-Path -LiteralPath $Executable) {
+                Remove-Item -LiteralPath $Executable -Force -ErrorAction SilentlyContinue
+            }
+            if ($hadPrevious) {
+                try {
+                    Move-Item -LiteralPath $previous -Destination $Executable -Force -ErrorAction Stop
+                } catch {
+                    throw "Could not install the new MailSwiftSync ($installError). Rollback also failed ($($_.Exception.Message)); the previous version is preserved at $previous."
+                }
+                if (-not (Test-ExecutableVersion $Executable)) {
+                    try {
+                        Move-Item -LiteralPath $Executable -Destination $previous -Force -ErrorAction Stop
+                    } catch {
+                        throw "Could not install the new MailSwiftSync ($installError). The restored executable failed verification and could not be preserved at $previous: $($_.Exception.Message)"
+                    }
+                    throw "Could not install the new MailSwiftSync ($installError). The previous executable failed verification and is preserved at $previous."
+                }
+                throw "Could not install the new MailSwiftSync ($installError); the previous version was restored and verified."
+            }
+            throw "Could not install the new MailSwiftSync ($installError); no previous installation was available."
+        }
+        if ($hadPrevious) {
+            Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
+        }
+    } finally {
+        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Assert-Publisher([string]$Path, [string]$Tag) {
     $stable = Test-StableTag $Tag
     if (-not $TrustedPublisher) {
@@ -183,58 +314,16 @@ try {
     if (Test-Path -LiteralPath $exe -PathType Container) {
         throw "$exe is a folder; move it away or choose another -InstallDir."
     }
-    # Stage beside the target, verify, then swap. Windows lets a running
-    # program be renamed but not overwritten, so the old copy is moved
-    # aside first and restored if the new one cannot be put in place.
-    $staged = "$exe.new"
-    $previous = "$exe.old"
-    Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-    Copy-Item -LiteralPath $binary.FullName -Destination $staged
-    $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary.FullName).Hash
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $staged).Hash -ne $sourceHash) {
-        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-        throw 'The staged copy of MailSwiftSync does not match the download; nothing was changed.'
-    }
-    $smokeOutput = Join-Path $work 'staged-version.txt'
-    $smokeError = Join-Path $work 'staged-version-error.txt'
+    $lock = Enter-InstallLock (Join-Path $InstallDir '.mailswiftsync-install.lock')
     try {
-        $smoke = Start-Process -FilePath $staged -ArgumentList '--version' -NoNewWindow -PassThru `
-            -RedirectStandardOutput $smokeOutput -RedirectStandardError $smokeError
-        if (-not $smoke.WaitForExit(15000)) {
-            try { $smoke.Kill() } catch { }
-            throw 'The staged MailSwiftSync binary did not start within 15 seconds.'
+        Recover-InterruptedInstall $InstallDir $exe
+        Install-VerifiedExecutable $binary.FullName $exe
+        foreach ($document in @('README.md', 'LICENSE', 'OFL-IBM-Plex.txt')) {
+            $path = Join-Path $bundle $document
+            if (Test-Path $path) { Copy-Item -Force $path $InstallDir }
         }
-        if ($smoke.ExitCode -ne 0 -or -not (Test-Path $smokeOutput) -or
-            [string]::IsNullOrWhiteSpace((Get-Content -Raw $smokeOutput))) {
-            throw 'The staged MailSwiftSync binary could not report its version.'
-        }
-    } catch {
-        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-        throw "Staged compatibility check failed; the existing installation was left unchanged. $($_.Exception.Message)"
-    }
-    Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
-    $hadPrevious = Test-Path -LiteralPath $exe -PathType Leaf
-    if ($hadPrevious) {
-        try {
-            Move-Item -LiteralPath $exe -Destination $previous -Force
-        } catch {
-            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-            throw "Could not move the installed MailSwiftSync aside ($($_.Exception.Message)); the existing installation was left unchanged."
-        }
-    }
-    try {
-        Move-Item -LiteralPath $staged -Destination $exe -Force
-    } catch {
-        if ($hadPrevious) { Move-Item -LiteralPath $previous -Destination $exe -Force -ErrorAction SilentlyContinue }
-        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-        throw "Could not install the new MailSwiftSync ($($_.Exception.Message)); the previous version was restored."
-    }
-    # A still-running old version keeps its file locked; it is removed on
-    # the next install instead.
-    Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
-    foreach ($document in @('README.md', 'LICENSE', 'OFL-IBM-Plex.txt')) {
-        $path = Join-Path $bundle $document
-        if (Test-Path $path) { Copy-Item -Force $path $InstallDir }
+    } finally {
+        $lock.Dispose()
     }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
