@@ -87,6 +87,26 @@ try {
     Recover-InterruptedInstall $case $target
     if ((Get-Content -Raw -LiteralPath $target) -ne 'old version') { throw 'interrupted install did not recover its backup' }
 
+    $case = Join-Path $root 'failed-recovery-preservation'
+    New-Item -ItemType Directory -Force $case | Out-Null
+    $target = Join-Path $case 'mailswiftsync.exe'
+    $backup = Join-Path $case 'mailswiftsync.exe.backup.unverified'
+    Set-Content -LiteralPath $backup -Value 'old version' -NoNewline
+    function Test-ExecutableVersion([string]$Path) { return $Path -eq $script:backup }
+    function Move-Item {
+        param([string]$LiteralPath, [string]$Destination, [switch]$Force, [string]$ErrorAction)
+        if ($LiteralPath -eq $script:target -and $Destination -eq $script:backup) { throw 'injected preservation failure' }
+        Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force -ErrorAction Stop
+    }
+    try { Recover-InterruptedInstall $case $target; throw 'recovery preservation fault was not reported' }
+    catch {
+        if ($_.Exception.Message -notmatch 'could not be moved back to its backup path' -or
+            $_.Exception.Message -notmatch [regex]::Escape($target)) { throw }
+    }
+    if (-not (Test-Path -LiteralPath $target)) { throw 'unverified executable location was not reported and preserved' }
+    Remove-Item Function:\Move-Item
+    Remove-Item Function:\Test-ExecutableVersion
+
     Write-Host 'Windows installer transaction tests passed.'
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $root -ErrorAction SilentlyContinue

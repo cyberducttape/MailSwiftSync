@@ -120,7 +120,11 @@ function Recover-InterruptedInstall([string]$InstallDirectory, [string]$Executab
             Write-Host "    Recovered the previous MailSwiftSync installation from $($backup.Name)."
             return
         }
-        try { Move-Item -LiteralPath $Executable -Destination $backup.FullName -Force -ErrorAction Stop } catch { }
+        try {
+            Move-Item -LiteralPath $Executable -Destination $backup.FullName -Force -ErrorAction Stop
+        } catch {
+            throw "The backup at $($backup.FullName) failed verification after recovery and could not be moved back to its backup path ($($_.Exception.Message)). The unverified executable remains at $Executable; inspect both paths before retrying."
+        }
         throw "The backup at $($backup.FullName) could not be verified after recovery; it has been preserved for manual recovery."
     }
 }
