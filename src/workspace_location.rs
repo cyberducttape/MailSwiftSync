@@ -227,11 +227,16 @@ struct AvailabilityEntry {
 #[derive(Default)]
 pub(crate) struct AvailabilityProbe {
     entries: std::collections::HashMap<PathBuf, AvailabilityEntry>,
+    // A worker can outlive its entry when a remembered path is removed. Keep
+    // the count shared with workers so forgetting a hung path cannot free a
+    // slot and allow retries to accumulate more blocked threads.
+    active_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl AvailabilityProbe {
     const REFRESH: std::time::Duration = std::time::Duration::from_secs(5);
     const NOT_RESPONDING: std::time::Duration = std::time::Duration::from_secs(3);
+    const MAX_CHECK_WORKERS: usize = 2;
 
     /// Collect finished checks and start the ones that are due. Never blocks.
     pub(crate) fn refresh(&mut self, ledgers: &[PathBuf]) {
@@ -259,12 +264,39 @@ impl AvailabilityProbe {
             {
                 continue;
             }
+            if self
+                .active_checks
+                .fetch_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |active| (active < Self::MAX_CHECK_WORKERS).then_some(active + 1),
+                )
+                .is_err()
+            {
+                continue;
+            }
             let (sender, receiver) = std::sync::mpsc::channel();
             let path = ledger.clone();
-            std::thread::spawn(move || {
-                let _ = sender.send(check(&path));
-            });
-            entry.pending = Some((receiver, std::time::Instant::now()));
+            let active_checks = std::sync::Arc::clone(&self.active_checks);
+            let spawned = std::thread::Builder::new()
+                .name("mailswiftsync-workspace-check".into())
+                .spawn(move || {
+                    struct WorkerPermit(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for WorkerPermit {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        }
+                    }
+                    let _permit = WorkerPermit(active_checks);
+                    let _ = sender.send(check(&path));
+                });
+            match spawned {
+                Ok(_) => entry.pending = Some((receiver, std::time::Instant::now())),
+                Err(_) => {
+                    self.active_checks
+                        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                }
+            }
         }
     }
 
@@ -575,6 +607,62 @@ mod tests {
             probe.availability(&stalled) == Availability::Available
         });
         assert_eq!(probe.availability(&stalled), Availability::Available);
+    }
+
+    #[test]
+    fn abandoned_workspace_checks_keep_the_global_worker_limit() {
+        static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn stalled(_: &Path) -> Availability {
+            let active = ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            PEAK.fetch_max(active, std::sync::atomic::Ordering::SeqCst);
+            while !RELEASE.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Availability::Available
+        }
+
+        ACTIVE.store(0, std::sync::atomic::Ordering::SeqCst);
+        PEAK.store(0, std::sync::atomic::Ordering::SeqCst);
+        RELEASE.store(false, std::sync::atomic::Ordering::SeqCst);
+        let original = (0..8)
+            .map(|index| PathBuf::from(format!("/network/original-{index}.db")))
+            .collect::<Vec<_>>();
+        let replacements = (0..8)
+            .map(|index| PathBuf::from(format!("/network/replacement-{index}.db")))
+            .collect::<Vec<_>>();
+        let mut probe = AvailabilityProbe::default();
+        probe.refresh_with(&original, stalled);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while ACTIVE.load(std::sync::atomic::Ordering::SeqCst) < 2
+            && std::time::Instant::now() < deadline
+        {
+            probe.refresh_with(&original, stalled);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(ACTIVE.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Forgetting all current paths must not release permits held by the
+        // still-running filesystem operations.
+        probe.refresh_with(&replacements, stalled);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert_eq!(ACTIVE.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(PEAK.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        RELEASE.store(true, std::sync::atomic::Ordering::SeqCst);
+        wait_for(&mut probe, &replacements, stalled, |probe| {
+            replacements
+                .iter()
+                .all(|path| probe.availability(path) == Availability::Available)
+        });
+        assert!(
+            replacements
+                .iter()
+                .all(|path| probe.availability(path) == Availability::Available)
+        );
+        assert_eq!(PEAK.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
