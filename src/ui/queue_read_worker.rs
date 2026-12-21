@@ -243,8 +243,9 @@ fn same_view(left: &QueueReadRequest, right: &QueueReadRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::same_view;
-    use crate::ui::queue_model::QueueReadRequest;
+    use super::{QueueReadPoll, QueueReadWorker, same_view};
+    use crate::ui::queue_model::{MailboxQueue, QueueReadRequest};
+    use std::time::{Duration, Instant};
 
     fn request() -> QueueReadRequest {
         QueueReadRequest {
@@ -284,5 +285,81 @@ mod tests {
         let mut changed_selection = original.clone();
         changed_selection.selected_ids = vec!["mailbox-2".into()];
         assert!(!same_view(&original, &changed_selection));
+    }
+
+    #[test]
+    fn a_discarded_filter_projection_is_retransmitted_with_the_mailbox_page() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-queue-read-worker-{}",
+            uuid::Uuid::new_v4()
+        ));
+        crate::credentials::ensure_private_directory(&directory).unwrap();
+        let path = directory.join("state.db");
+        use crate::bulk_import::{BulkImportResult, BulkJob};
+        let mut app = crate::App::from_state_path(Some(&path));
+        let jobs = [
+            ("alice@example.org", "alice@example.net"),
+            ("bob@example.org", "bob@example.net"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (source_user, destination_user))| {
+            let mut form = app.form.clone_without_credentials();
+            form.profile.source_host = "source.example".into();
+            form.profile.destination_host = "destination.example".into();
+            form.profile.source_user = source_user.into();
+            form.profile.destination_user = destination_user.into();
+            BulkJob::from_form(format!("Mailbox {index}"), form, "test import".into())
+        })
+        .collect();
+        app.apply_bulk_import_result(Ok(BulkImportResult::Jobs(jobs)));
+        let project_id = app.queue.project_id().unwrap().to_owned();
+        let mut ids = Vec::new();
+        app.store
+            .queue_durable_scan(&project_id, |row| ids.push(row.id))
+            .unwrap();
+        let alice = ids[0].clone();
+        let bob = ids[1].clone();
+        drop(app);
+
+        let mut queue = MailboxQueue::default();
+        queue.attach(project_id.clone(), 2);
+        let mut initial = request();
+        initial.project_id = Some(project_id);
+        initial.len = 2;
+        initial.generation = queue.generation();
+        initial.search.clear();
+        initial.state_filter.clear();
+        initial.page_range = 0..10;
+        initial.selected_ids = vec![alice.clone()];
+        let mut changed = initial.clone();
+        changed.selected_ids = vec![bob.clone()];
+        changed.load_job_ids = vec![bob.clone()];
+
+        let mut worker = QueueReadWorker::spawn(path).unwrap();
+        assert!(matches!(
+            worker.poll(&mut queue, &initial),
+            QueueReadPoll::Idle
+        ));
+        assert!(worker.in_flight());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut applied = false;
+        while !applied {
+            assert!(Instant::now() < deadline, "queue replacement never arrived");
+            applied = matches!(worker.poll(&mut queue, &changed), QueueReadPoll::Applied);
+            if !applied {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        assert!(queue.current_filter_matches("", "", false));
+        assert_eq!(queue.visible_count(), 2);
+        let page = queue.cached_visible_page(0..2).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(queue.cached(page[0]).unwrap().id, alice);
+        assert_eq!(queue.cached_by_job_id(&bob).unwrap().id, bob);
+        drop(worker);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
