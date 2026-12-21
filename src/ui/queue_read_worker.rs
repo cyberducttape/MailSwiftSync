@@ -193,6 +193,10 @@ impl QueueReadWorker {
                         self.last_sent = None;
                     }
                     Err(error) => {
+                        // The worker may have computed a filter before the row
+                        // read failed. Since no projection reached the model,
+                        // ask it to send that filter again with the retry.
+                        self.force_filter = true;
                         self.last_sent = None;
                         self.retry_after =
                             Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
