@@ -37,7 +37,10 @@ pub(crate) use batch_admission::{
     durable_single_identity_matches,
 };
 pub(crate) use batch_completion::{BatchChildCompletion, finish_batch_child};
-pub(crate) use batch_worker::{BatchExecutionContext, launch_batch_worker};
+pub(crate) use batch_start::BatchAdmissionCompletion;
+pub(crate) use batch_worker::{
+    BatchExecutionContext, BatchWorkerLaunch, launch_batch_worker_with_cancel,
+};
 pub(crate) use events::{
     ClaimRefusal, Event, HELD_CHILD_STATE, PendingDbEvent, StreamOutcome, TransferAttemptOutcome,
     TransferAttemptStatus, persist_pending_events, process_event_is_current, run_line_is_current,

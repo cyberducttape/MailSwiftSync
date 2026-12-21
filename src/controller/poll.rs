@@ -82,6 +82,21 @@ impl App {
                 StatusSeverity::Warning,
             );
         }
+        match poll_worker(&mut self.batch_admission_receiver) {
+            WorkerPoll::Ready(result) => self.complete_batch_admission(result),
+            WorkerPoll::Stopped => {
+                self.batch_admission_receiver = None;
+                self.batch_admission_cancel = None;
+                self.bulk_message = format!(
+                    "Batch admission {WORKER_STOPPED_UNEXPECTEDLY}; no execution worker was started."
+                );
+                self.set_status(
+                    format!("Batch admission {WORKER_STOPPED_UNEXPECTEDLY}."),
+                    StatusSeverity::Error,
+                );
+            }
+            WorkerPoll::Pending => {}
+        }
         match poll_worker(&mut self.bulk_import_receiver) {
             WorkerPoll::Ready(result) => self.apply_bulk_import_result(result),
             WorkerPoll::Stopped => {
