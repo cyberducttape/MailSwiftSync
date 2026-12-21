@@ -236,16 +236,10 @@ pub(crate) fn admit_batch_launch(
                     ));
                 }
             }
-            // Live admission must not mint queue-wide OAuth access tokens: a
-            // selected mailbox may wait behind many workers, and its worker
-            // refreshes immediately before authentication and launch. These
-            // credentials are loaded only to validate and are then dropped;
-            // each worker loads its own.
-            let credential_load = if mode.is_live() {
-                form.load_static_configured_keyring_credentials()
-            } else {
-                form.load_configured_keyring_credentials()
-            };
+            // Admission validates the stable credential binding only. OAuth
+            // refresh performs blocking network I/O and belongs to the
+            // bounded execution worker immediately before authentication.
+            let credential_load = form.load_static_configured_keyring_credentials();
             if let Err(error) = credential_load {
                 return Err(format!(
                     "Could not load credentials for mailbox {label} before durable admission: {error}"
