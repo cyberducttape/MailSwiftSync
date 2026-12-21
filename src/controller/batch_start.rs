@@ -295,6 +295,7 @@ impl App {
 mod tests {
     use crate::controller::BatchExecutionMode;
     use crate::controller::batch::BatchStartBlock;
+    use rusqlite::OptionalExtension;
     use std::path::PathBuf;
 
     struct TestApp {
@@ -489,6 +490,27 @@ mod tests {
                 [&project_id],
             )
             .unwrap();
+        let project_phase_before = app
+            .store
+            .project(&project_id)
+            .unwrap()
+            .expect("test project exists")
+            .phase;
+        let cutover_stage_before: Option<String> = connection
+            .query_row(
+                "SELECT stage FROM cutover_workflows WHERE project_id=?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        let active_runs_before: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE project_id=?1 AND status IN ('queued','running')",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert!(app.store.pending_retry_deadlines(&project_id, 0).is_err());
 
         app.start_bulk();
@@ -511,6 +533,35 @@ mod tests {
         assert_eq!(
             durable_runs, 1,
             "failed preparation must not create additional runs"
+        );
+        assert_eq!(
+            app.store
+                .project(&project_id)
+                .unwrap()
+                .expect("test project remains")
+                .phase,
+            project_phase_before,
+            "failed preparation must not change the cutover phase"
+        );
+        let cutover_stage_after: Option<String> = connection
+            .query_row(
+                "SELECT stage FROM cutover_workflows WHERE project_id=?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(cutover_stage_after, cutover_stage_before);
+        let active_runs_after: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE project_id=?1 AND status IN ('queued','running')",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            active_runs_after, active_runs_before,
+            "failed preparation must not create destination locks through queued or running runs"
         );
     }
 }
