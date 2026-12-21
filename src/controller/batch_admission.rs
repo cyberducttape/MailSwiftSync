@@ -975,17 +975,28 @@ mod tests {
             "fair-source-tenant-order",
         )
         .unwrap();
-        let labels_by_id = store
+        let plans_by_id = store
             .queue_plans(&imported.project_id, &ids)
             .unwrap()
             .into_iter()
-            .map(|row| (row.id, row.label))
+            .map(|row| {
+                let form = crate::controller::queue::job_from_plan_with_batch_policy(
+                    &row,
+                    &Form::default().profile,
+                    imported.session_secrets.get(&row.id),
+                    true,
+                )
+                .unwrap()
+                .form();
+                let snapshot = form.plan_snapshot_with_checkpoint(None).unwrap();
+                (row.id, (row.label, snapshot))
+            })
             .collect::<HashMap<_, _>>();
         let scheduled_labels = admission
             .prepared
             .selected_job_ids
             .iter()
-            .map(|id| labels_by_id[id].as_str())
+            .map(|id| plans_by_id[id].0.as_str())
             .collect::<Vec<_>>();
         assert_eq!(
             scheduled_labels,
@@ -1002,6 +1013,12 @@ mod tests {
             admission.prepared.selected_job_ids.len(),
             "round-robin ordering must retain child plan positional identity"
         );
+        for (index, job_id) in admission.prepared.selected_job_ids.iter().enumerate() {
+            assert_eq!(
+                admission.prepared.child_plans[index].plan_snapshot, plans_by_id[job_id].1,
+                "the job identity, snapshot, and fingerprint order must stay aligned"
+            );
+        }
     }
 
     #[test]
