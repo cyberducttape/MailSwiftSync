@@ -10,6 +10,7 @@ on:
       - "install.ps1"
       - "tests/release-metadata-fixtures.json"
       - "tests/release-metadata.ps1"
+      - "tests/install-ps1-transaction.ps1"
       - "docs/distribution/INSTALL.md"
       - "docs/distribution/release-manifest-preview.txt"
       - "scripts/test-install-docs.py"
@@ -25,6 +26,7 @@ on:
       - "install.ps1"
       - "tests/release-metadata-fixtures.json"
       - "tests/release-metadata.ps1"
+      - "tests/install-ps1-transaction.ps1"
       - "docs/distribution/INSTALL.md"
       - "docs/distribution/release-manifest-preview.txt"
       - "scripts/test-install-docs.py"
@@ -168,6 +170,9 @@ jobs:
       - name: Test release classification against shared fixtures
         shell: pwsh
         run: ./tests/release-metadata.ps1
+      - name: Test Windows installer replacement and rollback failures
+        shell: pwsh
+        run: ./tests/install-ps1-transaction.ps1
       - name: Install into a temporary directory
         shell: pwsh
         env:
