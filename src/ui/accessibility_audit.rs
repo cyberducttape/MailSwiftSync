@@ -1176,6 +1176,64 @@ fn account_address_offers_server_settings_while_the_server_is_empty() {
 }
 
 #[test]
+fn provider_change_review_shows_every_current_and_proposed_connection_setting() {
+    let mut harness = Harness::new(1.0, false);
+    harness.app.active_view = WorkspaceView::Plan;
+    harness.app.form.profile.source_host = "mail.old.example.org".into();
+    harness.app.form.profile.source_port = "143".into();
+    harness.app.form.profile.source_tls = "starttls".into();
+    harness.app.form.profile.source_auth = "password".into();
+    harness.app.form.profile.source_user = "person@gmail.com".into();
+    harness.app.form.source_password = "old-server-password".into();
+    harness.app.request_endpoint_change(
+        true,
+        crate::ui::app_state::EndpointChange::Preset {
+            preset: crate::ProviderPreset::GoogleWorkspace,
+            auth: None,
+        },
+    );
+
+    let shown = harness
+        .tree()
+        .values()
+        .filter_map(|node| node.label().or_else(|| node.value()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (name, value) in [
+        ("current server", "mail.old.example.org"),
+        ("proposed server", "imap.gmail.com"),
+        ("current port", "143"),
+        ("proposed port", "993"),
+        ("current encryption", "starttls"),
+        ("proposed encryption", "imaps"),
+        ("current authentication", "password"),
+        ("proposed authentication", "oauth2"),
+        ("username", "person@gmail.com"),
+    ] {
+        assert!(
+            shown.contains(value),
+            "missing {name} ({value}) in:\n{shown}"
+        );
+    }
+    for key in [
+        "ui.endpoint-review-current",
+        "ui.endpoint-review-proposed",
+        "ui.endpoint-review-server",
+        "ui.endpoint-review-port",
+        "ui.endpoint-review-encryption",
+        "ui.endpoint-review-auth",
+        "ui.endpoint-review-user",
+        "ui.endpoint-review-sign-in-again",
+    ] {
+        let label = harness.app.language.message(key);
+        assert!(
+            shown.contains(label),
+            "missing review label {label:?}:\n{shown}"
+        );
+    }
+}
+
+#[test]
 fn the_support_summary_helps_without_identifying_the_accounts() {
     let mut harness = Harness::new(1.0, false);
     let app = &mut harness.app;
