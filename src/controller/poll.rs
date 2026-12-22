@@ -34,8 +34,13 @@ pub(crate) fn poll_worker<T>(slot: &mut Option<Receiver<T>>) -> WorkerPoll<T> {
 
 impl App {
     pub(crate) fn poll(&mut self) {
+        let mut latest_oauth_cleanup_failure = None;
         while let Ok(failure) = self.oauth_cleanup_receiver.try_recv() {
-            self.set_status(failure.detail, crate::StatusSeverity::Warning);
+            push_visible_output(&mut self.output, format!("WARNING: {}", failure.detail));
+            latest_oauth_cleanup_failure = Some(failure.detail);
+        }
+        if let Some(detail) = latest_oauth_cleanup_failure {
+            self.set_status(detail, crate::StatusSeverity::Warning);
         }
         self.poll_folder_opening();
         let queue_request = self.queue_read_request();
@@ -1062,6 +1067,39 @@ mod tests {
             );
             assert!(app.oauth_authorization_result.is_some());
             assert!(app.status.text.contains("could not be saved"));
+            assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+        });
+    }
+
+    #[test]
+    fn simultaneous_oauth_cleanup_failures_are_all_kept_in_operator_output() {
+        with_app(|app| {
+            let first = "OAuth credential first cleanup failed and remains queued.";
+            let second = "OAuth credential second cleanup failed and remains queued.";
+            app.oauth_cleanup_sender
+                .send(crate::ui::OAuthCleanupFailure {
+                    detail: first.into(),
+                })
+                .unwrap();
+            app.oauth_cleanup_sender
+                .send(crate::ui::OAuthCleanupFailure {
+                    detail: second.into(),
+                })
+                .unwrap();
+
+            app.poll();
+
+            assert!(
+                app.output
+                    .iter()
+                    .any(|line| line == &format!("WARNING: {first}"))
+            );
+            assert!(
+                app.output
+                    .iter()
+                    .any(|line| line == &format!("WARNING: {second}"))
+            );
+            assert_eq!(app.status.text, second);
             assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
         });
     }
