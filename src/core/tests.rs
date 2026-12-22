@@ -12,6 +12,36 @@ fn create_private_test_directory(path: &Path) {
 }
 
 #[test]
+fn oauth_cleanup_records_persist_only_generated_reference_and_recovery_phase() {
+    let store = StateStore::in_memory().unwrap();
+    let credential_id = format!("mailswiftsync-source-test-{}", uuid::Uuid::new_v4());
+
+    for phase in ["pending", "stored", "cleanup_required"] {
+        store
+            .set_oauth_cleanup_phase(&credential_id, phase)
+            .unwrap();
+        assert_eq!(
+            store.pending_oauth_cleanup().unwrap(),
+            vec![(credential_id.clone(), phase.to_owned())]
+        );
+    }
+
+    let mut statement = store
+        .connection
+        .prepare("PRAGMA table_info(oauth_credential_cleanup)")
+        .unwrap();
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(columns, ["credential_id", "phase", "created_at"]);
+
+    store.clear_oauth_cleanup_record(&credential_id).unwrap();
+    assert!(store.pending_oauth_cleanup().unwrap().is_empty());
+}
+
+#[test]
 fn mailbox_state_wire_values_and_policy_are_centralized() {
     let states = [
         MailboxState::Queued,
