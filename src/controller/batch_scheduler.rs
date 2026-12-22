@@ -272,6 +272,38 @@ impl JobSource {
         task.resume_at = resume_at;
         Some(Ok(task))
     }
+
+    /// Settle the remaining durable identities after cancellation without
+    /// loading their plans or credentials. A page may already have been
+    /// prepared; discard those executable values and retain only their IDs.
+    fn next_cancel_task(&mut self) -> Option<MailboxTask> {
+        let index = if let Some((index, _prepared)) = self.page.pop_front() {
+            index
+        } else if self.next < self.job_ids.len() {
+            let index = self.next;
+            self.next += 1;
+            index
+        } else {
+            return None;
+        };
+        let (Some(job_id), Some(child_run_id)) = (
+            self.job_ids.get(index).cloned(),
+            self.child_run_ids.get(index).cloned(),
+        ) else {
+            return Some(MailboxTask::unpreparable(
+                index,
+                String::new(),
+                String::new(),
+                "durable cancellation identity is missing".into(),
+            ));
+        };
+        Some(MailboxTask::unpreparable(
+            index,
+            job_id,
+            child_run_id,
+            "cancelled before preparation".into(),
+        ))
+    }
 }
 
 pub(crate) struct ScheduleResult {
@@ -354,17 +386,10 @@ pub(crate) fn run_batch_schedule<R: AttemptExecutor>(
             {
                 runner.cancel_waiting(task);
             }
-            while source_open {
-                match source.next_task() {
-                    Some(Ok(task)) => runner.cancel_waiting(task),
-                    Some(Err(())) => {
-                        runner.mark_failed();
-                        result.enqueue_failed = true;
-                        source_open = false;
-                    }
-                    None => source_open = false,
-                }
+            while let Some(task) = source.next_cancel_task() {
+                runner.cancel_waiting(task);
             }
+            source_open = false;
         } else {
             while let Some(task) = timers.pop_due(now) {
                 requeue(&mut ready, task, false);
@@ -1250,30 +1275,41 @@ mod tests {
             attempts: Default::default(),
             cancelled: Default::default(),
         });
-        let count = 10;
-        let jobs = (0..count)
-            .map(|index| {
-                let mut form = crate::Form::default();
-                form.profile.source_user = format!("user{index}@t.example");
-                crate::bulk_import::BulkJob::from_form(format!("job {index}"), form, "Ready".into())
-            })
-            .collect::<Vec<_>>();
-        let began = std::time::Instant::now();
-        super::run_batch_schedule(
-            std::sync::Arc::clone(&executor),
-            1,
-            0,
-            super::JobSource::from_jobs(
-                jobs,
-                (0..count).map(|index| format!("job-{index}")).collect(),
-                (0..count).map(|index| format!("run-{index}")).collect(),
-                vec![None; count],
-            ),
+        let count = 10_000;
+        let loader_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let loader_calls_for_source = std::sync::Arc::clone(&loader_calls);
+        let source = super::JobSource::new(
+            (0..count).map(|index| format!("job-{index}")).collect(),
+            (0..count).map(|index| format!("run-{index}")).collect(),
+            vec![None; count],
+            Box::new(move |ids| {
+                loader_calls_for_source.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(ids
+                    .iter()
+                    .map(|id| {
+                        let index = id.trim_start_matches("job-");
+                        let mut form = crate::Form::default();
+                        form.profile.source_user = format!("user{index}@t.example");
+                        Ok(crate::bulk_import::BulkJob::from_form(
+                            format!("job {index}"),
+                            form,
+                            "Ready".into(),
+                        ))
+                    })
+                    .collect())
+            }),
         );
+        let began = std::time::Instant::now();
+        super::run_batch_schedule(std::sync::Arc::clone(&executor), 1, 0, source);
         assert!(began.elapsed() < std::time::Duration::from_secs(5));
         assert_eq!(
             executor.attempts.load(std::sync::atomic::Ordering::Relaxed),
             1
+        );
+        assert_eq!(
+            loader_calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "cancellation must not load later plan pages or credentials"
         );
         let mut cancelled = executor.cancelled.lock().unwrap().clone();
         cancelled.sort_unstable();

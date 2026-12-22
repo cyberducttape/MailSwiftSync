@@ -357,9 +357,9 @@ pub(crate) fn apply_keyring_to_queue(
 /// file it reads through its own read-only connection on the scheduler
 /// thread; a session without one (an in-memory store) prefetches the
 /// project's plans up front. Build it before durable admission so a failure
-/// here can never leave an admitted run without a worker. Both modes load
-/// static keyring credentials as the job is read; OAuth tokens are refreshed
-/// later inside a bounded execution worker immediately before authentication.
+/// here can never leave an admitted run without a worker. Credential loading
+/// and OAuth refresh happen later in bounded execution workers, immediately
+/// before each job authenticates.
 pub(crate) fn ledger_job_loader(
     store: &core::StateStore,
     state_path: Option<std::path::PathBuf>,
@@ -375,22 +375,7 @@ pub(crate) fn ledger_job_loader(
             session_secrets.get(&row.id),
             dry_run,
         )?;
-        if !dry_run {
-            return Ok(job);
-        }
-        let mut form = job.form();
-        form.load_static_configured_keyring_credentials()
-            .map_err(|error| {
-                format!(
-                    "Could not load credentials for mailbox {}: {error}",
-                    row.label
-                )
-            })?;
-        Ok(BulkJob::from_form(
-            job.label.clone(),
-            form,
-            job.state.clone(),
-        ))
+        Ok(job)
     };
     let resolve = move |plans: Vec<core::QueuePlanRow>, ids: &[String]| {
         let mut by_id = plans

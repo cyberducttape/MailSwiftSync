@@ -1058,6 +1058,45 @@ mod tests {
     }
 
     #[test]
+    fn dry_run_admission_does_not_refresh_oauth_credentials() {
+        let store = crate::core::StateStore::in_memory().unwrap();
+        let mut form = Form::default();
+        form.profile.source_host = "imap.gmail.com".into();
+        form.profile.destination_host = "destination.example".into();
+        form.profile.source_user = "operator@gmail.com".into();
+        form.profile.destination_user = "operator@destination.example".into();
+        form.profile.source_auth = "oauth2".into();
+        form.profile.source_oauth_refresh_credential_id = "missing-test-refresh".into();
+        form.destination_password = "destination-secret".into();
+        let imported = persist_imported_queue(
+            &store,
+            vec![BulkJob::from_form(
+                "oauth mailbox".into(),
+                form,
+                "imported".into(),
+            )],
+            &Form::default().profile,
+        )
+        .unwrap();
+        let ids = store.mailbox_ids(&imported.project_id).unwrap();
+
+        // The nonexistent keyring entry would make an eager OAuth refresh
+        // fail. Admission needs only the configured identity; the worker
+        // handles credential loading when it actually starts this mailbox.
+        admit(
+            &store,
+            &imported.project_id,
+            &SelectionScope::all_matching(),
+            BatchExecutionMode::Preflight,
+            &imported.session_secrets,
+            None,
+            "oauth-admission",
+        )
+        .unwrap();
+        assert_eq!(store.queue_len(&imported.project_id).unwrap(), ids.len());
+    }
+
+    #[test]
     fn live_admission_refuses_members_of_an_unapproved_wave() {
         let store = crate::core::StateStore::in_memory().unwrap();
         let (project_id, ids, secrets) = queue(&store, 2);
