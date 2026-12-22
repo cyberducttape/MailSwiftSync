@@ -14,7 +14,6 @@ workflows:
         - 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0'
         - 'dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31'
         - 'github/codeql-action@536ab0cf61cdc964bbc218ac93b5274e7c297b2c'
-        - 'github/codeql-action@819595899d1cfe1cc8699600736abce75d59edb3'
     '.github/workflows/dependency-audit.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0'
@@ -105,11 +104,6 @@ dependencies:
     'github/codeql-action@536ab0cf61cdc964bbc218ac93b5274e7c297b2c':
         ref: 'v4.39.7'
         commit: 'sha1-536ab0cf61cdc964bbc218ac93b5274e7c297b2c'
-        owner_id: 9919
-        repo_id: 259445878
-    'github/codeql-action@819595899d1cfe1cc8699600736abce75d59edb3':
-        ref: 'v4.39.6'
-        commit: 'sha1-819595899d1cfe1cc8699600736abce75d59edb3'
         owner_id: 9919
         repo_id: 259445878
     'ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756':
