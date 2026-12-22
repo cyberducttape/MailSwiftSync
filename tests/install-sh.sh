@@ -258,6 +258,10 @@ http_failure() (
   if [ "$status" = network ]; then
     curl() { return 6; }
   fi
+  if [ "$status" = missing_json_parser ]; then
+    perl() { return 1; }
+    status=200
+  fi
   find_asset_url mailswiftsync-x86_64-unknown-linux-gnu && exit 1
   [ "$release_lookup_failure" = "$expected" ]
 )
@@ -267,6 +271,7 @@ http_failure 403 '' rate_limit || fail "HTTP 403 was not classified as rate limi
 http_failure 429 '' rate_limit || fail "HTTP 429 was not classified as rate limiting"
 http_failure 404 v9.9.9 release_not_found || fail "a missing explicit release was not classified as not found"
 http_failure 404 '' invalid_metadata || fail "a failed release inventory lookup was not classified distinctly"
+http_failure missing_json_parser '' missing_json_parser || fail "Perl without JSON::PP was not classified as a missing release parser"
 (
   load
   find_asset_url() { release_lookup_failure=network; return 1; }

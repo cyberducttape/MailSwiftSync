@@ -400,7 +400,7 @@ find_asset_url() {
     release_lookup_failure="invalid_metadata"
     return 1
   fi
-  if ! need perl; then
+  if ! has_release_json_parser; then
     release_lookup_failure="missing_json_parser"
     return 1
   fi
@@ -424,6 +424,10 @@ find_asset_url() {
     return 1
   fi
   printf '%s\n' "$asset_url"
+}
+
+has_release_json_parser() {
+  need perl && perl -MJSON::PP -e 'exit 0' >/dev/null 2>&1
 }
 
 # A token is used only if it is a plain token string, so it cannot break out
@@ -501,7 +505,7 @@ release_lookup_message() {
     asset_missing) printf '%s' "No compatible published release asset was found. Check the release inventory before choosing --from-source." ;;
     invalid_metadata) printf '%s' "GitHub returned invalid release metadata. Retry later; use --from-source only if you intend to build explicitly." ;;
     missing_curl) printf '%s' "curl is required to query GitHub's release API; no source build was started." ;;
-    missing_json_parser) printf '%s' "Perl with its core JSON::PP module is required to read release metadata safely; install Perl and retry." ;;
+    missing_json_parser) printf '%s' "Perl with the JSON::PP module is required to read release metadata safely; install the module and retry." ;;
     *) printf '%s' "GitHub's release lookup failed ($release_lookup_failure). Retry later; no source build was started." ;;
   esac
 }
