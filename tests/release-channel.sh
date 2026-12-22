@@ -1,29 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/release-channel.sh"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script="$root/scripts/release-channel.sh"
+fixtures="$root/tests/release-metadata-fixtures.json"
 
-for tag in v0.1.0-alpha.1 0.1.0-alpha.1 v1.2.3-alpha.10 v1.2.3-beta.2 v1.2.3-rc.1; do
-  result="$(bash "$script" "$tag")"
-  if [[ "$result" != preview ]]; then
-    echo "release-channel test expected $tag to be preview, got $result" >&2
-    exit 1
-  fi
-done
+python3 - "$script" "$fixtures" <<'PY'
+import json
+import subprocess
+import sys
+import tempfile
 
-for tag in v1.2.3 1.2.3; do
-  result="$(bash "$script" "$tag")"
-  if [[ "$result" != stable ]]; then
-    echo "release-channel test expected $tag to be stable, got $result" >&2
-    exit 1
-  fi
-done
+script, fixture_path = sys.argv[1:]
+with open(fixture_path, encoding="utf-8") as source:
+    fixtures = json.load(source)
 
-for tag in v1.2.3-alpha v1.2.3-alpha.foo v1.2.3-preview.1; do
-  if bash "$script" "$tag" >/dev/null 2>&1; then
-    echo "release-channel test accepted malformed tag $tag" >&2
-    exit 1
-  fi
-done
+def run(*args):
+    return subprocess.run(["bash", script, *args], text=True, capture_output=True)
 
-echo "release-channel tests passed"
+for fixture in fixtures:
+    tag = fixture["tag_name"]
+    tag_channel = fixture["tag_channel"]
+    if isinstance(tag, str) and tag_channel != "invalid":
+        result = run(tag)
+        if result.returncode or result.stdout.strip() != tag_channel:
+            raise SystemExit(f"tag classifier mismatch for {tag}: {result.stderr or result.stdout}")
+    elif isinstance(tag, str) and run(tag).returncode == 0:
+        raise SystemExit(f"tag classifier accepted malformed tag {tag}")
+
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as metadata:
+        json.dump({key: fixture[key] for key in ("tag_name", "draft", "prerelease")}, metadata)
+        metadata.flush()
+        result = run(str(tag), metadata.name)
+    accepted = fixture["expected"] in ("stable", "preview")
+    if (result.returncode == 0) != accepted:
+        raise SystemExit(f"metadata classifier mismatch for {tag}: {result.stderr or result.stdout}")
+    if accepted and result.stdout.strip() != fixture["expected"]:
+        raise SystemExit(f"metadata classifier returned wrong channel for {tag}")
+
+print("shared release-channel and metadata fixtures passed")
+PY

@@ -15,6 +15,12 @@ foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Ext
 $fixturesPath = Join-Path $PSScriptRoot 'release-metadata-fixtures.json'
 $fixtures = @(Get-Content -Raw -LiteralPath $fixturesPath | ConvertFrom-Json)
 foreach ($fixture in $fixtures) {
+    $tagChannel = if (Test-StableTag ([string]$fixture.tag_name)) { 'stable' }
+        elseif (Test-PreviewTag ([string]$fixture.tag_name)) { 'preview' }
+        else { 'invalid' }
+    if ($tagChannel -ne $fixture.tag_channel) {
+        throw "PowerShell tag classifier disagrees with shared tag policy for $($fixture.tag_name)."
+    }
     $metadata = [pscustomobject]@{
         tag_name = $fixture.tag_name
         draft = $fixture.draft
