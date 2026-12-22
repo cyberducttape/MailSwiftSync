@@ -1184,7 +1184,7 @@ fn provider_change_review_shows_every_current_and_proposed_connection_setting() 
     harness.app.form.profile.source_tls = "starttls".into();
     harness.app.form.profile.source_auth = "password".into();
     harness.app.form.profile.source_user = "person@gmail.com".into();
-    harness.app.form.source_password = "old-server-password".into();
+    harness.app.form.source_password = format!("fixture-{}", uuid::Uuid::new_v4()).into();
     harness.app.request_endpoint_change(
         true,
         crate::ui::app_state::EndpointChange::Preset {
