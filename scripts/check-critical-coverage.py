@@ -89,7 +89,18 @@ def parse_lcov(path: Path) -> dict[str, tuple[int, int, int, int]]:
             brh = int(raw_line[4:])
         elif raw_line == "end_of_record" and current is not None:
             if lf is not None and lh is not None:
-                normalized = current.replace("\\", "/")
+                source_path = Path(current)
+                if not source_path.is_absolute():
+                    source_path = ROOT / source_path
+                try:
+                    normalized = source_path.resolve().relative_to(ROOT).as_posix()
+                except ValueError:
+                    # Cargo may leave coverage artifacts from another
+                    # linked worktree in a shared target directory. They
+                    # have the same src/... suffix but do not describe this
+                    # checkout and must not overwrite its records.
+                    current = None
+                    continue
                 marker = "src/"
                 if marker in normalized:
                     normalized = normalized[normalized.index(marker) :]
