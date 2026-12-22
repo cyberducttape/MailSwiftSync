@@ -394,13 +394,29 @@ mod tests {
         request.generation = queue.generation();
         request.search.clear();
         request.state_filter.clear();
-        request.page_range = 0..1;
+        request.page_range = 1..1;
 
         let connection = rusqlite::Connection::open(&path).unwrap();
         let mut worker = QueueReadWorker::spawn(path.clone()).unwrap();
+        assert!(matches!(
+            worker.poll(&mut queue, &request),
+            QueueReadPoll::Idle
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "initial queue read did not finish"
+            );
+            if matches!(worker.poll(&mut queue, &request), QueueReadPoll::Applied) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         connection
             .execute_batch("ALTER TABLE mailbox_jobs RENAME TO hidden_mailbox_jobs")
             .unwrap();
+        request.page_range = 0..1;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut saw_read_failure = false;
         while !saw_read_failure {
