@@ -500,6 +500,17 @@ pub(crate) struct App {
     pub(crate) destination_provider: ProviderPreset,
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // Close the read-only SQLite connections and join their workers while
+        // the owning StateStore and workspace lock are still alive. This is
+        // an explicit shutdown acknowledgement: callers may remove or move
+        // workspace storage as soon as dropping App returns.
+        drop(self.queue_read_worker.take());
+        drop(self.snapshot_worker.take());
+    }
+}
+
 /// Pre-live readiness and quota checks remain in `imap_probe`; this root module
 /// only wires the shared result into the application controller.
 impl App {
