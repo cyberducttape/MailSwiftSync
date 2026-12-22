@@ -479,6 +479,7 @@ impl StartupShell {
         );
         if let StartupContents::Running(app) = &mut previous {
             app.cancel_all_autoconfig_lookups();
+            app.cancel_pending_batch_admission();
         }
         let (saved, problem) = self
             .location
@@ -1614,6 +1615,28 @@ mod tests {
         );
         drop(held);
         assert_eq!(slots.active(), 0);
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_workspace_switch_cancels_pending_batch_admission() {
+        let (root, _, location) = remembered_workspace("switch-batch-admission");
+        let mut shell = StartupShell::start_with(None, Some(location), None);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let StartupContents::Running(app) = &mut shell.contents else {
+            panic!("the remembered workspace must open");
+        };
+        app.batch_admission_cancel = Some(crate::ui::app_state::BatchAdmissionCancel::new(
+            std::sync::Arc::clone(&cancelled),
+        ));
+
+        shell.restart(WorkspaceAction::RetryCurrent);
+
+        assert!(
+            cancelled.load(std::sync::atomic::Ordering::Acquire),
+            "workspace replacement must cancel the old ledger's pending batch"
+        );
         drop(shell);
         let _ = std::fs::remove_dir_all(&root);
     }

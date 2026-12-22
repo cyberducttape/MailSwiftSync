@@ -4,6 +4,39 @@ use crate::controller::{BatchActionPlan, BatchConfirmationIdentity};
 use crate::*;
 use std::path::PathBuf;
 
+/// Owns the cancellation lifetime of an admission worker. Dropping an App
+/// before admission finishes cancels the work; successful admission disarms
+/// this guard because the same token then belongs to the execution worker.
+pub(crate) struct BatchAdmissionCancel {
+    token: Arc<AtomicBool>,
+    cancel_on_drop: bool,
+}
+
+impl BatchAdmissionCancel {
+    pub(crate) fn new(token: Arc<AtomicBool>) -> Self {
+        Self {
+            token,
+            cancel_on_drop: true,
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.token.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.cancel_on_drop = false;
+    }
+}
+
+impl Drop for BatchAdmissionCancel {
+    fn drop(&mut self) {
+        if self.cancel_on_drop {
+            self.cancel();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CredentialDeleteTarget {
     Password { source: bool },
@@ -422,7 +455,7 @@ pub(crate) struct App {
     /// honoured before durable admission and by the execution worker after it.
     pub(crate) batch_admission_receiver:
         Option<Receiver<Result<crate::controller::BatchAdmissionCompletion, String>>>,
-    pub(crate) batch_admission_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) batch_admission_cancel: Option<BatchAdmissionCancel>,
     pub(crate) bulk_live_run: bool,
     /// Live retry scope defaults to unresolved rows and is process-local UI
     /// state; durable child/run IDs remain the execution identity.
