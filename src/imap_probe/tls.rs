@@ -9,6 +9,11 @@ use std::{net::TcpStream, sync::Arc};
 const BUDGETED_IMAP_IO_SLICE: Duration = Duration::from_millis(250);
 const UNBUDGETED_SESSION_LIMIT: Duration = Duration::from_secs(30);
 
+#[allow(deprecated)] // rustls marks ring deprecated because it lacks PQ support; ring is the configured provider here.
+fn ring_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// The socket beneath TLS, refusing I/O once the session's deadline passes.
 /// Socket timeouts bound one system call, and rustls makes many inside one
 /// `read` while it assembles a record, so a server sending a byte at a time
@@ -151,7 +156,9 @@ pub(super) fn connect_tls_stream_inner(
             )));
         }
     }
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(ring_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("the ring provider supports rustls default protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     let name = ServerName::try_from(server_name).map_err(|error| {
@@ -566,7 +573,9 @@ mod tests {
         socket
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(super::ring_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the ring provider supports rustls default protocol versions")
             .with_root_certificates(RootCertStore::empty())
             .with_no_client_auth();
         let name = ServerName::try_from("example.com").unwrap();
@@ -595,7 +604,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         });
         let socket = TcpStream::connect(address).unwrap();
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(super::ring_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the ring provider supports rustls default protocol versions")
             .with_root_certificates(RootCertStore::empty())
             .with_no_client_auth();
         let name = ServerName::try_from("example.com").unwrap();
@@ -625,7 +636,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
         });
         let socket = TcpStream::connect(address).unwrap();
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(super::ring_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the ring provider supports rustls default protocol versions")
             .with_root_certificates(RootCertStore::empty())
             .with_no_client_auth();
         let name = ServerName::try_from("example.com").unwrap();

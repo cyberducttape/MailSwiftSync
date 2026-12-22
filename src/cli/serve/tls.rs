@@ -29,7 +29,9 @@ pub(crate) fn server_config(
         .map_err(|error| format!("TLS key refused: {error}"))?;
     let key = PrivateKeyDer::from_pem_slice(key_text.as_str().as_bytes())
         .map_err(|error| format!("could not parse the private key PEM: {error}"))?;
-    let config = rustls::ServerConfig::builder()
+    let config = rustls::ServerConfig::builder_with_provider(super::ring_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("the ring provider supports rustls default protocol versions")
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .map_err(|error| format!("the certificate and key do not form a usable pair: {error}"))?;

@@ -17,6 +17,11 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
+#[allow(deprecated)] // rustls marks ring deprecated because it lacks PQ support; ring is the configured provider here.
+fn ring_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 const SERVE_USAGE: &str = "Usage: mailswiftsync serve <directory> --token-file <file> [--operators-file <file>] [--listen 127.0.0.1:9464] [--tls-cert <pem> --tls-key <pem>] [--refresh-seconds 5..3600] [--allow-non-loopback]";
 const DEFAULT_LISTEN: &str = "127.0.0.1:9464";
 const DEFAULT_REFRESH_SECONDS: u64 = 30;
@@ -1068,7 +1073,9 @@ mod tests {
             }
         }
         let client = Arc::new(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(ring_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .expect("the ring provider supports rustls default protocol versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );
