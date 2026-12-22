@@ -7,9 +7,44 @@ use crate::controller::{
 use crate::{App, StatusSeverity};
 use std::{
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
     time::Instant,
 };
+
+/// A filesystem or SQLite call can outlive cancellation while the underlying
+/// mount is stalled. Keep those abandoned admission threads bounded across
+/// workspace replacement so retries cannot grow the process indefinitely.
+const MAX_ACTIVE_BATCH_ADMISSIONS: usize = 2;
+const BATCH_ADMISSION_BUSY: &str =
+    "Too many batch admissions are still waiting on storage; wait for one to finish and try again.";
+static ACTIVE_BATCH_ADMISSIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct BatchAdmissionSlot(&'static AtomicUsize);
+
+impl BatchAdmissionSlot {
+    fn acquire() -> Option<Self> {
+        Self::acquire_in(&ACTIVE_BATCH_ADMISSIONS)
+    }
+
+    fn acquire_in(active: &'static AtomicUsize) -> Option<Self> {
+        active
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < MAX_ACTIVE_BATCH_ADMISSIONS).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| Self(active))
+    }
+}
+
+impl Drop for BatchAdmissionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub(crate) struct BatchAdmissionCompletion {
     pub(crate) project_id: String,
@@ -47,10 +82,15 @@ fn spawn_batch_admission(
     cancel: Arc<AtomicBool>,
 ) -> mpsc::Receiver<Result<BatchAdmissionCompletion, String>> {
     let (sender, receiver) = mpsc::sync_channel(1);
+    let Some(slot) = BatchAdmissionSlot::acquire() else {
+        let _ = sender.send(Err(BATCH_ADMISSION_BUSY.into()));
+        return receiver;
+    };
     let worker_sender = sender.clone();
     let spawned = std::thread::Builder::new()
         .name("mailswiftsync-batch-admission".into())
         .spawn(move || {
+            let _slot = slot;
             let result = (|| {
                 let store = crate::core::StateStore::open_for_control(&inputs.path)
                     .map_err(|error| format!("Could not open the durable migration ledger: {error}"))?;
@@ -308,10 +348,12 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::{BatchAdmissionSlot, MAX_ACTIVE_BATCH_ADMISSIONS};
     use crate::controller::BatchExecutionMode;
     use crate::controller::batch::BatchStartBlock;
     use rusqlite::OptionalExtension;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct TestApp {
         app: crate::App,
@@ -401,6 +443,17 @@ mod tests {
         drop(guard);
 
         assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn abandoned_batch_admissions_cannot_exceed_the_process_limit() {
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        let held = (0..MAX_ACTIVE_BATCH_ADMISSIONS)
+            .map(|_| BatchAdmissionSlot::acquire_in(&ACTIVE).expect("an admission slot"))
+            .collect::<Vec<_>>();
+        assert!(BatchAdmissionSlot::acquire_in(&ACTIVE).is_none());
+        drop(held);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 0);
     }
 
     #[test]
