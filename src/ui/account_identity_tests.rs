@@ -636,6 +636,46 @@ fn keeping_the_current_settings_keeps_the_credentials() {
 }
 
 #[test]
+fn rejecting_discovered_settings_keeps_the_username_suggestion_reconsiderable() {
+    let mut test = TestApp::new();
+    let app = &mut test.app;
+    app.form.profile.source_user = "alice@example.org".into();
+    app.form.profile.source_credential_id = "saved-source".into();
+    app.autoconfig_requests[0] = Some(app.autoconfig_identity(true, "example.org", "review-user"));
+    let mut found = discovered().unwrap();
+    found.username = Some("alice".into());
+
+    app.complete_autoconfig_lookup("review-user", true, "example.org", Ok(found));
+    assert!(app.current_endpoint_review(true).is_some());
+    assert!(app.autoconfig_username_suggestions[0].is_none());
+
+    app.resolve_endpoint_review(true, false);
+
+    assert!(app.form.profile.source_host.is_empty());
+    assert_eq!(app.form.profile.source_user, "alice@example.org");
+    assert_eq!(app.form.profile.source_credential_id, "saved-source");
+    let retained = app.autoconfig_username_suggestions[0]
+        .as_ref()
+        .expect("rejected endpoint review keeps its independent username suggestion");
+    assert_eq!(retained.suggested_username, "alice");
+    assert_eq!(retained.original_address, "alice@example.org");
+    assert_eq!(
+        retained.account_fingerprint,
+        app.autoconfig_account_fingerprint(true)
+    );
+
+    // The operator can reconsider the username from the existing result;
+    // accepting it follows the normal credential invalidation path.
+    app.request_endpoint_change(
+        true,
+        crate::ui::app_state::EndpointChange::Username(retained.suggested_username.clone()),
+    );
+    app.resolve_endpoint_review(true, true);
+    assert_eq!(app.form.profile.source_user, "alice");
+    assert!(app.form.profile.source_credential_id.is_empty());
+}
+
+#[test]
 fn without_credentials_discovered_settings_apply_directly() {
     let mut test = TestApp::new();
     let app = &mut test.app;
