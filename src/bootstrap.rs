@@ -1,5 +1,28 @@
 use crate::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OAuthCleanupRecoveryDisposition {
+    Keep,
+    ClearRecord,
+    DeleteCredential,
+}
+
+fn oauth_cleanup_recovery_disposition(
+    profile_available: bool,
+    attached: bool,
+    phase: &str,
+) -> OAuthCleanupRecoveryDisposition {
+    if !profile_available {
+        OAuthCleanupRecoveryDisposition::Keep
+    } else if attached {
+        OAuthCleanupRecoveryDisposition::ClearRecord
+    } else if matches!(phase, "pending" | "stored" | "cleanup_required") {
+        OAuthCleanupRecoveryDisposition::DeleteCredential
+    } else {
+        OAuthCleanupRecoveryDisposition::Keep
+    }
+}
+
 /// Neither the durable ledger nor the temporary in-memory fallback could be
 /// opened. Startup stops here: without a state store no plan, claim, or
 /// evidence can be recorded, so no migration may start.
@@ -491,14 +514,18 @@ impl App {
                                     }
                                 };
                             for (credential_id, phase) in records {
-                                if phase != "cleanup_required" {
-                                    if !profile_available {
+                                match oauth_cleanup_recovery_disposition(
+                                    profile_available,
+                                    attached.contains(&credential_id),
+                                    &phase,
+                                ) {
+                                    OAuthCleanupRecoveryDisposition::Keep => {
                                         report(format!(
-                                            "OAuth credential {credential_id} remains recorded because the saved profile could not be verified."
+                                            "OAuth credential {credential_id} remains recorded because its profile attachment status could not be verified."
                                         ));
                                         continue;
                                     }
-                                    if attached.contains(&credential_id) {
+                                    OAuthCleanupRecoveryDisposition::ClearRecord => {
                                         if let Err(error) = cleanup_store
                                             .clear_oauth_cleanup_record(&credential_id)
                                         {
@@ -508,6 +535,9 @@ impl App {
                                         }
                                         continue;
                                     }
+                                    OAuthCleanupRecoveryDisposition::DeleteCredential => {}
+                                }
+                                if phase != "cleanup_required" {
                                     if let Err(error) = cleanup_store
                                         .set_oauth_cleanup_phase(&credential_id, "cleanup_required")
                                     {
@@ -814,6 +844,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_cleanup_recovery_requires_a_verified_unattached_profile_in_every_phase() {
+        for phase in ["pending", "stored", "cleanup_required"] {
+            let profile_unavailable = oauth_cleanup_recovery_disposition(false, false, phase);
+            assert_eq!(profile_unavailable, OAuthCleanupRecoveryDisposition::Keep);
+            let attached = oauth_cleanup_recovery_disposition(true, true, phase);
+            assert_eq!(attached, OAuthCleanupRecoveryDisposition::ClearRecord);
+            let unattached = oauth_cleanup_recovery_disposition(true, false, phase);
+            assert_eq!(
+                unattached,
+                OAuthCleanupRecoveryDisposition::DeleteCredential
+            );
+        }
+    }
 
     #[test]
     fn temporary_store_failure_is_a_structured_bootstrap_failure() {
