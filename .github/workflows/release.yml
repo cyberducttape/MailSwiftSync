@@ -27,16 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           metadata="$RUNNER_TEMP/release-metadata.json"
-          status="$(curl --silent --show-error --output "$metadata" --write-out '%{http_code}' \
-            --header "Authorization: Bearer $GH_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            --header 'X-GitHub-Api-Version: 2022-11-28' \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
-          case "$status" in
-            200) channel="$(bash scripts/release-channel.sh "$GITHUB_REF_NAME" "$metadata")" ;;
-            404) channel="$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")" ;;
-            *) echo "Could not verify existing release metadata (GitHub API status $status)." >&2; exit 1 ;;
-          esac
+          release="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq --arg tag "$GITHUB_REF_NAME" '[.[][] | select(.tag_name == $tag)][0] // empty')"
+          if [[ -n "$release" ]]; then
+            printf '%s\n' "$release" > "$metadata"
+            channel="$(bash scripts/release-channel.sh "$GITHUB_REF_NAME" "$metadata")"
+          else
+            channel="$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")"
+          fi
           echo "value=$channel" >> "$GITHUB_OUTPUT"
       - name: Require embedded installer trust anchors for stable releases
         if: steps.release-channel.outputs.value == 'stable'
