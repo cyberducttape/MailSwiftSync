@@ -390,6 +390,33 @@ fn cancelled_ci_runs_skip_the_test_inventory_rebuild() {
 }
 
 #[test]
+fn required_verify_gate_checks_release_jobs_and_skips_cancelled_runs() {
+    let workflow =
+        fs::read_to_string(".github/workflows/ci.yml").expect("Could not read CI workflow");
+    let verify = workflow
+        .split("  verify:")
+        .nth(1)
+        .expect("CI workflow must define the required verify gate")
+        .split("  critical-coverage:")
+        .next()
+        .expect("CI workflow must retain its critical coverage job");
+    assert!(
+        verify.contains(
+            "needs: [critical-coverage, cross-platform-build, native-runtime-tests, container-build]"
+        ),
+        "the required verify gate must depend on every release-critical job"
+    );
+    assert!(
+        verify.contains("if: ${{ always() && !cancelled() }}"),
+        "the gate should run after dependency failures but stop with a cancelled workflow"
+    );
+    assert!(
+        verify.contains("all(.value.result == \"success\")"),
+        "a skipped or failed release-critical dependency must fail verification"
+    );
+}
+
+#[test]
 fn production_readiness_surfaces_have_one_conservative_source() {
     assert!(
         !Path::new("docs/PRODUCTION_READINESS_REPORT_2026_09_25.md").exists(),
