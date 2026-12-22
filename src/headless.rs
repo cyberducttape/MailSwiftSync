@@ -1621,7 +1621,7 @@ fn wait_for_batch_admission_until(app: &mut App, stop: Option<&AtomicBool>) -> R
         if stop.is_some_and(|stop| stop.load(Ordering::Acquire))
             && let Some(cancel) = &app.batch_admission_cancel
         {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel();
         }
         thread::sleep(Duration::from_millis(10));
     }

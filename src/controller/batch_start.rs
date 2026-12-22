@@ -142,6 +142,15 @@ fn spawn_batch_admission(
 }
 
 impl App {
+    /// Stop a batch that was admitted by a workspace which is being replaced.
+    /// The worker checks this token between durable reads and immediately
+    /// before committing run rows.
+    pub(crate) fn cancel_pending_batch_admission(&self) {
+        if let Some(cancel) = &self.batch_admission_cancel {
+            cancel.cancel();
+        }
+    }
+
     /// Admit and start a batch after the UI has selected an execution mode.
     /// Rendering remains in `ui/batch.rs`; durable admission and worker
     /// ownership remain in the controller layer.
@@ -240,7 +249,8 @@ impl App {
             diagnostic_logger: self.diagnostic_logger.clone(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.batch_admission_cancel = Some(Arc::clone(&cancel));
+        self.batch_admission_cancel =
+            Some(crate::ui::BatchAdmissionCancel::new(Arc::clone(&cancel)));
         self.batch_admission_receiver = Some(spawn_batch_admission(inputs, cancel));
         self.bulk_message = self
             .language
@@ -253,10 +263,15 @@ impl App {
         result: Result<BatchAdmissionCompletion, String>,
     ) {
         self.batch_admission_receiver = None;
-        self.batch_admission_cancel = None;
         let completion = match result {
-            Ok(completion) => completion,
+            Ok(completion) => {
+                if let Some(mut cancel) = self.batch_admission_cancel.take() {
+                    cancel.disarm();
+                }
+                completion
+            }
             Err(error) => {
+                self.batch_admission_cancel = None;
                 self.bulk_message = error;
                 return;
             }
@@ -362,6 +377,30 @@ mod tests {
         app.start_bulk();
         assert_eq!(app.bulk_message, BatchStartBlock::NoJobs.message());
         assert!(app.receiver.is_none() && app.run_id.is_none());
+    }
+
+    #[test]
+    fn dropping_an_app_cancels_pending_batch_admission() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut test = app_with_rows(0);
+        test.app.batch_admission_cancel = Some(crate::ui::BatchAdmissionCancel::new(
+            std::sync::Arc::clone(&cancelled),
+        ));
+
+        drop(test);
+
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn completed_admission_hands_off_its_cancellation_token() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut guard = crate::ui::BatchAdmissionCancel::new(std::sync::Arc::clone(&cancelled));
+
+        guard.disarm();
+        drop(guard);
+
+        assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[test]

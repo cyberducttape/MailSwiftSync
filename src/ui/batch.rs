@@ -266,7 +266,7 @@ impl App {
                         && ui.button(self.language.text("Cancel admission")).clicked()
                         && let Some(cancel) = &self.batch_admission_cancel
                     {
-                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                        cancel.cancel();
                         self.bulk_message =
                             self.language.text("Cancelling batch admission…").into();
                     }
