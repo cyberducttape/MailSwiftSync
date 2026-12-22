@@ -29,7 +29,7 @@ jobs:
     # floors underneath that required context so they cannot be skipped by
     # an otherwise successful build.
     needs: [critical-coverage, cross-platform-build, native-runtime-tests, container-build]
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
