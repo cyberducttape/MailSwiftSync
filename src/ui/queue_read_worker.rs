@@ -301,6 +301,60 @@ mod tests {
     }
 
     #[test]
+    fn selection_summary_failure_respects_the_500ms_retry_backoff() {
+        let request = request();
+        let store = crate::core::StateStore::in_memory().unwrap();
+        let mut model = MailboxQueue::default();
+        let projection = model
+            .read_projection(&store, request.clone())
+            .with_selection_summary_failure_for_test();
+        let (request_sender, request_receiver) = std::sync::mpsc::channel();
+        let (response_sender, response_receiver) = std::sync::mpsc::channel();
+        let mut worker = QueueReadWorker {
+            thread: None,
+            requests: Some(request_sender),
+            responses: response_receiver,
+            in_flight: Some(request.clone()),
+            last_sent: Some(request.clone()),
+            desired: Some(request.clone()),
+            retry_after: None,
+            force_filter: false,
+        };
+        assert!(
+            response_sender
+                .send(super::Response {
+                    request: request.clone(),
+                    result: Ok(projection),
+                })
+                .is_ok()
+        );
+
+        let mut queue = MailboxQueue::default();
+        assert!(matches!(
+            worker.poll(&mut queue, &request),
+            QueueReadPoll::Failed(_)
+        ));
+        let retry_at = worker
+            .retry_after
+            .expect("failed summary schedules a retry");
+        assert!(
+            retry_at.saturating_duration_since(Instant::now()) >= Duration::from_millis(450),
+            "retry deadline should remain close to the configured 500ms backoff"
+        );
+        assert!(
+            request_receiver.try_recv().is_err(),
+            "retry was sent too early"
+        );
+
+        worker.retry_after = Some(Instant::now() - Duration::from_millis(1));
+        let _ = worker.poll(&mut queue, &request);
+        assert!(
+            request_receiver.try_recv().is_ok(),
+            "retry was not sent after backoff"
+        );
+    }
+
+    #[test]
     fn a_discarded_filter_projection_is_retransmitted_with_the_mailbox_page() {
         let directory = private_test_directory("queue-read-worker");
         let path = directory.join("state.db");

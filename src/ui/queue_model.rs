@@ -65,6 +65,14 @@ pub(crate) struct QueueReadProjection {
     queue_summary: Result<BulkQueueSummary, String>,
 }
 
+#[cfg(test)]
+impl QueueReadProjection {
+    pub(crate) fn with_selection_summary_failure_for_test(mut self) -> Self {
+        self.selection_summary = Some(Err("injected selection summary failure".into()));
+        self
+    }
+}
+
 /// Durable, queue-wide facts for the command center.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct QueueFleetFacts {
