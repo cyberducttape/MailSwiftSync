@@ -4,6 +4,39 @@ use crate::controller::{BatchActionPlan, BatchConfirmationIdentity};
 use crate::*;
 use std::path::PathBuf;
 
+/// Owns the cancellation lifetime of an admission worker. Dropping an App
+/// before admission finishes cancels the work; successful admission disarms
+/// this guard because the same token then belongs to the execution worker.
+pub(crate) struct BatchAdmissionCancel {
+    token: Arc<AtomicBool>,
+    cancel_on_drop: bool,
+}
+
+impl BatchAdmissionCancel {
+    pub(crate) fn new(token: Arc<AtomicBool>) -> Self {
+        Self {
+            token,
+            cancel_on_drop: true,
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.token.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.cancel_on_drop = false;
+    }
+}
+
+impl Drop for BatchAdmissionCancel {
+    fn drop(&mut self) {
+        if self.cancel_on_drop {
+            self.cancel();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CredentialDeleteTarget {
     Password { source: bool },
@@ -418,6 +451,11 @@ pub(crate) struct App {
     pub(crate) pending_sheet_import: Option<PendingSheetImport>,
     pub(crate) bulk_sheet_index: usize,
     pub(crate) bulk_import_receiver: Option<Receiver<Result<BulkImportResult, String>>>,
+    /// Full queue admission runs away from the render thread; the token is
+    /// honoured before durable admission and by the execution worker after it.
+    pub(crate) batch_admission_receiver:
+        Option<Receiver<Result<crate::controller::BatchAdmissionCompletion, String>>>,
+    pub(crate) batch_admission_cancel: Option<BatchAdmissionCancel>,
     pub(crate) bulk_live_run: bool,
     /// Live retry scope defaults to unresolved rows and is process-local UI
     /// state; durable child/run IDs remain the execution identity.
@@ -460,6 +498,17 @@ pub(crate) struct App {
     pub(crate) observed_folder_names: super::mismatch_inspector::ObservedFolderNames,
     pub(crate) source_provider: ProviderPreset,
     pub(crate) destination_provider: ProviderPreset,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // Close the read-only SQLite connections and join their workers while
+        // the owning StateStore and workspace lock are still alive. This is
+        // an explicit shutdown acknowledgement: callers may remove or move
+        // workspace storage as soon as dropping App returns.
+        drop(self.queue_read_worker.take());
+        drop(self.snapshot_worker.take());
+    }
 }
 
 /// Pre-live readiness and quota checks remain in `imap_probe`; this root module
@@ -566,6 +615,7 @@ impl App {
             selected_ids,
             all_selected: self.bulk_all_selected,
             selection_summary_requested,
+            force_filter: false,
         }
     }
 
@@ -914,7 +964,7 @@ impl App {
     }
 
     pub(crate) fn running(&self) -> bool {
-        self.receiver.is_some()
+        self.receiver.is_some() || self.batch_admission_receiver.is_some()
     }
 
     /// Whether the workspace can be replaced now without losing work.

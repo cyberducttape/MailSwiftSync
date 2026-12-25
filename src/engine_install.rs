@@ -1324,7 +1324,8 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join(format!("mailswiftsync-{name}-{}", uuid::Uuid::new_v4()));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         directory
     }
 

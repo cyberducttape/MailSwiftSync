@@ -70,6 +70,14 @@ pub(crate) struct BatchLaunchRequest<'a> {
     /// identity ambiguity. This must not satisfy the destination case gate.
     pub(crate) acknowledge_ambiguous_mailbox_identity: bool,
     pub(crate) run_id: &'a str,
+    /// Cancellation is honoured before durable admission commits. Once the
+    /// parent and child runs are committed, the same token is handed to the
+    /// execution worker so cancellation settles those durable rows safely.
+    pub(crate) cancel: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+fn admission_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// Decode a persisted batch row without ever substituting a default plan.
@@ -112,7 +120,11 @@ pub(crate) fn admit_batch_launch(
         acknowledge_ambiguous_destination_case,
         acknowledge_ambiguous_mailbox_identity,
         run_id,
+        cancel,
     } = request;
+    if admission_cancelled(cancel) {
+        return Err("Batch admission was cancelled before it began.".into());
+    }
     let concurrency =
         crate::migration_plan::effective_batch_concurrency(fallback_profile.batch_concurrency);
     let organization_policy = crate::organization_policy::OrganizationPolicy::load()
@@ -144,6 +156,9 @@ pub(crate) fn admit_batch_launch(
         .map_err(|error| {
             format!("Could not read the durable batch queue; batch was not started: {error}")
         })?;
+    if admission_cancelled(cancel) {
+        return Err("Batch admission was cancelled; no batch was started.".into());
+    }
     if let Some(expected_hash) = expected_action_plan_hash
         && plan.finish().identity_hash != expected_hash
     {
@@ -191,6 +206,9 @@ pub(crate) fn admit_batch_launch(
     let mut ambiguous_case_collision = false;
     let mut ambiguous_mailbox_identity = false;
     for chunk in selected_ids.chunks(500) {
+        if admission_cancelled(cancel) {
+            return Err("Batch admission was cancelled; no batch was started.".into());
+        }
         let plans = store
             .queue_plans(project_id, chunk)
             .map_err(|error| format!("Could not read durable batch plans: {error}"))?;
@@ -201,6 +219,9 @@ pub(crate) fn admit_batch_launch(
             );
         }
         for row in plans {
+            if admission_cancelled(cancel) {
+                return Err("Batch admission was cancelled; no batch was started.".into());
+            }
             let label = row.label.clone();
             let mut form = crate::controller::queue::job_from_plan_with_batch_policy(
                 &row,
@@ -236,16 +257,10 @@ pub(crate) fn admit_batch_launch(
                     ));
                 }
             }
-            // Live admission must not mint queue-wide OAuth access tokens: a
-            // selected mailbox may wait behind many workers, and its worker
-            // refreshes immediately before authentication and launch. These
-            // credentials are loaded only to validate and are then dropped;
-            // each worker loads its own.
-            let credential_load = if mode.is_live() {
-                form.load_static_configured_keyring_credentials()
-            } else {
-                form.load_configured_keyring_credentials()
-            };
+            // Admission validates the stable credential binding only. OAuth
+            // refresh performs blocking network I/O and belongs to the
+            // bounded execution worker immediately before authentication.
+            let credential_load = form.load_static_configured_keyring_credentials();
             if let Err(error) = credential_load {
                 return Err(format!(
                     "Could not load credentials for mailbox {label} before durable admission: {error}"
@@ -297,7 +312,10 @@ pub(crate) fn admit_batch_launch(
             } else {
                 None
             };
-            preparation.add(row.id, &form, checkpoint)?;
+            let fairness_key = crate::controller::batch_worker::rate_domain_path(&form)
+                .fairness_key()
+                .to_owned();
+            preparation.add(row.id, &form, checkpoint, fairness_key)?;
         }
     }
     validate_destination_case_acknowledgement(
@@ -313,6 +331,9 @@ pub(crate) fn admit_batch_launch(
     )?;
     validate_batch_throttle_with_policy(fallback_profile, concurrency, &organization_policy)?;
     let prepared = preparation.finish()?;
+    if admission_cancelled(cancel) {
+        return Err("Batch admission was cancelled; no batch was started.".into());
+    }
     let active_run = admit_batch_run(store, project_id, run_id, mode, prepared.clone())?;
     Ok(BatchLaunchAdmission {
         prepared,
@@ -631,9 +652,9 @@ pub(crate) struct BatchRunPreparation {
     selected_job_ids: Vec<String>,
     queue_checkpoints: Vec<Option<String>>,
     batch_plan_fingerprints: Vec<String>,
+    fairness_keys: Vec<String>,
     child_plans: Vec<core::BatchChildPlan>,
     total_snapshot_bytes: usize,
-    batch_digest: Sha256,
     imapsync_executables: std::collections::BTreeSet<String>,
 }
 
@@ -651,9 +672,9 @@ impl BatchRunPreparation {
             selected_job_ids: Vec::with_capacity(capacity),
             queue_checkpoints: Vec::with_capacity(capacity),
             batch_plan_fingerprints: Vec::with_capacity(capacity),
+            fairness_keys: Vec::with_capacity(capacity),
             child_plans: Vec::with_capacity(capacity),
             total_snapshot_bytes: 0,
-            batch_digest: Sha256::new(),
             imapsync_executables: std::collections::BTreeSet::new(),
         }
     }
@@ -664,6 +685,7 @@ impl BatchRunPreparation {
         job_id: String,
         form: &crate::Form,
         checkpoint: Option<String>,
+        fairness_key: String,
     ) -> Result<(), String> {
         if self.mode.is_live()
             && form.engine() == core::Engine::Dovecot
@@ -685,13 +707,11 @@ impl BatchRunPreparation {
                 "Batch plan snapshots exceed the aggregate {MAX_TOTAL_PERSISTED_PROFILE_BYTES}-byte budget"
             ));
         }
-        self.batch_digest
-            .update((plan_snapshot.len() as u64).to_le_bytes());
-        self.batch_digest.update(plan_snapshot.as_bytes());
         self.batch_plan_fingerprints
             .push(crate::plan_identity::fingerprint_digest(
                 &form.plan_fingerprint(),
             ));
+        self.fairness_keys.push(fairness_key);
         self.child_plans.push(core::BatchChildPlan {
             engine: form.engine().label().to_owned(),
             plan_snapshot,
@@ -712,28 +732,71 @@ impl BatchRunPreparation {
                 "Batch admission resolved zero selected durable jobs; refusing to start.".into(),
             );
         }
-        let batch_plan_digest = self
-            .batch_digest
+        let mut groups = std::collections::BTreeMap::<
+            String,
+            std::collections::VecDeque<(String, Option<String>, String, core::BatchChildPlan)>,
+        >::new();
+        for (((job_id, checkpoint), fingerprint), (fairness_key, child_plan)) in self
+            .selected_job_ids
+            .into_iter()
+            .zip(self.queue_checkpoints)
+            .zip(self.batch_plan_fingerprints)
+            .zip(self.fairness_keys.into_iter().zip(self.child_plans))
+        {
+            groups.entry(fairness_key).or_default().push_back((
+                job_id,
+                checkpoint,
+                fingerprint,
+                child_plan,
+            ));
+        }
+        let mut selected_job_ids = Vec::new();
+        let mut queue_checkpoints = Vec::new();
+        let mut batch_plan_fingerprints = Vec::new();
+        let mut child_plans = Vec::new();
+        loop {
+            let mut scheduled = false;
+            for rows in groups.values_mut() {
+                if let Some((job_id, checkpoint, fingerprint, child_plan)) = rows.pop_front() {
+                    selected_job_ids.push(job_id);
+                    queue_checkpoints.push(checkpoint);
+                    batch_plan_fingerprints.push(fingerprint);
+                    child_plans.push(child_plan);
+                    scheduled = true;
+                }
+            }
+            if !scheduled {
+                break;
+            }
+        }
+        let batch_plan_digest = child_plans
+            .iter()
+            .map(|child| child.plan_snapshot.as_str())
+            .fold(Sha256::new(), |mut digest, snapshot| {
+                digest.update((snapshot.len() as u64).to_le_bytes());
+                digest.update(snapshot.as_bytes());
+                digest
+            })
             .finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         let plan_snapshot = format!(
             "batch_plan_count={}\nbatch_plan_sha256={batch_plan_digest}\n",
-            self.child_plans.len()
+            child_plans.len()
         );
         Ok(PreparedBatchRun {
             imapsync_executables: self.imapsync_executables.into_iter().collect(),
             expected_plans: if self.mode.is_live() {
-                self.batch_plan_fingerprints.clone()
+                batch_plan_fingerprints.clone()
             } else {
                 Vec::new()
             },
-            selected_job_ids: self.selected_job_ids,
-            queue_checkpoints: self.queue_checkpoints,
-            batch_plan_fingerprints: self.batch_plan_fingerprints,
+            selected_job_ids,
+            queue_checkpoints,
+            batch_plan_fingerprints,
             plan_snapshot,
-            child_plans: self.child_plans,
+            child_plans,
             provider_rate_ceilings: self.provider_rate_ceilings,
             organization_policy: self.organization_policy,
         })
@@ -798,7 +861,32 @@ mod tests {
             acknowledge_ambiguous_destination_case: false,
             acknowledge_ambiguous_mailbox_identity: false,
             run_id,
+            cancel: None,
         })
+    }
+
+    #[test]
+    fn cancelled_admission_does_not_create_durable_runs() {
+        let store = crate::core::StateStore::in_memory().unwrap();
+        let (project_id, _ids, secrets) = queue(&store, 1);
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let result = admit_batch_launch(BatchLaunchRequest {
+            store: &store,
+            project_id: &project_id,
+            selection_scope: &SelectionScope::all_matching(),
+            retry_scope: BulkRetryScope::All,
+            mode: BatchExecutionMode::Preflight,
+            fallback_profile: &Form::default().profile,
+            expected_credential_fingerprints: &HashMap::new(),
+            session_secrets: &secrets,
+            expected_action_plan_hash: None,
+            acknowledge_ambiguous_destination_case: false,
+            acknowledge_ambiguous_mailbox_identity: false,
+            run_id: "cancelled-before-admission",
+            cancel: Some(&cancelled),
+        });
+        assert!(matches!(result, Err(error) if error.contains("cancelled")));
+        assert!(store.recent_runs(&project_id, 10).unwrap().is_empty());
     }
 
     #[test]
@@ -849,6 +937,87 @@ mod tests {
             assert_eq!(admission.prepared.child_plans.len(), expected.len());
             // Every row stays in the one durable project.
             assert_eq!(store.queue_len(&project_id).unwrap(), 4);
+        }
+    }
+
+    #[test]
+    fn admission_round_robins_source_tenants_before_bounded_scheduling() {
+        let store = crate::core::StateStore::in_memory().unwrap();
+        let users = [
+            "a1@tenant-a.example",
+            "a2@tenant-a.example",
+            "a3@tenant-a.example",
+            "b1@tenant-b.example",
+            "c1@tenant-c.example",
+        ];
+        let jobs = users
+            .iter()
+            .map(|user| {
+                let mut form = Form::default();
+                form.profile.source_host = "source.example".into();
+                form.profile.destination_host = "destination.example".into();
+                form.profile.source_user = (*user).into();
+                form.profile.destination_user = format!("destination-{user}");
+                form.source_password = "source-secret".into();
+                form.destination_password = "destination-secret".into();
+                BulkJob::from_form((*user).into(), form, "imported".into())
+            })
+            .collect::<Vec<_>>();
+        let imported = persist_imported_queue(&store, jobs, &Form::default().profile).unwrap();
+        let ids = store.mailbox_ids(&imported.project_id).unwrap();
+        let admission = admit(
+            &store,
+            &imported.project_id,
+            &SelectionScope::all_matching(),
+            BatchExecutionMode::Preflight,
+            &imported.session_secrets,
+            None,
+            "fair-source-tenant-order",
+        )
+        .unwrap();
+        let plans_by_id = store
+            .queue_plans(&imported.project_id, &ids)
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let form = crate::controller::queue::job_from_plan_with_batch_policy(
+                    &row,
+                    &Form::default().profile,
+                    imported.session_secrets.get(&row.id),
+                    true,
+                )
+                .unwrap()
+                .form();
+                let snapshot = form.plan_snapshot_with_checkpoint(None).unwrap();
+                (row.id, (row.label, snapshot))
+            })
+            .collect::<HashMap<_, _>>();
+        let scheduled_labels = admission
+            .prepared
+            .selected_job_ids
+            .iter()
+            .map(|id| plans_by_id[id].0.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scheduled_labels,
+            [
+                "a1@tenant-a.example",
+                "b1@tenant-b.example",
+                "c1@tenant-c.example",
+                "a2@tenant-a.example",
+                "a3@tenant-a.example",
+            ]
+        );
+        assert_eq!(
+            admission.prepared.child_plans.len(),
+            admission.prepared.selected_job_ids.len(),
+            "round-robin ordering must retain child plan positional identity"
+        );
+        for (index, job_id) in admission.prepared.selected_job_ids.iter().enumerate() {
+            assert_eq!(
+                admission.prepared.child_plans[index].plan_snapshot, plans_by_id[job_id].1,
+                "the job identity, snapshot, and fingerprint order must stay aligned"
+            );
         }
     }
 

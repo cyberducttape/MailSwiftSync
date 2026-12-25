@@ -194,8 +194,15 @@ detect_target() {
 select_release_asset() {
   # select_release_asset JSON_FILE ASSET_BASE WANTED_TAG ALLOW_PRERELEASE
   perl -MJSON::PP -e '
+    use B ();
     use strict;
     use warnings;
+    sub is_json_string {
+      my ($value) = @_;
+      return 0 unless defined($value) && !ref($value);
+      my $flags = B::svref_2object(\$value)->FLAGS;
+      return ($flags & B::SVp_POK()) && !($flags & (B::SVp_IOK() | B::SVp_NOK()));
+    }
     my ($path, $base, $wanted_tag, $allow_prerelease) = @ARGV;
     open my $fh, "<", $path or die "metadata file could not be opened\n";
     local $/;
@@ -205,11 +212,19 @@ select_release_asset() {
     for my $preview_pass (@passes) {
       for my $release (@releases) {
         die "invalid release object\n" unless ref($release) eq "HASH";
-        die "invalid release draft flag\n" unless exists $release->{draft};
+        die "invalid release draft flag\n" unless exists $release->{draft} && JSON::PP::is_bool($release->{draft});
+        die "invalid release tag\n" unless is_json_string($release->{tag_name}) && $release->{tag_name} =~ /\S/;
+        die "invalid release prerelease flag\n" unless exists $release->{prerelease} && JSON::PP::is_bool($release->{prerelease});
         next if $release->{draft};
-        die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name}) && length($release->{tag_name});
+        my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+        my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
+        my $valid = ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
+        if (!$valid) {
+          die "conflicting release metadata for requested tag\n" if length($wanted_tag) && $release->{tag_name} eq $wanted_tag;
+          next;
+        }
         next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
-        my $stable = $release->{tag_name} =~ /\Av\d+\.\d+\.\d+\z/;
+        my $stable = $stable_tag && !$release->{prerelease};
         next if $allow_prerelease && ($preview_pass ? $stable : !$stable);
       next if !$allow_prerelease && !$stable;
         die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
@@ -228,17 +243,29 @@ select_release_asset() {
 
 has_published_stable_release() {
   perl -MJSON::PP -e '
+    use B ();
     use strict;
     use warnings;
+    sub is_json_string {
+      my ($value) = @_;
+      return 0 unless defined($value) && !ref($value);
+      my $flags = B::svref_2object(\$value)->FLAGS;
+      return ($flags & B::SVp_POK()) && !($flags & (B::SVp_IOK() | B::SVp_NOK()));
+    }
     open my $fh, "<", $ARGV[0] or exit 2;
     local $/;
     my $data = decode_json(<$fh>);
     my @releases = ref($data) eq "ARRAY" ? @$data : ($data);
     for my $release (@releases) {
       die "invalid release object\n" unless ref($release) eq "HASH";
-      next if !exists($release->{draft}) || $release->{draft};
-      next unless defined($release->{tag_name}) && !ref($release->{tag_name});
-      exit 0 if $release->{tag_name} =~ /\Av\d+\.\d+\.\d+\z/;
+      die "invalid release draft flag\n" unless exists($release->{draft}) && JSON::PP::is_bool($release->{draft});
+      die "invalid release tag\n" unless is_json_string($release->{tag_name}) && $release->{tag_name} =~ /\S/;
+      die "invalid release prerelease flag\n" unless exists($release->{prerelease}) && JSON::PP::is_bool($release->{prerelease});
+      next if $release->{draft};
+      my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+      my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
+      next unless ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
+      exit 0 if $stable_tag && !$release->{prerelease};
     }
     exit 1;
   ' "$1" 2>/dev/null
@@ -262,8 +289,15 @@ select_default_release_asset() {
 classify_missing_release_asset() {
   # classify_missing_release_asset JSON_FILE ASSET_BASE WANTED_TAG ALLOW_PREVIEW
   perl -MJSON::PP -e '
+    use B ();
     use strict;
     use warnings;
+    sub is_json_string {
+      my ($value) = @_;
+      return 0 unless defined($value) && !ref($value);
+      my $flags = B::svref_2object(\$value)->FLAGS;
+      return ($flags & B::SVp_POK()) && !($flags & (B::SVp_IOK() | B::SVp_NOK()));
+    }
     my ($path, $base, $wanted_tag, $allow_preview) = @ARGV;
     open my $fh, "<", $path or die "metadata file could not be opened\n";
     local $/;
@@ -275,12 +309,20 @@ classify_missing_release_asset() {
     $expected_suffix =~ s/\Amailswiftsync-(?:x86_64|aarch64)-//;
     for my $release (@releases) {
       die "invalid release object\n" unless ref($release) eq "HASH";
-      die "invalid release draft flag\n" unless exists $release->{draft};
+      die "invalid release draft flag\n" unless exists $release->{draft} && JSON::PP::is_bool($release->{draft});
+      die "invalid release tag\n" unless is_json_string($release->{tag_name}) && $release->{tag_name} =~ /\S/;
+      die "invalid release prerelease flag\n" unless exists $release->{prerelease} && JSON::PP::is_bool($release->{prerelease});
       next if $release->{draft};
-      die "invalid release tag\n" unless defined $release->{tag_name} && !ref($release->{tag_name});
+      my $stable_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+\z/;
+      my $preview_tag = $release->{tag_name} =~ /\Av?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\z/;
+      my $valid = ($stable_tag && !$release->{prerelease}) || ($preview_tag && $release->{prerelease});
+      if (!$valid) {
+        die "conflicting release metadata for requested tag\n" if length($wanted_tag) && $release->{tag_name} eq $wanted_tag;
+        next;
+      }
       next if length($wanted_tag) && $release->{tag_name} ne $wanted_tag;
       $published++;
-      my $is_preview = $release->{tag_name} !~ /\Av\d+\.\d+\.\d+\z/;
+      my $is_preview = $release->{prerelease};
       $stable++ unless $is_preview;
       die "invalid release assets\n" unless ref($release->{assets}) eq "ARRAY";
       for my $item (@{$release->{assets}}) {
@@ -358,7 +400,7 @@ find_asset_url() {
     release_lookup_failure="invalid_metadata"
     return 1
   fi
-  if ! need perl; then
+  if ! has_release_json_parser; then
     release_lookup_failure="missing_json_parser"
     return 1
   fi
@@ -382,6 +424,10 @@ find_asset_url() {
     return 1
   fi
   printf '%s\n' "$asset_url"
+}
+
+has_release_json_parser() {
+  need perl && perl -MJSON::PP -e 'exit 0' >/dev/null 2>&1
 }
 
 # A token is used only if it is a plain token string, so it cannot break out
@@ -459,7 +505,7 @@ release_lookup_message() {
     asset_missing) printf '%s' "No compatible published release asset was found. Check the release inventory before choosing --from-source." ;;
     invalid_metadata) printf '%s' "GitHub returned invalid release metadata. Retry later; use --from-source only if you intend to build explicitly." ;;
     missing_curl) printf '%s' "curl is required to query GitHub's release API; no source build was started." ;;
-    missing_json_parser) printf '%s' "Perl with its core JSON::PP module is required to read release metadata safely; install Perl and retry." ;;
+    missing_json_parser) printf '%s' "Perl with the JSON::PP module is required to read release metadata safely; install the module and retry." ;;
     *) printf '%s' "GitHub's release lookup failed ($release_lookup_failure). Retry later; no source build was started." ;;
   esac
 }
@@ -472,7 +518,7 @@ KEY
 
 # Whether a release tag is a stable release rather than a preview.
 is_stable_tag() {
-  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  printf '%s\n' "$1" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
 # verify_checksum_signature TAG CHECKSUM SIGNATURE|""

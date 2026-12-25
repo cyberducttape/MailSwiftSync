@@ -2927,47 +2927,92 @@ mod deadline_attribution_tests {
 
     #[test]
     fn slow_sink_consumes_the_deadline_and_separates_reads_from_writes() {
-        struct Slow;
-        impl MessageSink for Slow {
+        struct SlowStorage<'a, 'stage> {
+            inner: &'a mut StageMessageSink<'stage>,
+        }
+        impl MessageSink for SlowStorage<'_, '_> {
             fn insert_batch(
                 &mut self,
-                _: &crate::core::ExtractedMessages,
+                messages: &crate::core::ExtractedMessages,
             ) -> Result<(), ImapError> {
                 std::thread::sleep(Duration::from_millis(30));
-                Ok(())
+                self.inner.insert_batch(messages)
             }
-            fn rollback_mailbox(&mut self, _: &str) -> Result<(), ImapError> {
-                Ok(())
+            fn rollback_mailbox(&mut self, mailbox: &str) -> Result<(), ImapError> {
+                self.inner.rollback_mailbox(mailbox)
             }
             fn len(&self) -> usize {
-                0
+                self.inner.len()
             }
-            fn mailbox_len(&self, _: &str, _: u64) -> Result<u64, ImapError> {
+            fn mailbox_len(&self, mailbox: &str, uidvalidity: u64) -> Result<u64, ImapError> {
                 std::thread::sleep(Duration::from_millis(5));
-                Ok(0)
+                self.inner.mailbox_len(mailbox, uidvalidity)
+            }
+            fn begin_mailbox_scan(
+                &mut self,
+                mailbox: &str,
+                snapshot: crate::core::FolderSnapshot,
+            ) -> Result<(), ImapError> {
+                self.inner.begin_mailbox_scan(mailbox, snapshot)
             }
         }
-        let cancelled = AtomicBool::new(false);
-        let budget = MessageFetchBudget::new(Duration::from_millis(20), &cancelled);
-        let mut sink = TimedSink {
-            inner: &mut Slow,
-            budget: &budget,
-        };
-        sink.mailbox_len("INBOX", 1).unwrap();
-        assert_eq!(budget.writes.elapsed(), Duration::ZERO);
-        sink.insert_batch(&Default::default()).unwrap();
-        assert!(budget.reads.elapsed() >= Duration::from_millis(5));
-        assert!(budget.writes.elapsed() >= Duration::from_millis(30));
-        let error = budget.check().unwrap_err().to_string();
-        for field in [
-            "execution deadline",
-            "wall",
-            "IMAP I/O",
-            "local stage reads",
-            "local stage writes",
-            "parsing and fingerprinting",
-        ] {
-            assert!(error.contains(field), "{error}");
+
+        let mut stage = crate::core::MessageMetadataStage::open_in_memory().unwrap();
+        {
+            let mut staged_sink = StageMessageSink {
+                stage: &mut stage,
+                side: crate::core::StagedMessageSide::Source,
+                count: 0,
+                mailbox_counts: HashMap::new(),
+                active_mailbox: None,
+            };
+            let mut slow_storage = SlowStorage {
+                inner: &mut staged_sink,
+            };
+            let snapshot = crate::core::FolderSnapshot {
+                uidvalidity: 1,
+                uidnext: 2,
+                exists: 1,
+                highest_modseq: None,
+            };
+            let messages = HashMap::from([(
+                crate::core::MailboxMessageKey::with_uidvalidity("INBOX", 1, "1"),
+                crate::core::ExtractedMessage {
+                    message_id: Some("<slow-storage@example.org>".into()),
+                    uid: Some("1".into()),
+                    size_bytes: Some(128),
+                    internal_date: None,
+                    flags: Some(String::new()),
+                },
+            )]);
+            let cancelled = AtomicBool::new(false);
+            let budget = MessageFetchBudget::new(Duration::from_millis(20), &cancelled);
+            let mut sink = TimedSink {
+                inner: &mut slow_storage,
+                budget: &budget,
+            };
+            sink.begin_mailbox_scan("INBOX", snapshot).unwrap();
+            let writes_before_read = budget.writes.elapsed();
+            sink.mailbox_len("INBOX", 1).unwrap();
+            assert_eq!(budget.writes.elapsed(), writes_before_read);
+            sink.insert_batch(&messages).unwrap();
+            assert!(budget.reads.elapsed() >= Duration::from_millis(5));
+            assert!(budget.writes.elapsed() >= Duration::from_millis(30));
+            let error = budget.check().unwrap_err().to_string();
+            for field in [
+                "execution deadline",
+                "wall",
+                "IMAP I/O",
+                "local stage reads",
+                "local stage writes",
+                "parsing and fingerprinting",
+            ] {
+                assert!(error.contains(field), "{error}");
+            }
         }
+        assert_eq!(
+            stage.count(crate::core::StagedMessageSide::Source).unwrap(),
+            1
+        );
     }
 }

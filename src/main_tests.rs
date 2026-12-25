@@ -291,7 +291,8 @@ fn migration_proof_digest_detects_semantic_tampering() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join(format!("mailswiftsync-proof-{}", uuid::Uuid::new_v4()));
-    credentials::ensure_private_directory(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    credentials::restrict_directory_permissions(&directory).unwrap();
     let path = directory.join("proof.json");
     std::fs::write(&path, serde_json::to_string_pretty(&proof).unwrap()).unwrap();
     assert!(
@@ -329,7 +330,8 @@ fn customer_proof_format_is_digest_verifiable() {
             "mailswiftsync-customer-proof-{}",
             uuid::Uuid::new_v4()
         ));
-    credentials::ensure_private_directory(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    credentials::restrict_directory_permissions(&directory).unwrap();
     let path = directory.join("proof.json");
     std::fs::write(&path, serde_json::to_string_pretty(&proof).unwrap()).unwrap();
     assert!(
@@ -358,7 +360,8 @@ fn migration_certificate_verification_requires_an_ed25519_signature() {
             "mailswiftsync-certificate-{}",
             uuid::Uuid::new_v4()
         ));
-    credentials::ensure_private_directory(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    credentials::restrict_directory_permissions(&directory).unwrap();
     let path = directory.join("certificate.json");
     std::fs::write(&path, serde_json::to_string_pretty(&proof).unwrap()).unwrap();
     let error = reports::signing::verify_certificate_file(&path, None).unwrap_err();
@@ -532,7 +535,8 @@ fn signed_migration_proof_requires_valid_signature_and_trust_pin() {
             "mailswiftsync-signed-proof-{}",
             uuid::Uuid::new_v4()
         ));
-    credentials::ensure_private_directory(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    credentials::restrict_directory_permissions(&directory).unwrap();
     let path = directory.join("proof.json");
     let key_path = directory.join("signing-key.pk8");
     std::fs::write(&path, serde_json::to_string_pretty(&proof).unwrap()).unwrap();
@@ -1544,7 +1548,8 @@ fn verification_report_write_is_atomic_and_private() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join(format!("mailswiftsync-report-{}", uuid::Uuid::new_v4()));
-    credentials::ensure_private_directory(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    credentials::restrict_directory_permissions(&directory).unwrap();
     let path = directory.join("report.md");
     write_private_atomic(&path, "report body").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "report body");

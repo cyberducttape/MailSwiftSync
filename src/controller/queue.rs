@@ -357,9 +357,9 @@ pub(crate) fn apply_keyring_to_queue(
 /// file it reads through its own read-only connection on the scheduler
 /// thread; a session without one (an in-memory store) prefetches the
 /// project's plans up front. Build it before durable admission so a failure
-/// here can never leave an admitted run without a worker. Dry runs load each job's configured credentials
-/// as the job is read; live workers refresh credentials themselves just
-/// before authenticating.
+/// here can never leave an admitted run without a worker. Both modes load
+/// static keyring credentials as the job is read; OAuth tokens are refreshed
+/// later inside a bounded execution worker immediately before authentication.
 pub(crate) fn ledger_job_loader(
     store: &core::StateStore,
     state_path: Option<std::path::PathBuf>,
@@ -379,7 +379,7 @@ pub(crate) fn ledger_job_loader(
             return Ok(job);
         }
         let mut form = job.form();
-        form.load_configured_keyring_credentials()
+        form.load_static_configured_keyring_credentials()
             .map_err(|error| {
                 format!(
                     "Could not load credentials for mailbox {}: {error}",
@@ -543,6 +543,45 @@ mod tests {
         assert_eq!(rebuilt.profile().extra_options, "--nofoldersizes");
         assert_eq!(rebuilt.profile().source_credential_id, "kr");
         assert!(rebuilt.form().dry_run);
+    }
+
+    #[test]
+    fn preflight_job_loader_defers_oauth_refresh_to_the_execution_worker() {
+        let store = core::StateStore::in_memory().unwrap();
+        let mut oauth = job(0, "").form();
+        oauth.profile.source_auth = "oauth2".into();
+        oauth.profile.source_oauth_refresh_credential_id = "missing-refresh-config".into();
+        let imported = persist_imported_queue(
+            &store,
+            vec![BulkJob::from_form(
+                "OAuth row".into(),
+                oauth,
+                "imported".into(),
+            )],
+            &Profile::default(),
+        )
+        .unwrap();
+        let ids = store.mailbox_ids(&imported.project_id).unwrap();
+        let mut loader = ledger_job_loader(
+            &store,
+            None,
+            &imported.project_id,
+            Profile::default(),
+            SessionSecrets::default(),
+            true,
+        )
+        .unwrap();
+
+        let loaded = loader(&ids).unwrap();
+        let job = loaded.into_iter().next().unwrap().unwrap();
+        assert!(
+            job.form().source_password.is_empty(),
+            "admission must not exchange a refresh token"
+        );
+        assert_eq!(
+            job.profile().source_oauth_refresh_credential_id,
+            "missing-refresh-config"
+        );
     }
 
     #[test]

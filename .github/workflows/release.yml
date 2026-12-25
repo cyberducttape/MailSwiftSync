@@ -21,7 +21,21 @@ jobs:
           python-version: "3.12"
       - name: Classify release channel
         id: release-channel
-        run: echo "value=$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          metadata="$RUNNER_TEMP/release-metadata.json"
+          release="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq --arg tag "$GITHUB_REF_NAME" '[.[][] | select(.tag_name == $tag)][0] // empty')"
+          if [[ -n "$release" ]]; then
+            printf '%s\n' "$release" > "$metadata"
+            channel="$(bash scripts/release-channel.sh "$GITHUB_REF_NAME" "$metadata")"
+          else
+            channel="$(bash scripts/release-channel.sh "$GITHUB_REF_NAME")"
+          fi
+          echo "value=$channel" >> "$GITHUB_OUTPUT"
       - name: Require embedded installer trust anchors for stable releases
         if: steps.release-channel.outputs.value == 'stable'
         shell: bash
@@ -260,11 +274,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary: mailswiftsync.exe
             friendly: Windows
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             binary: mailswiftsync
             friendly: Mac-AppleSilicon
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             binary: mailswiftsync
             friendly: Mac-Intel

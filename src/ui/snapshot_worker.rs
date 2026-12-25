@@ -19,6 +19,7 @@ use std::time::Instant;
 struct SnapshotRequest {
     generation: u64,
     invalidate: bool,
+    force_snapshot: bool,
     options: OwnedRefreshOptions,
 }
 
@@ -49,6 +50,7 @@ pub(crate) struct SnapshotWorker {
     last_sent: Option<OwnedRefreshOptions>,
     last_request_at: Option<Instant>,
     invalidate_requested: bool,
+    delivery_missed: bool,
 }
 
 fn worker_loop(
@@ -82,7 +84,7 @@ fn worker_loop(
         let changed = snapshot.refresh(&store, request.options.borrowed());
         let response = SnapshotResponse::Refreshed {
             generation: request.generation,
-            snapshot: changed.then(|| Box::new(snapshot.clone())),
+            snapshot: (changed || request.force_snapshot).then(|| Box::new(snapshot.clone())),
         };
         if responses.send(response).is_err() {
             return;
@@ -125,6 +127,7 @@ impl SnapshotWorker {
             last_sent: None,
             last_request_at: None,
             invalidate_requested: false,
+            delivery_missed: false,
         })
     }
 
@@ -149,13 +152,16 @@ impl SnapshotWorker {
                 generation,
                 snapshot,
             }) => {
-                if let Some((expected, options)) = self.in_flight.take()
-                    && expected == generation
-                    && options == *current
-                    && let Some(snapshot) = snapshot
-                {
-                    *target = *snapshot;
-                    outcome = SnapshotPoll::Applied;
+                if let Some((expected, options)) = self.in_flight.take() {
+                    if expected == generation && options == *current {
+                        if let Some(snapshot) = snapshot {
+                            *target = *snapshot;
+                            self.delivery_missed = false;
+                            outcome = SnapshotPoll::Applied;
+                        }
+                    } else if snapshot.is_some() {
+                        self.delivery_missed = true;
+                    }
                 }
             }
             Ok(SnapshotResponse::Unavailable(error)) => return SnapshotPoll::Failed(error),
@@ -171,6 +177,7 @@ impl SnapshotWorker {
         }
         if self.in_flight.is_none() {
             let due = self.invalidate_requested
+                || self.delivery_missed
                 || self.last_sent.as_ref() != Some(current)
                 || self
                     .last_request_at
@@ -180,6 +187,7 @@ impl SnapshotWorker {
                 let request = SnapshotRequest {
                     generation: self.next_generation,
                     invalidate: std::mem::take(&mut self.invalidate_requested),
+                    force_snapshot: std::mem::take(&mut self.delivery_missed),
                     options: current.clone(),
                 };
                 if self
@@ -218,7 +226,11 @@ mod tests {
                 "mailswiftsync-snapshot-worker-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        // The fallback temp root can be shared and owned by root. Create the
+        // unique test directory first, then restrict it like a real private
+        // runtime directory.
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         directory.join("state.db")
     }
 
@@ -305,13 +317,12 @@ mod tests {
         // The view moves on before the response arrives.
         options.verification_offset = 200;
         let deadline = Instant::now() + Duration::from_secs(10);
-        while worker.in_flight() || worker.last_sent.as_ref() != Some(&options) {
+        while target.durable_revision().is_none() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
-            if let SnapshotPoll::Applied = worker.poll(&mut target, &options) {
-                assert_eq!(worker.last_sent.as_ref(), Some(&options));
-            }
+            let _ = worker.poll(&mut target, &options);
         }
+        assert_eq!(worker.last_sent.as_ref(), Some(&options));
         app.ui_snapshot = target;
         drop(worker);
         drop(app);

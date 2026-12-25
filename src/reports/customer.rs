@@ -1461,7 +1461,8 @@ mod tests {
                 "mailswiftsync-incomplete-proof-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let path = directory.join("proof.json");
 
         let branding = OperatorBranding::default();
@@ -1555,7 +1556,8 @@ mod tests {
                 "mailswiftsync-diagnostic-proof-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let path = directory.join("proof.json");
         export_from_store_with_options(
             &store,
@@ -1607,7 +1609,8 @@ mod tests {
                 "mailswiftsync-unbranded-proof-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let path = directory.join("proof.json");
 
         export_from_store_with_options(
@@ -1640,7 +1643,8 @@ mod tests {
                 "mailswiftsync-branded-proof-{}",
                 uuid::Uuid::new_v4()
             ));
-        crate::credentials::ensure_private_directory(&directory).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let path = directory.join("proof.json");
         let branding = OperatorBranding {
             name: "  Acme Managed Services  ".into(),

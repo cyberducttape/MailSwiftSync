@@ -423,7 +423,7 @@ fn classify_credential_refresh_failure(
     }
 }
 
-fn refresh_live_credentials(
+fn refresh_worker_credentials(
     form: &mut crate::migration_plan::Form,
     locks: &OAuthRefreshLocks,
 ) -> Result<(), CredentialRefreshFailure> {
@@ -680,7 +680,7 @@ fn run_prepared_batch_attempt(context: BatchAttemptContext<'_>) -> Result<Stream
                     && message_verification_enabled(form)
                 {
                     let mut verification_form = form.clone();
-                    let refresh_result = refresh_live_credentials(
+                    let refresh_result = refresh_worker_credentials(
                         &mut verification_form,
                         oauth_refresh_locks,
                     )
@@ -1082,12 +1082,13 @@ impl BatchAttemptRunner {
         }
         let live = self.mode.is_live();
         let attempt = task.attempt;
-        if live {
+        if live || self.mode.is_preflight() {
             // A queue-level admission must not mint an access token for
-            // every selected mailbox. Refresh immediately before this
-            // worker authenticates and launches the engine, so waiting in
-            // a large queue cannot consume an expired bearer token.
-            if let Err(error) = refresh_live_credentials(&mut task.form, &self.oauth_refresh_locks)
+            // every selected mailbox. Refresh in this bounded worker just
+            // before authentication, so UI admission never waits on OAuth
+            // and queued mailboxes do not consume expired bearer tokens.
+            if let Err(error) =
+                refresh_worker_credentials(&mut task.form, &self.oauth_refresh_locks)
             {
                 let failure = classify_credential_refresh_failure(&task.form, &error);
                 if failure.should_retry(attempt, self.retry_count) {
@@ -1124,46 +1125,46 @@ impl BatchAttemptRunner {
                 self.finish_transcript(&task);
                 return AttemptOutcome::Finished;
             }
-            if let Err(SidedProbeError { side, error }) = fresh_dual_imaps_readiness(&task.form) {
-                let failure =
-                    ClassifiedFailure::imap(&error, side, task.form.endpoint_provider(side));
-                let error = String::from(error);
-                if failure.should_retry(attempt, self.retry_count) {
-                    let penalized = self
-                        .provider_limiter
-                        .observe_classified(&admission, &failure);
-                    adapt_launch_rate(&self.launch_limiter, &penalized);
-                    report_cooldowns(&self.tx, &self.provider_limiter, penalized);
-                    drop(admission);
-                    return self.retry_later(
-                        task,
-                        &failure,
-                        &error,
-                        "transient fresh authentication probe failure",
-                    );
-                }
+        }
+        if live && let Err(SidedProbeError { side, error }) = fresh_dual_imaps_readiness(&task.form)
+        {
+            let failure = ClassifiedFailure::imap(&error, side, task.form.endpoint_provider(side));
+            let error = String::from(error);
+            if failure.should_retry(attempt, self.retry_count) {
+                let penalized = self
+                    .provider_limiter
+                    .observe_classified(&admission, &failure);
+                adapt_launch_rate(&self.launch_limiter, &penalized);
+                report_cooldowns(&self.tx, &self.provider_limiter, penalized);
                 drop(admission);
-                self.failed.store(true, Ordering::Relaxed);
-                self.line(
-                    &task,
-                    format!(
-                        "[{}] fresh live endpoint readiness failed before launch: {error}",
-                        task.index + 1
-                    ),
+                return self.retry_later(
+                    task,
+                    &failure,
+                    &error,
+                    "transient fresh authentication probe failure",
                 );
-                // Classify the raw probe result. Prefixing it with
-                // "authentication failed" would incorrectly mask a DNS,
-                // TCP, TLS-disconnect, or provider-capacity failure.
-                self.terminal(
-                    &task,
-                    "Failed",
-                    "failed",
-                    failure.durable_detail(&redact_child_text(&task.form, &error)),
-                    None,
-                );
-                self.finish_transcript(&task);
-                return AttemptOutcome::Finished;
             }
+            drop(admission);
+            self.failed.store(true, Ordering::Relaxed);
+            self.line(
+                &task,
+                format!(
+                    "[{}] fresh live endpoint readiness failed before launch: {error}",
+                    task.index + 1
+                ),
+            );
+            // Classify the raw probe result. Prefixing it with
+            // "authentication failed" would incorrectly mask a DNS,
+            // TCP, TLS-disconnect, or provider-capacity failure.
+            self.terminal(
+                &task,
+                "Failed",
+                "failed",
+                failure.durable_detail(&redact_child_text(&task.form, &error)),
+                None,
+            );
+            self.finish_transcript(&task);
+            return AttemptOutcome::Finished;
         }
         if !task.claimed {
             match claim_batch_job(
@@ -1585,15 +1586,15 @@ mod tests {
     }
 
     #[test]
-    fn refresh_live_credentials_is_a_noop_without_configured_refresh_tokens() {
+    fn refresh_worker_credentials_is_a_noop_without_configured_refresh_tokens() {
         let mut form = crate::Form::default();
         let locks = Arc::new(Mutex::new(std::collections::HashMap::new()));
-        refresh_live_credentials(&mut form, &locks).unwrap();
+        refresh_worker_credentials(&mut form, &locks).unwrap();
         assert!(locks.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn live_credential_refresh_failure_retains_the_endpoint_side() {
+    fn worker_credential_refresh_failure_retains_the_endpoint_side() {
         let locks = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let poisoned = Arc::clone(&locks);
         assert!(
@@ -1608,7 +1609,7 @@ mod tests {
         let mut form = crate::Form::default();
         form.profile.source_auth = "oauth2".into();
         form.profile.source_oauth_refresh_credential_id = "source-refresh".into();
-        let error = refresh_live_credentials(&mut form, &locks).unwrap_err();
+        let error = refresh_worker_credentials(&mut form, &locks).unwrap_err();
         assert_eq!(error.side, crate::imap_probe::MailSide::Source);
         assert!(error.message.contains("lock registry was poisoned"));
     }
@@ -1666,6 +1667,48 @@ mod tests {
             rx.try_recv().is_err(),
             "refresh failure must not claim or launch"
         );
+    }
+
+    #[test]
+    fn preflight_oauth_refresh_runs_in_the_worker_before_claim() {
+        let locks = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let poisoned = Arc::clone(&locks);
+        assert!(
+            thread::spawn(move || {
+                let _guard = poisoned.lock().unwrap();
+                panic!("poison refresh lock registry for test");
+            })
+            .join()
+            .is_err()
+        );
+
+        let (tx, rx) = mpsc::sync_channel(5);
+        let mut runner = test_runner(tx);
+        runner.mode = BatchExecutionMode::Preflight;
+        runner.oauth_refresh_locks = locks;
+        let terminal_jobs = Arc::clone(&runner.terminal_jobs);
+        let task = test_refresh_task(10);
+        let admission = test_admission(&runner, &task);
+        let worker = thread::spawn(move || runner.run_attempt(task, admission));
+
+        assert!(
+            matches!(rx.recv().unwrap(), Event::RunLine { text, .. } if text.contains("Job 11"))
+        );
+        assert!(
+            matches!(rx.recv().unwrap(), Event::RunLine { text, .. } if text.contains("OAuth credential refresh failed before launch"))
+        );
+        assert!(matches!(
+            rx.recv().unwrap(),
+            Event::JobState { state, .. } if state == "Failed"
+        ));
+        let Event::JobFinished { reply, .. } = rx.recv().unwrap() else {
+            panic!("expected terminal preflight refresh failure");
+        };
+        assert!(!terminal_jobs.lock().unwrap().contains(&10));
+        reply.send(Ok(())).unwrap();
+        assert!(matches!(worker.join().unwrap(), AttemptOutcome::Finished));
+        assert!(terminal_jobs.lock().unwrap().contains(&10));
+        assert!(rx.try_recv().is_err(), "preflight must not claim the job");
     }
 
     #[test]

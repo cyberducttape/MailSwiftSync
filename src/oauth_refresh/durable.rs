@@ -448,3 +448,6 @@ mod fingerprint_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 }
+
+#[cfg(test)]
+mod tests;

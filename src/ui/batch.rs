@@ -262,6 +262,14 @@ impl App {
             crate::ui::card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&self.bulk_message).color(colors.text_primary));
+                    if self.batch_admission_receiver.is_some()
+                        && ui.button(self.language.text("Cancel admission")).clicked()
+                        && let Some(cancel) = &self.batch_admission_cancel
+                    {
+                        cancel.cancel();
+                        self.bulk_message =
+                            self.language.text("Cancelling batch admission…").into();
+                    }
                     if ui
                         .small_button(self.language.message("ui.dismiss"))
                         .clicked()

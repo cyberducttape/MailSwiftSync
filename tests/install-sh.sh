@@ -112,6 +112,59 @@ if ( load --dir "$newline_dir" ) 2>/dev/null; then
 fi
 
 # --- release selection and failure classification --------------------------
+while IFS= read -r fixture; do
+  expected="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expected"])' "$fixture")"
+  tag="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tag_name"])' "$fixture")"
+  python3 - "$fixture" "$work/shared-release-fixture.json" <<'PY'
+import json
+import sys
+
+release = json.loads(sys.argv[1])
+release.pop("expected")
+release["assets"] = [{
+    "name": "mailswiftsync-x86_64-unknown-linux-gnu.tar.gz",
+    "browser_download_url": "https://example.invalid/shared-fixture.tar.gz",
+}]
+with open(sys.argv[2], "w", encoding="utf-8") as output:
+    json.dump([release], output)
+PY
+  case "$expected" in
+    stable)
+      selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+      [ "$selected" = "https://example.invalid/shared-fixture.tar.gz" ] ||
+        fail "Bash did not classify shared stable fixture $tag as stable"
+      ;;
+    preview)
+      selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+      [ -z "$selected" ] || fail "Bash selected shared preview fixture $tag without opt-in"
+      selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
+      [ "$selected" = "https://example.invalid/shared-fixture.tar.gz" ] ||
+        fail "Bash did not classify shared preview fixture $tag as preview"
+      ;;
+    draft|unsupported)
+      for allow_preview in 0 1; do
+        selected="$( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' "$allow_preview" )"
+        [ -z "$selected" ] || fail "Bash selected shared $expected fixture $tag"
+      done
+      if [ "$expected" = unsupported ] &&
+        ( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu "$tag" 1 ) >/dev/null 2>&1; then
+        fail "Bash accepted explicitly requested unsupported fixture $tag"
+      fi
+      ;;
+    malformed)
+      if ( load; select_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 ) >/dev/null 2>&1; then
+        fail "Bash accepted malformed shared release metadata for $tag"
+      fi
+      if ( load; has_published_stable_release "$work/shared-release-fixture.json" ) >/dev/null 2>&1; then
+        fail "Bash stable-release detection accepted malformed metadata for $tag"
+      fi
+      if ( load; classify_missing_release_asset "$work/shared-release-fixture.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 ) >/dev/null 2>&1; then
+        fail "Bash missing-asset classification accepted malformed metadata for $tag"
+      fi
+      ;;
+  esac
+done < <(python3 -c 'import json,sys; [print(json.dumps(row)) for row in json.load(open(sys.argv[1], encoding="utf-8"))]' "$root/tests/release-metadata-fixtures.json")
+
 cat >"$work/releases.json" <<'JSON'
 [{"tag_name":"v9.9.9","draft":true,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/untagged-1/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
  {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
@@ -126,6 +179,27 @@ selected="$( load; select_release_asset "$work/releases.json" mailswiftsync-x86_
 selected="$( load; select_default_release_asset "$work/releases.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
   fail "default selection did not prefer a published stable release"
+printf '[{"tag_name":"v1.0.0","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$work/stable-tag-prerelease.json"
+selected="$( load; select_release_asset "$work/stable-tag-prerelease.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
+[ -z "$selected" ] || fail "stable-only selection accepted a stable tag marked prerelease"
+cat >"$work/historical-release-catalog.json" <<'JSON'
+[{"tag_name":"1.0.0","draft":true,"prerelease":false,"assets":[]},
+ {"tag_name":"v0.1.0-alpha.4","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v0.1.0-alpha.4/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]},
+ {"tag_name":"0.1.6","draft":false,"prerelease":true,"assets":[]},
+ {"tag_name":"v0.1.0-alpha","draft":false,"prerelease":true,"assets":[]}]
+JSON
+selected="$( load; select_release_asset "$work/historical-release-catalog.json" mailswiftsync-x86_64-unknown-linux-gnu '' 1 )"
+[ "$selected" = "https://github.com/o/r/releases/download/v0.1.0-alpha.4/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "historical invalid releases blocked selection of a valid preview"
+if ( load; select_release_asset "$work/historical-release-catalog.json" mailswiftsync-x86_64-unknown-linux-gnu 0.1.6 1 ) >/dev/null 2>&1; then
+  fail "an explicitly requested numeric prerelease with conflicting metadata was accepted"
+fi
+for malformed_flag in '"0"' '0' 'null'; do
+  printf '[{"tag_name":"v1.0.0","draft":%s,"prerelease":false,"assets":[]}]' "$malformed_flag" >"$work/malformed-boolean.json"
+  if ( load; select_release_asset "$work/malformed-boolean.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 ) >/dev/null 2>&1; then
+    fail "a non-Boolean draft field (%s) was accepted" "$malformed_flag"
+  fi
+done
 printf '[{"tag_name":"v1.0.0-alpha.3","draft":false,"prerelease":true,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz"}]}]' >"$work/previews-only.json"
 selected="$( load; select_default_release_asset "$work/previews-only.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
 [ "$selected" = "https://github.com/o/r/releases/download/v1.0.0-alpha.3/mailswiftsync-x86_64-unknown-linux-gnu.tar.gz" ] ||
@@ -184,6 +258,10 @@ http_failure() (
   if [ "$status" = network ]; then
     curl() { return 6; }
   fi
+  if [ "$status" = missing_json_parser ]; then
+    perl() { return 1; }
+    status=200
+  fi
   find_asset_url mailswiftsync-x86_64-unknown-linux-gnu && exit 1
   [ "$release_lookup_failure" = "$expected" ]
 )
@@ -193,6 +271,7 @@ http_failure 403 '' rate_limit || fail "HTTP 403 was not classified as rate limi
 http_failure 429 '' rate_limit || fail "HTTP 429 was not classified as rate limiting"
 http_failure 404 v9.9.9 release_not_found || fail "a missing explicit release was not classified as not found"
 http_failure 404 '' invalid_metadata || fail "a failed release inventory lookup was not classified distinctly"
+http_failure missing_json_parser '' missing_json_parser || fail "Perl without JSON::PP was not classified as a missing release parser"
 (
   load
   find_asset_url() { release_lookup_failure=network; return 1; }
@@ -227,13 +306,14 @@ classification="$(classify "$work/other-platform.json" mailswiftsync-x86_64-unkn
 [ "$classification" = no_compatible_assets ] || fail "wrong platform was classified as '$classification'"
 printf '[{"tag_name":"1.0.0","draft":false,"prerelease":false,"assets":[{"name":"mailswiftsync-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.invalid/app.tar.gz"}]}]' >"$work/no-v-stable.json"
 selected="$( load; select_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' 0 )"
-[ -z "$selected" ] || fail "a no-v tag bypassed stable-release signature policy"
-if ( load; is_stable_tag 1.0.0 ); then
-  fail "an unprefixed numeric tag was considered stable for signature enforcement"
+[ "$selected" = "https://example.invalid/app.tar.gz" ] ||
+  fail "a valid unprefixed stable tag was not selected"
+if ! ( load; is_stable_tag 1.0.0 ); then
+  fail "an unprefixed numeric stable tag was not protected by signature enforcement"
 fi
 selected="$( load; select_default_release_asset "$work/no-v-stable.json" mailswiftsync-x86_64-unknown-linux-gnu '' )"
 [ "$selected" = "https://example.invalid/app.tar.gz" ] ||
-  fail "an unprefixed numeric tag was not treated as preview in default selection"
+  fail "an unprefixed numeric stable tag was not selected by default"
 
 # --- token handling --------------------------------------------------------
 # shellcheck disable=SC2034 # read by github_token_usable
