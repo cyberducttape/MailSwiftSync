@@ -65,6 +65,9 @@ pub(crate) struct BulkJob {
     pub(crate) destination_credential_id: String,
     pub(crate) destination_password: SecretString,
     pub(crate) profile_name: Option<String>,
+    // Test-only in-memory queue summaries use this; durable summaries come
+    // from SQLite and execution workers do not need a cached state string.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) state: String,
 }
 

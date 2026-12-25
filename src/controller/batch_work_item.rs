@@ -489,6 +489,26 @@ fn refresh_worker_credentials(
     Ok(())
 }
 
+/// Refresh credentials immediately before authentication, but do not continue
+/// into authentication if cancellation arrived while a bounded OAuth request
+/// was in flight. The HTTP exchange itself has a finite request deadline; this
+/// boundary prevents its completion from launching work after cancellation.
+fn refresh_credentials_before_auth(
+    form: &mut crate::migration_plan::Form,
+    locks: &OAuthRefreshLocks,
+    cancel: &AtomicBool,
+    refresh: impl FnOnce(
+        &mut crate::migration_plan::Form,
+        &OAuthRefreshLocks,
+    ) -> Result<(), CredentialRefreshFailure>,
+) -> Result<bool, CredentialRefreshFailure> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    refresh(form, locks)?;
+    Ok(!cancel.load(Ordering::Relaxed))
+}
+
 enum BatchClaimError {
     Rejected(String),
     /// The project is on hold; the mailbox stays as it is.
@@ -507,6 +527,14 @@ fn claim_batch_job(
     child_run_id: &str,
     cancel: &AtomicBool,
 ) -> Result<(), BatchClaimError> {
+    // Cancellation before dispatch must not create a durable claim. Once the
+    // request is sent, however, always consume the reducer's acknowledgement:
+    // returning early could report rejection after the claim committed.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(BatchClaimError::Rejected(
+            "cancelled by operator before durable claim".to_owned(),
+        ));
+    }
     let (reply, response) = mpsc::sync_channel(1);
     tx.send(Event::ClaimBatch {
         project_id: project_id.to_owned(),
@@ -518,11 +546,6 @@ fn claim_batch_job(
     .map_err(|_| BatchClaimError::ControllerUnavailable)?;
 
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(BatchClaimError::Rejected(
-                "cancelled by operator before durable claim".to_owned(),
-            ));
-        }
         match response.recv_timeout(Duration::from_millis(100)) {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(crate::controller::ClaimRefusal::Held(reason))) => {
@@ -1063,6 +1086,17 @@ impl BatchAttemptRunner {
             self.cancel_waiting(task);
             return AttemptOutcome::Finished;
         }
+        // Dry-run jobs still need configured credentials to authenticate, but
+        // loading them while the scheduler materializes its lookahead can
+        // refresh OAuth for mailboxes that never start. Do this only after a
+        // worker has claimed the task and passed its cancellation check.
+        if task.preparation_error.is_none()
+            && task.form.dry_run
+            && let Err(error) = task.form.load_configured_keyring_credentials()
+        {
+            task.preparation_error =
+                Some(format!("Could not load configured credentials: {error}"));
+        }
         if let Some(error) = task.preparation_error.take() {
             drop(admission);
             self.failed.store(true, Ordering::Relaxed);
@@ -1087,43 +1121,54 @@ impl BatchAttemptRunner {
             // every selected mailbox. Refresh in this bounded worker just
             // before authentication, so UI admission never waits on OAuth
             // and queued mailboxes do not consume expired bearer tokens.
-            if let Err(error) =
-                refresh_worker_credentials(&mut task.form, &self.oauth_refresh_locks)
-            {
-                let failure = classify_credential_refresh_failure(&task.form, &error);
-                if failure.should_retry(attempt, self.retry_count) {
-                    let penalized = self
-                        .provider_limiter
-                        .observe_classified(&admission, &failure);
-                    adapt_launch_rate(&self.launch_limiter, &penalized);
-                    report_cooldowns(&self.tx, &self.provider_limiter, penalized);
+            match refresh_credentials_before_auth(
+                &mut task.form,
+                &self.oauth_refresh_locks,
+                &self.cancel,
+                refresh_worker_credentials,
+            ) {
+                Err(error) => {
+                    let failure = classify_credential_refresh_failure(&task.form, &error);
+                    if failure.should_retry(attempt, self.retry_count) {
+                        let penalized = self
+                            .provider_limiter
+                            .observe_classified(&admission, &failure);
+                        adapt_launch_rate(&self.launch_limiter, &penalized);
+                        report_cooldowns(&self.tx, &self.provider_limiter, penalized);
+                        drop(admission);
+                        return self.retry_later(
+                            task,
+                            &failure,
+                            &error.message,
+                            "transient OAuth credential refresh failure",
+                        );
+                    }
                     drop(admission);
-                    return self.retry_later(
-                        task,
-                        &failure,
-                        &error.message,
-                        "transient OAuth credential refresh failure",
+                    self.failed.store(true, Ordering::Relaxed);
+                    self.line(
+                        &task,
+                        format!(
+                            "[{}] OAuth credential refresh failed before launch: {}",
+                            task.index + 1,
+                            error.message
+                        ),
                     );
+                    self.terminal(
+                        &task,
+                        "Failed",
+                        "failed",
+                        failure.durable_detail(&redact_child_text(&task.form, &error.message)),
+                        None,
+                    );
+                    self.finish_transcript(&task);
+                    return AttemptOutcome::Finished;
                 }
-                drop(admission);
-                self.failed.store(true, Ordering::Relaxed);
-                self.line(
-                    &task,
-                    format!(
-                        "[{}] OAuth credential refresh failed before launch: {}",
-                        task.index + 1,
-                        error.message
-                    ),
-                );
-                self.terminal(
-                    &task,
-                    "Failed",
-                    "failed",
-                    failure.durable_detail(&redact_child_text(&task.form, &error.message)),
-                    None,
-                );
-                self.finish_transcript(&task);
-                return AttemptOutcome::Finished;
+                Ok(false) => {
+                    drop(admission);
+                    self.cancel_waiting(task);
+                    return AttemptOutcome::Finished;
+                }
+                Ok(true) => {}
             }
         }
         if live && let Err(SidedProbeError { side, error }) = fresh_dual_imaps_readiness(&task.form)
@@ -1205,6 +1250,11 @@ impl BatchAttemptRunner {
                     return AttemptOutcome::Finished;
                 }
             }
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            drop(admission);
+            self.cancel_waiting(task);
+            return AttemptOutcome::Finished;
         }
         let _ = send_reliable_event(
             &self.tx,
@@ -1509,7 +1559,10 @@ mod tests {
     }
 
     fn test_refresh_task(index: usize) -> MailboxTask {
-        let mut form = crate::Form::default();
+        let mut form = crate::Form {
+            dry_run: false,
+            ..Default::default()
+        };
         form.profile.engine = core::Engine::Dovecot;
         form.profile.source_host = "imap.gmail.com".into();
         form.profile.source_user = "operator@example.test".into();
@@ -1591,6 +1644,21 @@ mod tests {
         let locks = Arc::new(Mutex::new(std::collections::HashMap::new()));
         refresh_worker_credentials(&mut form, &locks).unwrap();
         assert!(locks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancellation_during_oauth_refresh_stops_before_authentication() {
+        let mut form = crate::Form::default();
+        let locks = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let cancel = AtomicBool::new(false);
+        let refreshed = refresh_credentials_before_auth(&mut form, &locks, &cancel, |_, _| {
+            // Model an OAuth endpoint completing after the operator has
+            // cancelled while the request was in flight.
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!refreshed, "authentication must not follow cancellation");
     }
 
     #[test]
@@ -1910,6 +1978,45 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_after_durable_claim_is_settled_before_engine_launch() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let runner = test_runner(tx);
+        let cancel = Arc::clone(&runner.cancel);
+        let failed = Arc::clone(&runner.failed);
+        let mut form = crate::Form {
+            dry_run: false,
+            ..Default::default()
+        };
+        form.profile.engine = core::Engine::Dovecot;
+        let job = BulkJob::from_form("cancel-after-claim".into(), form, "queued".into());
+        let task = MailboxTask::new(0, "cancel-job".into(), "cancel-run".into(), None, &job);
+        let admission = test_admission(&runner, &task);
+        let worker = thread::spawn(move || runner.run_attempt(task, admission));
+
+        let reply = loop {
+            match rx.recv().unwrap() {
+                Event::ClaimBatch { reply, .. } => break reply,
+                Event::RunLine { .. } | Event::JobState { .. } => {}
+                _ => panic!("unexpected event before durable claim"),
+            }
+        };
+        cancel.store(true, Ordering::Relaxed);
+        reply.send(Ok(())).unwrap();
+        assert!(matches!(
+            rx.recv().unwrap(),
+            Event::JobState { state, .. } if state == "Cancelled"
+        ));
+        let Event::JobFinished { state, reply, .. } = rx.recv().unwrap() else {
+            panic!("expected durable cancellation after claim");
+        };
+        assert_eq!(state, "cancelled");
+        reply.send(Ok(())).unwrap();
+        assert!(matches!(worker.join().unwrap(), AttemptOutcome::Finished));
+        assert!(!failed.load(Ordering::Relaxed));
+        assert!(rx.try_recv().is_err(), "engine execution must not start");
+    }
+
+    #[test]
     fn run_attempt_preparation_failure_is_terminal_without_claiming() {
         let (tx, rx) = mpsc::sync_channel(4);
         let runner = test_runner(tx);
@@ -1985,6 +2092,25 @@ mod tests {
             worker.join().unwrap(),
             Err(BatchClaimError::Rejected(error)) if error == "stale plan"
         ));
+    }
+
+    #[test]
+    fn cancellation_during_durable_claim_waits_for_ack_and_does_not_report_failure() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker = thread::spawn(move || {
+            claim_batch_job(&tx, "project", "job", "parent", "child", &worker_cancel)
+        });
+        let Ok(Event::ClaimBatch { reply, .. }) = rx.recv() else {
+            panic!("expected a durable batch claim request");
+        };
+
+        // Model the reducer committing the claim while cancellation arrives
+        // before its acknowledgement reaches the worker.
+        cancel.store(true, Ordering::Relaxed);
+        reply.send(Ok(())).unwrap();
+        assert!(worker.join().unwrap().is_ok());
     }
 
     #[test]
