@@ -500,10 +500,10 @@ impl App {
                     let sender = oauth_cleanup_sender.clone();
                     let activity = oauth_cleanup_activity.clone();
                     let sender_activity = activity.clone();
-                    let spawn = std::thread::Builder::new()
-                        .name("mailswiftsync-oauth-cleanup-recovery".into())
-                        .spawn(move || {
-                            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(activity);
+                    let spawn = crate::ui::spawn_oauth_cleanup_worker(
+                        "mailswiftsync-oauth-cleanup-recovery",
+                        activity,
+                        move || {
                             let report = |detail: String| {
                                 crate::ui::report_oauth_cleanup_failure(
                                     &sender,
@@ -511,17 +511,16 @@ impl App {
                                     detail,
                                 );
                             };
-                            let cleanup_store =
-                                match core::StateStore::open_for_control(&path) {
-                                    Ok(store) => store,
-                                    Err(error) => {
-                                        report(format!(
-                                            "OAuth credential cleanup could not reopen the durable ledger; {} remains recorded: {error}",
-                                            records.len()
-                                        ));
-                                        return;
-                                    }
-                                };
+                            let cleanup_store = match core::StateStore::open_for_control(&path) {
+                                Ok(store) => store,
+                                Err(error) => {
+                                    report(format!(
+                                        "OAuth credential cleanup could not reopen the durable ledger; {} remains recorded: {error}",
+                                        records.len()
+                                    ));
+                                    return;
+                                }
+                            };
                             for (credential_id, phase) in records {
                                 let durably_referenced = if profile_available {
                                     match cleanup_store
@@ -544,14 +543,19 @@ impl App {
                                     &phase,
                                 ) {
                                     OAuthCleanupRecoveryDisposition::Keep => {
-                                        report(format!(
-                                            "OAuth credential {credential_id} remains recorded because its profile attachment status could not be verified."
-                                        ));
+                                        crate::ui::report_oauth_cleanup_review(
+                                            &sender,
+                                            &sender_activity,
+                                            credential_id.clone(),
+                                            format!(
+                                                "OAuth credential {credential_id} remains recorded because its profile attachment status could not be verified."
+                                            ),
+                                        );
                                         continue;
                                     }
                                     OAuthCleanupRecoveryDisposition::ClearRecord => {
-                                        if let Err(error) = cleanup_store
-                                            .clear_oauth_cleanup_record(&credential_id)
+                                        if let Err(error) =
+                                            cleanup_store.clear_oauth_cleanup_record(&credential_id)
                                         {
                                             report(format!(
                                                 "Could not clear the attached OAuth credential record for {credential_id}: {error}"
@@ -560,14 +564,20 @@ impl App {
                                         continue;
                                     }
                                     OAuthCleanupRecoveryDisposition::ReviewRequired => {
-                                        report(format!(
-                                            "OAuth credential {credential_id} cleanup needs review because other workspaces or backups may still reference it; it was not deleted."
-                                        ));
+                                        crate::ui::report_oauth_cleanup_review(
+                                            &sender,
+                                            &sender_activity,
+                                            credential_id.clone(),
+                                            format!(
+                                                "OAuth credential {credential_id} cleanup needs review because other workspaces or backups may still reference it; it was not deleted."
+                                            ),
+                                        );
                                         continue;
                                     }
                                 }
                             }
-                        });
+                        },
+                    );
                     match spawn {
                         Ok(worker) => oauth_cleanup_workers.push(worker),
                         Err(error) => {
@@ -733,6 +743,8 @@ impl App {
             oauth_cleanup_receiver,
             oauth_cleanup_activity,
             oauth_cleanup_workers,
+            oauth_cleanup_review_ids: Vec::new(),
+            oauth_cleanup_confirmation: None,
             oauth_authorization_provider: "google".into(),
             oauth_authorization_tenant: String::new(),
             oauth_authorization_client_id: String::new(),
