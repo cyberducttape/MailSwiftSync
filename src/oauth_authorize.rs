@@ -694,31 +694,6 @@ pub(crate) fn store_refresh_config(
     Ok(())
 }
 
-/// Remove a uniquely generated OAuth credential after its authorization was
-/// found stale before attachment. Callers must never pass user-configured or
-/// previously referenced IDs here.
-pub(crate) fn delete_unattached_refresh_config(keyring_id: &str) -> Result<(), String> {
-    validate_keyring_id(keyring_id)?;
-    if !is_generated_refresh_credential_id(keyring_id) {
-        return Err(
-            "refusing to delete an OAuth credential that was not generated for unattached cleanup"
-                .into(),
-        );
-    }
-    let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
-        .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => {}
-        Err(error) => {
-            return Err(format!(
-                "Could not remove the unattached OAuth credential: {error}"
-            ));
-        }
-    }
-    crate::migration_plan::forget_oauth_identity(keyring_id);
-    Ok(())
-}
-
 pub(crate) fn validate_keyring_id(id: &str) -> Result<(), String> {
     if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
         return Err("the keyring ID must be 1-256 characters without control characters".into());
@@ -750,12 +725,6 @@ mod tests {
 
     fn google() -> ProviderProfile {
         provider_profile("google", ProviderOverrides::default()).unwrap()
-    }
-
-    #[test]
-    fn unattached_cleanup_refuses_operator_managed_credential_ids() {
-        let error = delete_unattached_refresh_config("operator-managed-refresh-token").unwrap_err();
-        assert!(error.contains("not generated"), "{error}");
     }
 
     #[test]

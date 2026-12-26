@@ -140,7 +140,7 @@ fn default_oauth_keyring_id(source: bool, user: &str) -> String {
     )
 }
 
-fn cleanup_persisted_unattached_oauth_credential(
+fn defer_ambiguous_oauth_credential_cleanup(
     ledger_path: &std::path::Path,
     credential_id: &str,
 ) -> Result<(), String> {
@@ -148,11 +148,7 @@ fn cleanup_persisted_unattached_oauth_credential(
         .map_err(|error| format!("could not open cleanup ledger: {error}"))?;
     store
         .set_oauth_cleanup_phase(credential_id, "cleanup_required")
-        .map_err(|error| format!("could not persist cleanup state: {error}"))?;
-    crate::oauth_authorize::delete_unattached_refresh_config(credential_id)?;
-    store
-        .clear_oauth_cleanup_record(credential_id)
-        .map_err(|error| format!("could not clear completed cleanup state: {error}"))
+        .map_err(|error| format!("could not persist cleanup state: {error}"))
 }
 
 fn validate_oauth_cleanup_target(credential_id: &str) -> Result<(), String> {
@@ -2549,23 +2545,15 @@ impl App {
                 registrations,
             };
             deliver_oauth_persistence_result(sender, persisted, move |path, credential_id| {
-                if let Err(error) =
-                    cleanup_persisted_unattached_oauth_credential(&path, &credential_id)
-                {
-                    crate::ui::report_oauth_cleanup_failure(
-                        &cleanup_report,
-                        &cleanup_activity,
-                        format!(
-                            "OAuth credential {credential_id} cleanup failed and remains queued: {error}"
-                        ),
-                    );
-                } else {
-                    crate::ui::report_oauth_cleanup_success(
-                        &cleanup_report,
-                        &cleanup_activity,
-                        format!("Unattached OAuth credential {credential_id} was removed."),
-                    );
-                }
+                let detail = match defer_ambiguous_oauth_credential_cleanup(&path, &credential_id) {
+                    Ok(()) => format!(
+                        "OAuth credential {credential_id} cleanup remains queued for review because the shared keyring may be referenced by another workspace or backup."
+                    ),
+                    Err(error) => format!(
+                        "OAuth credential {credential_id} cleanup remains queued; could not record review state: {error}"
+                    ),
+                };
+                crate::ui::report_oauth_cleanup_failure(&cleanup_report, &cleanup_activity, detail);
             });
         });
         self.oauth_cleanup_workers.push(worker);
@@ -2654,23 +2642,18 @@ impl App {
         let worker_activity = cleanup_activity.clone();
         let worker = std::thread::spawn(move || {
             let _activity = crate::ui::OAuthCleanupWorkerActivity::new(worker_activity);
-            if let Err(error) =
-                cleanup_persisted_unattached_oauth_credential(&cleanup_ledger_path, &credential_id)
-            {
-                crate::ui::report_oauth_cleanup_failure(
-                    &report,
-                    &cleanup_activity,
-                    format!(
-                        "OAuth credential {credential_id} cleanup failed and remains queued: {error}"
-                    ),
-                );
-            } else {
-                crate::ui::report_oauth_cleanup_success(
-                    &report,
-                    &cleanup_activity,
-                    format!("Unattached OAuth credential {credential_id} was removed."),
-                );
-            }
+            let detail = match defer_ambiguous_oauth_credential_cleanup(
+                &cleanup_ledger_path,
+                &credential_id,
+            ) {
+                Ok(()) => format!(
+                    "OAuth credential {credential_id} cleanup remains queued for review because the shared keyring may be referenced by another workspace or backup."
+                ),
+                Err(error) => format!(
+                    "OAuth credential {credential_id} cleanup remains queued; could not record review state: {error}"
+                ),
+            };
+            crate::ui::report_oauth_cleanup_failure(&report, &cleanup_activity, detail);
         });
         self.oauth_cleanup_workers.push(worker);
     }
@@ -3125,8 +3108,9 @@ fn oauth_authorization_marker(
 #[cfg(test)]
 mod tests {
     use super::{
-        authorization_missing, deliver_oauth_persistence_result, manual_oauth_refresh_marker,
-        oauth_authorization_marker, validate_oauth_cleanup_target,
+        authorization_missing, defer_ambiguous_oauth_credential_cleanup,
+        deliver_oauth_persistence_result, manual_oauth_refresh_marker, oauth_authorization_marker,
+        validate_oauth_cleanup_target,
     };
     use crate::migration_plan::Form;
 
@@ -3300,6 +3284,33 @@ mod tests {
                     .unwrap();
             },
         );
+        assert_eq!(
+            store.pending_oauth_cleanup().unwrap(),
+            vec![(credential_id, "cleanup_required".into())]
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn ambiguous_oauth_cleanup_is_recorded_without_deleting_shared_keyring_data() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-oauth-ambiguous-cleanup-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let credential_id = format!(
+            "mailswiftsync-source-alice@example.org-{}",
+            uuid::Uuid::new_v4()
+        );
+        store
+            .set_oauth_cleanup_phase(&credential_id, "stored")
+            .unwrap();
+
+        defer_ambiguous_oauth_credential_cleanup(&path, &credential_id).unwrap();
         assert_eq!(
             store.pending_oauth_cleanup().unwrap(),
             vec![(credential_id, "cleanup_required".into())]

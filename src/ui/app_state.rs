@@ -144,23 +144,6 @@ pub(crate) fn report_oauth_cleanup_failure(
     }
 }
 
-pub(crate) fn report_oauth_cleanup_success(
-    sender: &std::sync::mpsc::Sender<OAuthCleanupFailure>,
-    activity: &std::sync::atomic::AtomicUsize,
-    detail: String,
-) {
-    activity.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    if sender
-        .send(OAuthCleanupFailure {
-            detail,
-            severity: StatusSeverity::Success,
-        })
-        .is_err()
-    {
-        activity.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
-}
-
 /// The application's full in-memory state. This struct lives in `ui` (rather
 /// than the crate root) because it is fundamentally UI/controller shared
 /// state: the fields are read and mutated across `ui::*` render code,
