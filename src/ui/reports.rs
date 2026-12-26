@@ -222,8 +222,7 @@ mod tests {
             app.status
                 .text
                 .contains("Project JSON exported successfully"),
-            "{}",
-            app.status.text
+            "the successful project export should be reported"
         );
         drop(app);
         let _ = std::fs::remove_dir_all(directory);

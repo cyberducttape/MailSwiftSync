@@ -186,6 +186,14 @@ impl StateStore {
                 ],
             ),
             (
+                "oauth_credential_cleanup",
+                &[
+                    ("credential_id", "TEXT", false, 1),
+                    ("phase", "TEXT", true, 0),
+                    ("created_at", "TEXT", true, 0),
+                ],
+            ),
+            (
                 "webhook_deliveries",
                 &[
                     ("event_id", "TEXT", false, 1),
@@ -1217,6 +1225,10 @@ impl StateStore {
                     "attempts>=0",
                     "statusin('queued','delivering','delivered','dead_letter')",
                 ],
+            ),
+            (
+                "oauth_credential_cleanup",
+                &["phasein('pending','stored','cleanup_required')"],
             ),
             (
                 "cutover_workflows",

@@ -56,7 +56,13 @@ impl eframe::App for App {
         if !cfg!(test) {
             self.start_engine_presence_check();
         }
-        if ctx.input(|input| input.viewport().close_requested()) && self.running() {
+        if ctx.input(|input| input.viewport().close_requested())
+            && (self.running()
+                || self
+                    .oauth_cleanup_activity
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    > 0)
+        {
             // The desktop owns the controller. Closing it would trigger the
             // platform process-containment policy and interrupt the engine;
             // do not let a window-manager close silently become a stop action.
@@ -419,7 +425,12 @@ impl App {
         if !self.close_during_run_confirm_open {
             return;
         }
-        if !self.running() {
+        if !self.running()
+            && self
+                .oauth_cleanup_activity
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 0
+        {
             self.close_during_run_confirm_open = false;
             return;
         }
@@ -428,8 +439,12 @@ impl App {
             .show(ctx, |ui| {
                 let modal_heading = ui.heading(self.language.message("ui.migration-still-running"));
 crate::ui::name_modal(ui, &modal_heading);
-                ui.label(self.language.message("ui.this-desktop-owns-the-migration-controller-closing-the-window-will-interrup-27f78da0f7"));
-                ui.label(self.language.message("ui.to-stop-safely-use-stop-migration-in-activity-and-wait-for-the-run-to-finis-e79da693d4"));
+                if self.running() {
+                    ui.label(self.language.message("ui.this-desktop-owns-the-migration-controller-closing-the-window-will-interrup-27f78da0f7"));
+                    ui.label(self.language.message("ui.to-stop-safely-use-stop-migration-in-activity-and-wait-for-the-run-to-finis-e79da693d4"));
+                } else {
+                    ui.label(self.language.message("ui.oauth-cleanup-active-close-warning"));
+                }
                 ui.horizontal(|ui| {
                     let stay = ui.button(self.language.message("ui.keep-window-open"));
                     if stay.clicked() {
@@ -850,11 +865,19 @@ crate::ui::name_modal(ui, &modal_heading);
                             .clicked()
                         {
                             match self.form.save() {
-                                Ok(()) => self.set_status(
-                                    self.language
-                                        .text("Profile saved without credential material."),
-                                    StatusSeverity::Success,
-                                ),
+                                Ok(()) => match self.clear_saved_oauth_cleanup_records() {
+                                    Ok(()) => self.set_status(
+                                        self.language
+                                            .text("Profile saved without credential material."),
+                                        StatusSeverity::Success,
+                                    ),
+                                    Err(error) => self.set_status(
+                                        format!(
+                                            "Profile saved, but OAuth cleanup records could not be cleared and will be checked on the next launch: {error}"
+                                        ),
+                                        StatusSeverity::Warning,
+                                    ),
+                                },
                                 Err(error) => self.set_status(
                                     format!(
                                         "{}: {error}",

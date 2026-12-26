@@ -140,6 +140,42 @@ fn default_oauth_keyring_id(source: bool, user: &str) -> String {
     )
 }
 
+fn defer_ambiguous_oauth_credential_cleanup(
+    ledger_path: &std::path::Path,
+    credential_id: &str,
+) -> Result<(), String> {
+    let store = crate::core::StateStore::open_for_control(ledger_path)
+        .map_err(|error| format!("could not open cleanup ledger: {error}"))?;
+    store
+        .set_oauth_cleanup_phase(credential_id, "cleanup_required")
+        .map_err(|error| format!("could not persist cleanup state: {error}"))
+}
+
+fn validate_oauth_cleanup_target(credential_id: &str) -> Result<(), String> {
+    crate::oauth_authorize::validate_keyring_id(credential_id)?;
+    if !crate::oauth_authorize::is_generated_refresh_credential_id(credential_id) {
+        return Err(
+            "OAuth authorization requires a fresh MailSwiftSync-generated keyring ID so an unattached credential can be cleaned up safely. Start a new authorization to generate one.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn deliver_oauth_persistence_result(
+    sender: std::sync::mpsc::Sender<crate::ui::app_state::OAuthAuthorizationMessage>,
+    persisted: crate::ui::app_state::OAuthAuthorizationPersisted,
+    cleanup_on_disconnect: impl FnOnce(std::path::PathBuf, String),
+) {
+    if let Err(disconnected) = sender.send(
+        crate::ui::app_state::OAuthAuthorizationMessage::Persisted(persisted),
+    ) && let crate::ui::app_state::OAuthAuthorizationMessage::Persisted(persisted) =
+        disconnected.0
+        && persisted.cleanup_if_unattached
+    {
+        cleanup_on_disconnect(persisted.cleanup_ledger_path, persisted.credential_id);
+    }
+}
+
 impl App {
     /// One source or destination account card, provider first: choose the
     /// provider, enter the mailbox user, then sign in. Endpoint, port, TLS,
@@ -1888,6 +1924,21 @@ impl App {
         if fixed_side.is_none() {
             ui.heading(self.language.message("ui.connect-provider-account"));
         }
+        let durable_oauth_ready = self.persistence_available && self.state_path.is_some();
+        if !durable_oauth_ready {
+            ui.colored_label(
+                self.theme_colors().warning,
+                self.language.message("ui.oauth-workspace-required"),
+            );
+            if ui
+                .button(self.language.message("ui.workspace-choose-folder"))
+                .clicked()
+                && let Some(path) = crate::ui::bootstrap_failure::choose_workspace_folder()
+            {
+                self.workspace_restart_request =
+                    Some(crate::workspace_location::WorkspaceAction::CreateNew(path));
+            }
+        }
         ui.label(
             RichText::new(self.language.message("ui.oauth-app-registration-required"))
                 .size(12.0)
@@ -2024,14 +2075,14 @@ impl App {
                     || crate::oauth_onboarding::tenant_problem(&self.oauth_authorization_tenant)
                         .is_none());
             start = if fixed_side.is_some() && !pending {
-                ui.add_enabled_ui(registration_valid, |ui| {
+                ui.add_enabled_ui(registration_valid && durable_oauth_ready, |ui| {
                     crate::ui::primary_button(ui, &start_label)
                 })
                 .inner
                 .clicked()
             } else {
                 ui.add_enabled(
-                    !pending && registration_valid,
+                    !pending && registration_valid && durable_oauth_ready,
                     egui::Button::new(start_label),
                 )
                 .clicked()
@@ -2161,6 +2212,13 @@ impl App {
     }
 
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
+        if !self.persistence_available || self.state_path.is_none() {
+            self.set_status(
+                self.language.message("ui.oauth-workspace-required"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         let source = self.oauth_authorization_source;
         let provider = self.oauth_authorization_provider.clone();
         let tenant = if provider == "microsoft" {
@@ -2415,13 +2473,24 @@ impl App {
         // can therefore never overwrite a credential if settings change while
         // keyring IPC is in progress.
         let target = self.oauth_keyring_target(result.source).to_owned();
-        if let Err(error) = crate::oauth_authorize::validate_keyring_id(&target) {
+        if let Err(error) = validate_oauth_cleanup_target(&target) {
             result.detail = Some(format!(
                 "The mailbox authenticated, but its OAuth credential reference is invalid: {error}"
             ));
             self.publish_oauth_authorization(result);
             return;
         }
+        let Some(cleanup_ledger_path) = self
+            .state_path
+            .clone()
+            .filter(|_| self.persistence_available)
+        else {
+            result.detail = Some(
+                "OAuth credentials were not saved because durable cleanup tracking is unavailable. Reopen the durable workspace and authorize again.".into(),
+            );
+            self.publish_oauth_authorization(result);
+            return;
+        };
         let Some(config) = result.pending_config.take() else {
             self.publish_oauth_authorization(result);
             return;
@@ -2440,18 +2509,54 @@ impl App {
         self.oauth_authorization_stage =
             Some(crate::ui::app_state::OAuthAuthorizationStage::SavingCredential);
         self.oauth_authorization_result = None;
-        std::thread::spawn(move || {
-            let keyring_result = crate::oauth_authorize::store_refresh_config(&target, &config);
-            let _ = sender.send(crate::ui::app_state::OAuthAuthorizationMessage::Persisted(
-                crate::ui::app_state::OAuthAuthorizationPersisted {
-                    result,
-                    credential_id: target,
-                    cleanup_if_unattached: true,
-                    keyring_result,
-                    registrations,
+        let cleanup_report = self.oauth_cleanup_sender.clone();
+        let cleanup_activity = self.oauth_cleanup_activity.clone();
+        let worker_activity = cleanup_activity.clone();
+        let worker = std::thread::spawn(move || {
+            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(worker_activity);
+            let keyring_result = match crate::core::StateStore::open_for_control(
+                &cleanup_ledger_path,
+            ) {
+                Err(error) => Err(format!(
+                    "OAuth credentials were not saved because cleanup tracking could not be opened: {error}"
+                )),
+                Ok(store) => match store.set_oauth_cleanup_phase(&target, "pending") {
+                    Err(error) => Err(format!(
+                        "OAuth credentials were not saved because cleanup tracking could not be written: {error}"
+                    )),
+                    Ok(()) => match crate::oauth_authorize::store_refresh_config(&target, &config) {
+                        Ok(()) => store
+                            .set_oauth_cleanup_phase(&target, "stored")
+                            .map_err(|error| {
+                                format!(
+                                    "OAuth credentials were stored, but their cleanup state could not be recorded: {error}"
+                                )
+                            }),
+                        Err(error) => Err(error),
+                    },
                 },
-            ));
+            };
+            let persisted = crate::ui::app_state::OAuthAuthorizationPersisted {
+                result,
+                credential_id: target,
+                cleanup_ledger_path: cleanup_ledger_path.clone(),
+                cleanup_if_unattached: true,
+                keyring_result,
+                registrations,
+            };
+            deliver_oauth_persistence_result(sender, persisted, move |path, credential_id| {
+                let detail = match defer_ambiguous_oauth_credential_cleanup(&path, &credential_id) {
+                    Ok(()) => format!(
+                        "OAuth credential {credential_id} cleanup remains queued for review because the shared keyring may be referenced by another workspace or backup."
+                    ),
+                    Err(error) => format!(
+                        "OAuth credential {credential_id} cleanup remains queued; could not record review state: {error}"
+                    ),
+                };
+                crate::ui::report_oauth_cleanup_failure(&cleanup_report, &cleanup_activity, detail);
+            });
         });
+        self.oauth_cleanup_workers.push(worker);
     }
 
     pub(crate) fn complete_oauth_persistence(
@@ -2469,6 +2574,7 @@ impl App {
         if !request_is_current {
             self.cleanup_unattached_oauth_credential(
                 persisted.credential_id,
+                persisted.cleanup_ledger_path,
                 persisted.cleanup_if_unattached,
             );
             return;
@@ -2476,6 +2582,7 @@ impl App {
         if persisted.result.marker != self.current_oauth_marker(persisted.result.source) {
             self.cleanup_unattached_oauth_credential(
                 persisted.credential_id,
+                persisted.cleanup_ledger_path,
                 persisted.cleanup_if_unattached,
             );
             self.oauth_authorization_active_request = None;
@@ -2484,6 +2591,7 @@ impl App {
         if persisted.keyring_result.is_err() {
             self.cleanup_unattached_oauth_credential(
                 persisted.credential_id.clone(),
+                persisted.cleanup_ledger_path.clone(),
                 persisted.cleanup_if_unattached,
             );
         }
@@ -2520,13 +2628,51 @@ impl App {
         self.publish_oauth_authorization(persisted.result);
     }
 
-    fn cleanup_unattached_oauth_credential(&self, credential_id: String, cleanup: bool) {
+    fn cleanup_unattached_oauth_credential(
+        &mut self,
+        credential_id: String,
+        cleanup_ledger_path: std::path::PathBuf,
+        cleanup: bool,
+    ) {
         if !cleanup {
             return;
         }
-        std::thread::spawn(move || {
-            let _ = crate::oauth_authorize::delete_unattached_refresh_config(&credential_id);
+        let report = self.oauth_cleanup_sender.clone();
+        let cleanup_activity = self.oauth_cleanup_activity.clone();
+        let worker_activity = cleanup_activity.clone();
+        let worker = std::thread::spawn(move || {
+            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(worker_activity);
+            let detail = match defer_ambiguous_oauth_credential_cleanup(
+                &cleanup_ledger_path,
+                &credential_id,
+            ) {
+                Ok(()) => format!(
+                    "OAuth credential {credential_id} cleanup remains queued for review because the shared keyring may be referenced by another workspace or backup."
+                ),
+                Err(error) => format!(
+                    "OAuth credential {credential_id} cleanup remains queued; could not record review state: {error}"
+                ),
+            };
+            crate::ui::report_oauth_cleanup_failure(&report, &cleanup_activity, detail);
         });
+        self.oauth_cleanup_workers.push(worker);
+    }
+
+    pub(crate) fn clear_saved_oauth_cleanup_records(&self) -> Result<(), String> {
+        for credential_id in [
+            self.form.profile.source_oauth_refresh_credential_id.trim(),
+            self.form
+                .profile
+                .destination_oauth_refresh_credential_id
+                .trim(),
+        ] {
+            if crate::oauth_authorize::is_generated_refresh_credential_id(credential_id) {
+                self.store
+                    .clear_oauth_cleanup_record(credential_id)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     fn publish_oauth_authorization(
@@ -2961,7 +3107,11 @@ fn oauth_authorization_marker(
 
 #[cfg(test)]
 mod tests {
-    use super::{authorization_missing, manual_oauth_refresh_marker, oauth_authorization_marker};
+    use super::{
+        authorization_missing, defer_ambiguous_oauth_credential_cleanup,
+        deliver_oauth_persistence_result, manual_oauth_refresh_marker, oauth_authorization_marker,
+        validate_oauth_cleanup_target,
+    };
     use crate::migration_plan::Form;
 
     #[test]
@@ -3079,5 +3229,104 @@ mod tests {
                 "generic_imap"
             )
         );
+    }
+
+    #[test]
+    fn disconnected_oauth_result_keeps_a_recoverable_cleanup_record() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-oauth-cleanup-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let credential_id = format!(
+            "mailswiftsync-source-alice@example.org-{}",
+            uuid::Uuid::new_v4()
+        );
+        store
+            .set_oauth_cleanup_phase(&credential_id, "stored")
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        drop(receiver);
+        let result = crate::ui::app_state::OAuthAuthorizationResult {
+            request_id: "request".into(),
+            source: true,
+            marker: "marker".into(),
+            provider: "Google Workspace".into(),
+            tenant: String::new(),
+            mailbox: "alice@example.org".into(),
+            checked_at: String::new(),
+            stored: false,
+            refresh_tested: true,
+            imap_authenticated: true,
+            cancelled: false,
+            detail: None,
+            pending_config: None,
+            stored_credential_id: None,
+        };
+        deliver_oauth_persistence_result(
+            sender,
+            crate::ui::app_state::OAuthAuthorizationPersisted {
+                result,
+                credential_id: credential_id.clone(),
+                cleanup_ledger_path: path.clone(),
+                cleanup_if_unattached: true,
+                keyring_result: Ok(()),
+                registrations: crate::oauth_onboarding::ClientRegistrations::default(),
+            },
+            move |ledger_path, id| {
+                assert_eq!(ledger_path, path);
+                let store = crate::core::StateStore::open_for_control(ledger_path).unwrap();
+                store
+                    .set_oauth_cleanup_phase(&id, "cleanup_required")
+                    .unwrap();
+            },
+        );
+        assert_eq!(
+            store.pending_oauth_cleanup().unwrap(),
+            vec![(credential_id, "cleanup_required".into())]
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn ambiguous_oauth_cleanup_is_recorded_without_deleting_shared_keyring_data() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-oauth-ambiguous-cleanup-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let credential_id = format!(
+            "mailswiftsync-source-alice@example.org-{}",
+            uuid::Uuid::new_v4()
+        );
+        store
+            .set_oauth_cleanup_phase(&credential_id, "stored")
+            .unwrap();
+
+        defer_ambiguous_oauth_credential_cleanup(&path, &credential_id).unwrap();
+        assert_eq!(
+            store.pending_oauth_cleanup().unwrap(),
+            vec![(credential_id, "cleanup_required".into())]
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn oauth_cleanup_rejects_operator_ids_that_are_not_freshly_generated() {
+        let generated = format!(
+            "mailswiftsync-source-alice@example.org-{}",
+            uuid::Uuid::new_v4()
+        );
+        assert!(validate_oauth_cleanup_target(&generated).is_ok());
+        let error = validate_oauth_cleanup_target("operator-managed-refresh-token").unwrap_err();
+        assert!(error.contains("fresh MailSwiftSync-generated keyring ID"));
     }
 }

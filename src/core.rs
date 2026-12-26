@@ -103,7 +103,7 @@ pub use transfer_passes::{
 };
 pub use verification_limit::VerificationLimit;
 pub use waves::{Wave, WaveSettings, WaveStatus, WaveSummary};
-pub const CURRENT_SCHEMA_VERSION: i64 = 40;
+pub const CURRENT_SCHEMA_VERSION: i64 = 41;
 pub(crate) const DESTINATION_IDENTITY_SCHEMA_VERSION: i64 = 13;
 pub(crate) const MAX_DURABLE_MAILBOX_ROWS: usize = 100_000;
 
@@ -116,6 +116,10 @@ pub(crate) use policy::{
 
 pub(crate) fn sqlite_i64(value: u64) -> rusqlite::Result<i64> {
     i64::try_from(value).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn valid_generated_oauth_keyring_id(id: &str) -> bool {
+    crate::oauth_authorize::is_generated_refresh_credential_id(id)
 }
 
 pub(crate) fn sqlite_u64(value: i64) -> rusqlite::Result<u64> {
@@ -185,6 +189,70 @@ impl StateStore {
     /// one committed ledger snapshot even while a controller is writing.
     pub(crate) fn begin_read_snapshot(&self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
         self.connection.unchecked_transaction()
+    }
+
+    /// Record an OAuth keyring reference whose ownership has not yet been
+    /// attached to the saved profile. The row contains no credential secret.
+    pub(crate) fn set_oauth_cleanup_phase(
+        &self,
+        credential_id: &str,
+        phase: &str,
+    ) -> rusqlite::Result<()> {
+        if !valid_generated_oauth_keyring_id(credential_id)
+            || !matches!(phase, "pending" | "stored" | "cleanup_required")
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.execute(
+            "INSERT INTO oauth_credential_cleanup(credential_id, phase) VALUES(?1, ?2) ON CONFLICT(credential_id) DO UPDATE SET phase=excluded.phase",
+            rusqlite::params![credential_id, phase],
+        )?;
+        Ok(())
+    }
+
+    /// Pending keyring references are retried during the next workspace open.
+    pub(crate) fn pending_oauth_cleanup(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT credential_id, phase FROM oauth_credential_cleanup ORDER BY created_at, credential_id",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub(crate) fn clear_oauth_cleanup_record(&self, credential_id: &str) -> rusqlite::Result<()> {
+        if !valid_generated_oauth_keyring_id(credential_id) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection.execute(
+            "DELETE FROM oauth_credential_cleanup WHERE credential_id=?1",
+            [credential_id],
+        )?;
+        Ok(())
+    }
+
+    /// Durable mailbox plans may own OAuth IDs independently of the currently
+    /// loaded profile. Their TOML row overrides can escape characters from
+    /// the mailbox name, so search for the generated UUID suffix, which is
+    /// always preserved literally and uniquely identifies this credential.
+    pub(crate) fn oauth_credential_is_referenced_by_queue(
+        &self,
+        credential_id: &str,
+    ) -> rusqlite::Result<bool> {
+        if !valid_generated_oauth_keyring_id(credential_id) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let uuid_start = credential_id
+            .len()
+            .checked_sub(36)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        let uuid_suffix = credential_id
+            .get(uuid_start..)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailbox_jobs m LEFT JOIN batch_plans p ON p.id=m.batch_plan_id WHERE instr(COALESCE(m.row_overrides,''),?1)>0 OR instr(COALESCE(m.config,p.config,''),?1)>0)",
+            [uuid_suffix],
+            |row| row.get(0),
+        )
     }
 
     /// Give every mailbox of a project one completed child run, as a

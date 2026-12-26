@@ -1,5 +1,30 @@
 use crate::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OAuthCleanupRecoveryDisposition {
+    Keep,
+    ClearRecord,
+    ReviewRequired,
+}
+
+fn oauth_cleanup_recovery_disposition(
+    profile_available: bool,
+    attached: bool,
+    phase: &str,
+) -> OAuthCleanupRecoveryDisposition {
+    if !profile_available {
+        OAuthCleanupRecoveryDisposition::Keep
+    } else if attached {
+        OAuthCleanupRecoveryDisposition::ClearRecord
+    } else if matches!(phase, "pending" | "stored" | "cleanup_required") {
+        // A workspace-local profile and ledger cannot prove that a shared
+        // keyring credential is unused by another workspace or backup.
+        OAuthCleanupRecoveryDisposition::ReviewRequired
+    } else {
+        OAuthCleanupRecoveryDisposition::Keep
+    }
+}
+
 /// Neither the durable ledger nor the temporary in-memory fallback could be
 /// opened. Startup stops here: without a state store no plan, claim, or
 /// evidence can be recorded, so no migration may start.
@@ -449,6 +474,124 @@ impl App {
                     .into(),
             );
         }
+        let (oauth_cleanup_sender, oauth_cleanup_receiver) = std::sync::mpsc::channel();
+        let oauth_cleanup_activity = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut oauth_cleanup_workers = Vec::new();
+        if persistence_warning.is_none()
+            && let Some(path) = state_path.clone()
+        {
+            match store.pending_oauth_cleanup() {
+                Ok(records) if !records.is_empty() => {
+                    let record_count = records.len();
+                    let attached = [
+                        form.profile
+                            .source_oauth_refresh_credential_id
+                            .trim()
+                            .to_owned(),
+                        form.profile
+                            .destination_oauth_refresh_credential_id
+                            .trim()
+                            .to_owned(),
+                    ]
+                    .into_iter()
+                    .filter(|id| !id.is_empty())
+                    .collect::<std::collections::HashSet<_>>();
+                    let profile_available = profile_warning.is_none();
+                    let sender = oauth_cleanup_sender.clone();
+                    let activity = oauth_cleanup_activity.clone();
+                    let sender_activity = activity.clone();
+                    let spawn = std::thread::Builder::new()
+                        .name("mailswiftsync-oauth-cleanup-recovery".into())
+                        .spawn(move || {
+                            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(activity);
+                            let report = |detail: String| {
+                                crate::ui::report_oauth_cleanup_failure(
+                                    &sender,
+                                    &sender_activity,
+                                    detail,
+                                );
+                            };
+                            let cleanup_store =
+                                match core::StateStore::open_for_control(&path) {
+                                    Ok(store) => store,
+                                    Err(error) => {
+                                        report(format!(
+                                            "OAuth credential cleanup could not reopen the durable ledger; {} remains recorded: {error}",
+                                            records.len()
+                                        ));
+                                        return;
+                                    }
+                                };
+                            for (credential_id, phase) in records {
+                                let durably_referenced = if profile_available {
+                                    match cleanup_store
+                                        .oauth_credential_is_referenced_by_queue(&credential_id)
+                                    {
+                                        Ok(referenced) => referenced,
+                                        Err(error) => {
+                                            report(format!(
+                                                "OAuth credential {credential_id} cleanup was deferred because durable mailbox references could not be checked: {error}"
+                                            ));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
+                                match oauth_cleanup_recovery_disposition(
+                                    profile_available,
+                                    attached.contains(&credential_id) || durably_referenced,
+                                    &phase,
+                                ) {
+                                    OAuthCleanupRecoveryDisposition::Keep => {
+                                        report(format!(
+                                            "OAuth credential {credential_id} remains recorded because its profile attachment status could not be verified."
+                                        ));
+                                        continue;
+                                    }
+                                    OAuthCleanupRecoveryDisposition::ClearRecord => {
+                                        if let Err(error) = cleanup_store
+                                            .clear_oauth_cleanup_record(&credential_id)
+                                        {
+                                            report(format!(
+                                                "Could not clear the attached OAuth credential record for {credential_id}: {error}"
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    OAuthCleanupRecoveryDisposition::ReviewRequired => {
+                                        report(format!(
+                                            "OAuth credential {credential_id} cleanup needs review because other workspaces or backups may still reference it; it was not deleted."
+                                        ));
+                                        continue;
+                                    }
+                                }
+                            }
+                        });
+                    match spawn {
+                        Ok(worker) => oauth_cleanup_workers.push(worker),
+                        Err(error) => {
+                            crate::ui::report_oauth_cleanup_failure(
+                                &oauth_cleanup_sender,
+                                &oauth_cleanup_activity,
+                                format!(
+                                    "Could not start recovery for {} pending OAuth credential cleanup record(s): {error}",
+                                    record_count
+                                ),
+                            );
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    crate::ui::report_oauth_cleanup_failure(
+                        &oauth_cleanup_sender,
+                        &oauth_cleanup_activity,
+                        format!("Could not read pending OAuth credential cleanup records: {error}"),
+                    );
+                }
+            }
+        }
         Ok(Self {
             form,
             output: initial_output,
@@ -586,6 +729,10 @@ impl App {
             oauth_authorization_active_request: None,
             oauth_authorization_cancel: None,
             oauth_authorization_stage: None,
+            oauth_cleanup_sender,
+            oauth_cleanup_receiver,
+            oauth_cleanup_activity,
+            oauth_cleanup_workers,
             oauth_authorization_provider: "google".into(),
             oauth_authorization_tenant: String::new(),
             oauth_authorization_client_id: String::new(),
@@ -705,6 +852,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_cleanup_recovery_requires_a_verified_unattached_profile_in_every_phase() {
+        for phase in ["pending", "stored", "cleanup_required"] {
+            let profile_unavailable = oauth_cleanup_recovery_disposition(false, false, phase);
+            assert_eq!(profile_unavailable, OAuthCleanupRecoveryDisposition::Keep);
+            let attached = oauth_cleanup_recovery_disposition(true, true, phase);
+            assert_eq!(attached, OAuthCleanupRecoveryDisposition::ClearRecord);
+            let unattached = oauth_cleanup_recovery_disposition(true, false, phase);
+            assert_eq!(unattached, OAuthCleanupRecoveryDisposition::ReviewRequired);
+        }
+    }
 
     #[test]
     fn temporary_store_failure_is_a_structured_bootstrap_failure() {

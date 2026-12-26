@@ -49,6 +49,8 @@ pub(crate) use app_state::BatchAdmissionCancel;
 
 #[cfg(test)]
 pub(crate) use account::password_reveal_allowed;
+pub(crate) use app_state::OAuthCleanupWorkerActivity;
+pub(crate) use app_state::report_oauth_cleanup_failure;
 pub(crate) use app_state::{App, OAuthAuthorizationMessage};
 #[cfg(test)]
 pub(crate) use app_state::{

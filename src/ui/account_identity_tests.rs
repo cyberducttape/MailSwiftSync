@@ -460,6 +460,7 @@ fn stale_oauth_persistence_does_not_remember_registration_or_attach_credential()
     app.complete_oauth_persistence(crate::ui::app_state::OAuthAuthorizationPersisted {
         result,
         credential_id: "fresh-unattached-id".into(),
+        cleanup_ledger_path: app.state_path.clone().unwrap(),
         cleanup_if_unattached: false,
         keyring_result: Ok(()),
         registrations: crate::oauth_onboarding::ClientRegistrations {

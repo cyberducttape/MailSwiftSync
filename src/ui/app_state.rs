@@ -91,6 +91,7 @@ pub(crate) enum OAuthAuthorizationStage {
 pub(crate) struct OAuthAuthorizationPersisted {
     pub(crate) result: OAuthAuthorizationResult,
     pub(crate) credential_id: String,
+    pub(crate) cleanup_ledger_path: PathBuf,
     /// True only for the UUID-scoped credential created by this authorization
     /// request, so stale cleanup can never delete a pre-existing entry.
     pub(crate) cleanup_if_unattached: bool,
@@ -102,6 +103,45 @@ pub(crate) enum OAuthAuthorizationMessage {
     Progress(OAuthAuthorizationStage),
     Finished(OAuthAuthorizationResult),
     Persisted(OAuthAuthorizationPersisted),
+}
+
+pub(crate) struct OAuthCleanupFailure {
+    pub(crate) detail: String,
+    pub(crate) severity: StatusSeverity,
+}
+
+/// Keeps the UI polling while cleanup runs and tracks diagnostics until they
+/// are drained. The worker handle is owned by App and joined during shutdown.
+pub(crate) struct OAuthCleanupWorkerActivity(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl OAuthCleanupWorkerActivity {
+    pub(crate) fn new(activity: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        activity.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self(activity)
+    }
+}
+
+impl Drop for OAuthCleanupWorkerActivity {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn report_oauth_cleanup_failure(
+    sender: &std::sync::mpsc::Sender<OAuthCleanupFailure>,
+    activity: &std::sync::atomic::AtomicUsize,
+    detail: String,
+) {
+    activity.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if sender
+        .send(OAuthCleanupFailure {
+            detail,
+            severity: StatusSeverity::Warning,
+        })
+        .is_err()
+    {
+        activity.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// The application's full in-memory state. This struct lives in `ui` (rather
@@ -334,6 +374,10 @@ pub(crate) struct App {
     pub(crate) oauth_authorization_active_request: Option<(String, bool, String)>,
     pub(crate) oauth_authorization_cancel: Option<Arc<AtomicBool>>,
     pub(crate) oauth_authorization_stage: Option<OAuthAuthorizationStage>,
+    pub(crate) oauth_cleanup_sender: std::sync::mpsc::Sender<OAuthCleanupFailure>,
+    pub(crate) oauth_cleanup_receiver: std::sync::mpsc::Receiver<OAuthCleanupFailure>,
+    pub(crate) oauth_cleanup_activity: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) oauth_cleanup_workers: Vec<std::thread::JoinHandle<()>>,
     pub(crate) oauth_authorization_provider: String,
     pub(crate) oauth_authorization_tenant: String,
     pub(crate) oauth_authorization_client_id: String,
@@ -508,6 +552,9 @@ impl Drop for App {
         // workspace storage as soon as dropping App returns.
         drop(self.queue_read_worker.take());
         drop(self.snapshot_worker.take());
+        for worker in self.oauth_cleanup_workers.drain(..) {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -988,6 +1035,10 @@ impl App {
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
             || self.oauth_authorization_receiver.is_some()
+            || self
+                .oauth_cleanup_activity
+                .load(std::sync::atomic::Ordering::Acquire)
+                > 0
             || self.start_credentials_receiver.is_some()
             || self.bulk_import_receiver.is_some())
     }
@@ -1032,6 +1083,10 @@ impl App {
                 .run_telemetry
                 .has_live_countdowns(std::time::Instant::now())
             || self.oauth_authorization_receiver.is_some()
+            || self
+                .oauth_cleanup_activity
+                .load(std::sync::atomic::Ordering::Acquire)
+                > 0
             || self.start_credentials_receiver.is_some()
             || self.bulk_import_receiver.is_some()
             || self.folder_opening.is_some()

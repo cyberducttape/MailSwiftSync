@@ -429,8 +429,7 @@ mod tests {
             assert_eq!(app.status.severity, crate::StatusSeverity::Error);
             assert!(
                 app.status.text.contains("keyring ID"),
-                "{}",
-                app.status.text
+                "the invalid keyring ID should be reported"
             );
         });
     }
