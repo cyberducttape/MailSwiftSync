@@ -4,7 +4,7 @@ use crate::*;
 enum OAuthCleanupRecoveryDisposition {
     Keep,
     ClearRecord,
-    DeleteCredential,
+    ReviewRequired,
 }
 
 fn oauth_cleanup_recovery_disposition(
@@ -17,7 +17,9 @@ fn oauth_cleanup_recovery_disposition(
     } else if attached {
         OAuthCleanupRecoveryDisposition::ClearRecord
     } else if matches!(phase, "pending" | "stored" | "cleanup_required") {
-        OAuthCleanupRecoveryDisposition::DeleteCredential
+        // A workspace-local profile and ledger cannot prove that a shared
+        // keyring credential is unused by another workspace or backup.
+        OAuthCleanupRecoveryDisposition::ReviewRequired
     } else {
         OAuthCleanupRecoveryDisposition::Keep
     }
@@ -473,6 +475,8 @@ impl App {
             );
         }
         let (oauth_cleanup_sender, oauth_cleanup_receiver) = std::sync::mpsc::channel();
+        let oauth_cleanup_activity = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut oauth_cleanup_workers = Vec::new();
         if persistence_warning.is_none()
             && let Some(path) = state_path.clone()
         {
@@ -494,13 +498,18 @@ impl App {
                     .collect::<std::collections::HashSet<_>>();
                     let profile_available = profile_warning.is_none();
                     let sender = oauth_cleanup_sender.clone();
+                    let activity = oauth_cleanup_activity.clone();
+                    let sender_activity = activity.clone();
                     let spawn = std::thread::Builder::new()
                         .name("mailswiftsync-oauth-cleanup-recovery".into())
                         .spawn(move || {
+                            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(activity);
                             let report = |detail: String| {
-                                let _ = sender.send(crate::ui::OAuthCleanupFailure {
+                                crate::ui::report_oauth_cleanup_failure(
+                                    &sender,
+                                    &sender_activity,
                                     detail,
-                                });
+                                );
                             };
                             let cleanup_store =
                                 match core::StateStore::open_for_control(&path) {
@@ -550,54 +559,36 @@ impl App {
                                         }
                                         continue;
                                     }
-                                    OAuthCleanupRecoveryDisposition::DeleteCredential => {}
-                                }
-                                if phase != "cleanup_required" {
-                                    if let Err(error) = cleanup_store
-                                        .set_oauth_cleanup_phase(&credential_id, "cleanup_required")
-                                    {
+                                    OAuthCleanupRecoveryDisposition::ReviewRequired => {
                                         report(format!(
-                                            "Could not mark unattached OAuth credential {credential_id} for cleanup: {error}"
+                                            "OAuth credential {credential_id} cleanup needs review because other workspaces or backups may still reference it; it was not deleted."
                                         ));
                                         continue;
                                     }
                                 }
-                                match crate::oauth_authorize::delete_unattached_refresh_config(
-                                    &credential_id,
-                                ) {
-                                    Ok(()) => {
-                                        if let Err(error) = cleanup_store
-                                            .clear_oauth_cleanup_record(&credential_id)
-                                        {
-                                            report(format!(
-                                                "OAuth credential {credential_id} was deleted, but its cleanup record could not be cleared: {error}"
-                                            ));
-                                        }
-                                    }
-                                    Err(error) => report(format!(
-                                        "Could not remove unattached OAuth credential {credential_id}; cleanup remains queued: {error}"
-                                    )),
-                                }
                             }
                         });
-                    if let Err(error) = spawn {
-                        let _ = oauth_cleanup_sender.send(
-                            crate::ui::OAuthCleanupFailure {
-                                detail: format!(
+                    match spawn {
+                        Ok(worker) => oauth_cleanup_workers.push(worker),
+                        Err(error) => {
+                            crate::ui::report_oauth_cleanup_failure(
+                                &oauth_cleanup_sender,
+                                &oauth_cleanup_activity,
+                                format!(
                                     "Could not start recovery for {} pending OAuth credential cleanup record(s): {error}",
                                     record_count
                                 ),
-                            },
-                        );
+                            );
+                        }
                     }
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    let _ = oauth_cleanup_sender.send(crate::ui::OAuthCleanupFailure {
-                        detail: format!(
-                            "Could not read pending OAuth credential cleanup records: {error}"
-                        ),
-                    });
+                    crate::ui::report_oauth_cleanup_failure(
+                        &oauth_cleanup_sender,
+                        &oauth_cleanup_activity,
+                        format!("Could not read pending OAuth credential cleanup records: {error}"),
+                    );
                 }
             }
         }
@@ -740,6 +731,8 @@ impl App {
             oauth_authorization_stage: None,
             oauth_cleanup_sender,
             oauth_cleanup_receiver,
+            oauth_cleanup_activity,
+            oauth_cleanup_workers,
             oauth_authorization_provider: "google".into(),
             oauth_authorization_tenant: String::new(),
             oauth_authorization_client_id: String::new(),
@@ -868,10 +861,7 @@ mod tests {
             let attached = oauth_cleanup_recovery_disposition(true, true, phase);
             assert_eq!(attached, OAuthCleanupRecoveryDisposition::ClearRecord);
             let unattached = oauth_cleanup_recovery_disposition(true, false, phase);
-            assert_eq!(
-                unattached,
-                OAuthCleanupRecoveryDisposition::DeleteCredential
-            );
+            assert_eq!(unattached, OAuthCleanupRecoveryDisposition::ReviewRequired);
         }
     }
 

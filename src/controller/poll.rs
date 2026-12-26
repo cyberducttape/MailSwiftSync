@@ -34,13 +34,15 @@ pub(crate) fn poll_worker<T>(slot: &mut Option<Receiver<T>>) -> WorkerPoll<T> {
 
 impl App {
     pub(crate) fn poll(&mut self) {
-        let mut latest_oauth_cleanup_failure = None;
+        let mut latest_oauth_cleanup_notice = None;
         while let Ok(failure) = self.oauth_cleanup_receiver.try_recv() {
+            self.oauth_cleanup_activity
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             push_visible_output(&mut self.output, format!("WARNING: {}", failure.detail));
-            latest_oauth_cleanup_failure = Some(failure.detail);
+            latest_oauth_cleanup_notice = Some((failure.detail, failure.severity));
         }
-        if let Some(detail) = latest_oauth_cleanup_failure {
-            self.set_status(detail, crate::StatusSeverity::Warning);
+        if let Some((detail, severity)) = latest_oauth_cleanup_notice {
+            self.set_status(detail, severity);
         }
         self.poll_folder_opening();
         let queue_request = self.queue_read_request();
@@ -1076,16 +1078,16 @@ mod tests {
         with_app(|app| {
             let first = "OAuth credential first cleanup failed and remains queued.";
             let second = "OAuth credential second cleanup failed and remains queued.";
-            app.oauth_cleanup_sender
-                .send(crate::ui::OAuthCleanupFailure {
-                    detail: first.into(),
-                })
-                .unwrap();
-            app.oauth_cleanup_sender
-                .send(crate::ui::OAuthCleanupFailure {
-                    detail: second.into(),
-                })
-                .unwrap();
+            crate::ui::report_oauth_cleanup_failure(
+                &app.oauth_cleanup_sender,
+                &app.oauth_cleanup_activity,
+                first.into(),
+            );
+            crate::ui::report_oauth_cleanup_failure(
+                &app.oauth_cleanup_sender,
+                &app.oauth_cleanup_activity,
+                second.into(),
+            );
 
             app.poll();
 
@@ -1101,6 +1103,26 @@ mod tests {
             );
             assert_eq!(app.status.text, second);
             assert_eq!(app.status.severity, crate::StatusSeverity::Warning);
+        });
+    }
+
+    #[test]
+    fn oauth_cleanup_notice_keeps_idle_gui_polling_until_delivered() {
+        with_app(|app| {
+            crate::ui::report_oauth_cleanup_failure(
+                &app.oauth_cleanup_sender,
+                &app.oauth_cleanup_activity,
+                "OAuth cleanup remains queued for review.".into(),
+            );
+            assert!(app.background_work_pending());
+            assert!(!app.workspace_switch_allowed());
+
+            // The normal frame loop calls poll while background_work_pending
+            // is true; after delivery it can return to idle.
+            app.poll();
+            assert!(!app.background_work_pending());
+            assert!(app.workspace_switch_allowed());
+            assert!(app.status.text.contains("remains queued for review"));
         });
     }
 

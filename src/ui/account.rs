@@ -1928,6 +1928,21 @@ impl App {
         if fixed_side.is_none() {
             ui.heading(self.language.message("ui.connect-provider-account"));
         }
+        let durable_oauth_ready = self.persistence_available && self.state_path.is_some();
+        if !durable_oauth_ready {
+            ui.colored_label(
+                self.theme_colors().warning,
+                "Choose or repair a writable workspace before connecting an OAuth account.",
+            );
+            if ui
+                .button(self.language.message("ui.workspace-choose-folder"))
+                .clicked()
+                && let Some(path) = crate::ui::bootstrap_failure::choose_workspace_folder()
+            {
+                self.workspace_restart_request =
+                    Some(crate::workspace_location::WorkspaceAction::CreateNew(path));
+            }
+        }
         ui.label(
             RichText::new(self.language.message("ui.oauth-app-registration-required"))
                 .size(12.0)
@@ -2064,14 +2079,14 @@ impl App {
                     || crate::oauth_onboarding::tenant_problem(&self.oauth_authorization_tenant)
                         .is_none());
             start = if fixed_side.is_some() && !pending {
-                ui.add_enabled_ui(registration_valid, |ui| {
+                ui.add_enabled_ui(registration_valid && durable_oauth_ready, |ui| {
                     crate::ui::primary_button(ui, &start_label)
                 })
                 .inner
                 .clicked()
             } else {
                 ui.add_enabled(
-                    !pending && registration_valid,
+                    !pending && registration_valid && durable_oauth_ready,
                     egui::Button::new(start_label),
                 )
                 .clicked()
@@ -2201,6 +2216,13 @@ impl App {
     }
 
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
+        if !self.persistence_available || self.state_path.is_none() {
+            self.set_status(
+                "Choose or repair a writable workspace before connecting an OAuth account.",
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         let source = self.oauth_authorization_source;
         let provider = self.oauth_authorization_provider.clone();
         let tenant = if provider == "microsoft" {
@@ -2492,7 +2514,10 @@ impl App {
             Some(crate::ui::app_state::OAuthAuthorizationStage::SavingCredential);
         self.oauth_authorization_result = None;
         let cleanup_report = self.oauth_cleanup_sender.clone();
-        std::thread::spawn(move || {
+        let cleanup_activity = self.oauth_cleanup_activity.clone();
+        let worker_activity = cleanup_activity.clone();
+        let worker = std::thread::spawn(move || {
+            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(worker_activity);
             let keyring_result = match crate::core::StateStore::open_for_control(
                 &cleanup_ledger_path,
             ) {
@@ -2527,14 +2552,23 @@ impl App {
                 if let Err(error) =
                     cleanup_persisted_unattached_oauth_credential(&path, &credential_id)
                 {
-                    let _ = cleanup_report.send(crate::ui::app_state::OAuthCleanupFailure {
-                        detail: format!(
+                    crate::ui::report_oauth_cleanup_failure(
+                        &cleanup_report,
+                        &cleanup_activity,
+                        format!(
                             "OAuth credential {credential_id} cleanup failed and remains queued: {error}"
                         ),
-                    });
+                    );
+                } else {
+                    crate::ui::report_oauth_cleanup_success(
+                        &cleanup_report,
+                        &cleanup_activity,
+                        format!("Unattached OAuth credential {credential_id} was removed."),
+                    );
                 }
             });
         });
+        self.oauth_cleanup_workers.push(worker);
     }
 
     pub(crate) fn complete_oauth_persistence(
@@ -2607,7 +2641,7 @@ impl App {
     }
 
     fn cleanup_unattached_oauth_credential(
-        &self,
+        &mut self,
         credential_id: String,
         cleanup_ledger_path: std::path::PathBuf,
         cleanup: bool,
@@ -2616,17 +2650,29 @@ impl App {
             return;
         }
         let report = self.oauth_cleanup_sender.clone();
-        std::thread::spawn(move || {
+        let cleanup_activity = self.oauth_cleanup_activity.clone();
+        let worker_activity = cleanup_activity.clone();
+        let worker = std::thread::spawn(move || {
+            let _activity = crate::ui::OAuthCleanupWorkerActivity::new(worker_activity);
             if let Err(error) =
                 cleanup_persisted_unattached_oauth_credential(&cleanup_ledger_path, &credential_id)
             {
-                let _ = report.send(crate::ui::app_state::OAuthCleanupFailure {
-                    detail: format!(
+                crate::ui::report_oauth_cleanup_failure(
+                    &report,
+                    &cleanup_activity,
+                    format!(
                         "OAuth credential {credential_id} cleanup failed and remains queued: {error}"
                     ),
-                });
+                );
+            } else {
+                crate::ui::report_oauth_cleanup_success(
+                    &report,
+                    &cleanup_activity,
+                    format!("Unattached OAuth credential {credential_id} was removed."),
+                );
             }
         });
+        self.oauth_cleanup_workers.push(worker);
     }
 
     pub(crate) fn clear_saved_oauth_cleanup_records(&self) -> Result<(), String> {
