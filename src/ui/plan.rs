@@ -331,6 +331,13 @@ impl App {
     }
 
     pub(crate) fn start_capability_probe(&mut self) {
+        if self.oauth_cleanup_active() {
+            self.set_status(
+                "Wait for OAuth credential cleanup to finish before checking account capabilities.",
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if let Err(error) = self.form.validate() {
             self.set_status(
                 self.language
@@ -442,6 +449,10 @@ impl App {
         plan_fingerprint: String,
         credential_fingerprint: String,
     ) {
+        if self.oauth_cleanup_active() {
+            self.set_status("Wait for OAuth credential cleanup to finish before testing account authentication.", StatusSeverity::Warning);
+            return;
+        }
         if self.live_auth_receiver.is_some() {
             return;
         }

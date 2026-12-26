@@ -195,6 +195,11 @@ impl App {
     /// Rendering remains in `ui/batch.rs`; durable admission and worker
     /// ownership remain in the controller layer.
     pub(crate) fn start_bulk(&mut self) {
+        if self.oauth_cleanup_active() {
+            self.bulk_message =
+                "Wait for OAuth credential cleanup to finish before starting a batch.".into();
+            return;
+        }
         if self.batch_admission_receiver.is_some() || self.receiver.is_some() {
             return;
         }

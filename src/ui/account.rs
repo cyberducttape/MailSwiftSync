@@ -1,4 +1,4 @@
-use crate::{App, StatusSeverity, auth_method_is_oauth, credentials::SecretString};
+use crate::{App, Form, StatusSeverity, auth_method_is_oauth, credentials::SecretString};
 use eframe::egui::{self, Color32, RichText};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
@@ -154,15 +154,35 @@ fn defer_ambiguous_oauth_credential_cleanup(
 fn remove_reviewed_oauth_credential(
     ledger_path: &std::path::Path,
     credential_id: &str,
-    attached_to_active_profile: bool,
+    active_profile: &crate::migration_plan::Profile,
+    load_saved_profile: impl FnOnce() -> Result<Form, String>,
     delete_credential: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<ReviewedCleanupOutcome, String> {
     validate_oauth_cleanup_target(credential_id)?;
-    if attached_to_active_profile {
-        return Err("the credential is still attached to the active profile".into());
+    let saved = load_saved_profile()
+        .map_err(|error| format!("cannot verify saved credential ownership: {error}"))?;
+    if profile_references_oauth_credential(active_profile, credential_id)
+        || profile_references_oauth_credential(&saved.profile, credential_id)
+    {
+        let store = crate::core::StateStore::open_for_control(ledger_path)
+            .map_err(|error| format!("could not open cleanup ledger: {error}"))?;
+        store
+            .clear_oauth_cleanup_record(credential_id)
+            .map_err(|error| {
+                format!("could not clear attached credential cleanup record: {error}")
+            })?;
+        return Ok(ReviewedCleanupOutcome::Attached);
     }
     let store = crate::core::StateStore::open_for_control(ledger_path)
         .map_err(|error| format!("could not open cleanup ledger: {error}"))?;
+    if store
+        .oauth_cleanup_phase(credential_id)
+        .map_err(|error| format!("could not verify pending cleanup record: {error}"))?
+        .as_deref()
+        != Some("cleanup_required")
+    {
+        return Ok(ReviewedCleanupOutcome::StaleRecord);
+    }
     if store
         .oauth_credential_is_referenced_by_queue(credential_id)
         .map_err(|error| format!("could not verify active-workspace mailbox references: {error}"))?
@@ -171,13 +191,11 @@ fn remove_reviewed_oauth_credential(
             "the credential is still referenced by a mailbox in the active workspace".into(),
         );
     }
-    store
-        .set_oauth_cleanup_phase(credential_id, "cleanup_required")
-        .map_err(|error| format!("could not persist cleanup state: {error}"))?;
     delete_credential(credential_id)?;
     store
         .clear_oauth_cleanup_record(credential_id)
-        .map_err(|error| format!("credential was deleted but cleanup record remains: {error}"))
+        .map_err(|error| format!("credential was deleted but cleanup record remains: {error}"))?;
+    Ok(ReviewedCleanupOutcome::Deleted)
 }
 
 fn validate_oauth_cleanup_target(credential_id: &str) -> Result<(), String> {
@@ -188,6 +206,38 @@ fn validate_oauth_cleanup_target(credential_id: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewedCleanupOutcome {
+    Deleted,
+    Attached,
+    StaleRecord,
+}
+
+fn profile_references_oauth_credential(
+    profile: &crate::migration_plan::Profile,
+    credential_id: &str,
+) -> bool {
+    [
+        profile.source_oauth_refresh_credential_id.trim(),
+        profile.destination_oauth_refresh_credential_id.trim(),
+    ]
+    .contains(&credential_id)
+}
+
+fn forget_attached_oauth_cleanup_reviews(
+    review_ids: &mut Vec<String>,
+    confirmation: &mut Option<String>,
+    attached_ids: &[String],
+) {
+    review_ids.retain(|review_id| !attached_ids.contains(review_id));
+    if confirmation
+        .as_ref()
+        .is_some_and(|id| attached_ids.contains(id))
+    {
+        *confirmation = None;
+    }
 }
 
 fn deliver_oauth_persistence_result(
@@ -218,104 +268,108 @@ impl App {
     ) {
         let language = self.language;
         let local_dovecot = !source && dovecot;
-        crate::ui::card(ui, |ui| {
-            let title = if source {
-                language.message("ui.source-account")
-            } else if local_dovecot {
-                language.text("Local Dovecot destination")
-            } else {
-                language.text("Destination account")
-            };
-            ui.label(
-                RichText::new(title)
-                    .size(16.0)
-                    .strong()
-                    .family(crate::ui::fonts::semibold())
-                    .color(color),
-            );
-            if local_dovecot {
-                ui.label(
-                    RichText::new(language.message("ui.local-dovecot-account"))
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
-                );
-            } else {
-                self.provider_picker(ui, source);
-            }
-            let preset = self.effective_provider(source);
-            let fixed_endpoint = !local_dovecot
-                && !matches!(
-                    preset,
-                    crate::ProviderPreset::GenericImap | crate::ProviderPreset::CpanelDovecot
-                );
-            let profile = &mut self.form.profile;
-            let (host, user) = if source {
-                (&mut profile.source_host, &mut profile.source_user)
-            } else {
-                (&mut profile.destination_host, &mut profile.destination_user)
-            };
-            // The address comes first: typing it offers the server settings
-            // below. "Required" errors wait until a field has been used, so
-            // a fresh plan does not open covered in red.
-            let touched = &mut self.account_fields_touched[usize::from(!source)];
-            let user_response = crate::ui::form_row(ui, language.message("ui.user"), |ui| {
-                ui.add(
-                    crate::ui::field(user)
-                        .hint_text(language.message("ui.user-hint"))
-                        .desired_width(f32::INFINITY),
-                )
-            });
-            if source && self.focus_source_user_after_navigation {
-                user_response.request_focus();
-                self.focus_source_user_after_navigation = false;
-            }
-            touched[0] |= user_response.changed() || user_response.lost_focus();
-            inline_field_error(ui, language, language.message("ui.user"), user, touched[0]);
-            let mut identity_changed = user_response.changed();
-            if fixed_endpoint {
-                // Provider presets own the endpoint; it remains editable
-                // under Advanced connection settings.
-                ui.label(
-                    RichText::new(format!("{} · {}", language.message("ui.server"), host))
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
-                );
-            } else {
-                let host_response = crate::ui::form_row(ui, language.message("ui.server"), |ui| {
-                    ui.add(crate::ui::field(host).desired_width(f32::INFINITY))
-                });
-                identity_changed |= host_response.changed();
-                touched[1] |= host_response.changed() || host_response.lost_focus();
-                inline_field_error(
-                    ui,
-                    language,
-                    language.message("ui.server"),
-                    host,
-                    touched[1],
-                );
-            }
-            let suggest_endpoint = !local_dovecot && !fixed_endpoint && host.trim().is_empty();
-            if identity_changed {
-                self.forget_account_credentials(source);
-            }
-            if !local_dovecot {
-                self.render_endpoint_review(ui, source);
-            }
-            if suggest_endpoint {
-                let selected = if source {
-                    self.source_provider
+        let account_editable = !self.oauth_cleanup_active();
+        ui.add_enabled_ui(account_editable, |ui| {
+            crate::ui::card(ui, |ui| {
+                let title = if source {
+                    language.message("ui.source-account")
+                } else if local_dovecot {
+                    language.text("Local Dovecot destination")
                 } else {
-                    self.destination_provider
+                    language.text("Destination account")
                 };
-                self.endpoint_suggestion(ui, source, selected);
-            }
-            if !local_dovecot {
-                self.render_username_suggestion(ui, source);
-            }
-            if !local_dovecot {
-                ui.add_space(6.0);
-                self.account_sign_in(ui, source, preset);
-            }
+                ui.label(
+                    RichText::new(title)
+                        .size(16.0)
+                        .strong()
+                        .family(crate::ui::fonts::semibold())
+                        .color(color),
+                );
+                if local_dovecot {
+                    ui.label(
+                        RichText::new(language.message("ui.local-dovecot-account"))
+                            .size(12.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                } else {
+                    self.provider_picker(ui, source);
+                }
+                let preset = self.effective_provider(source);
+                let fixed_endpoint = !local_dovecot
+                    && !matches!(
+                        preset,
+                        crate::ProviderPreset::GenericImap | crate::ProviderPreset::CpanelDovecot
+                    );
+                let profile = &mut self.form.profile;
+                let (host, user) = if source {
+                    (&mut profile.source_host, &mut profile.source_user)
+                } else {
+                    (&mut profile.destination_host, &mut profile.destination_user)
+                };
+                // The address comes first: typing it offers the server settings
+                // below. "Required" errors wait until a field has been used, so
+                // a fresh plan does not open covered in red.
+                let touched = &mut self.account_fields_touched[usize::from(!source)];
+                let user_response = crate::ui::form_row(ui, language.message("ui.user"), |ui| {
+                    ui.add(
+                        crate::ui::field(user)
+                            .hint_text(language.message("ui.user-hint"))
+                            .desired_width(f32::INFINITY),
+                    )
+                });
+                if source && self.focus_source_user_after_navigation {
+                    user_response.request_focus();
+                    self.focus_source_user_after_navigation = false;
+                }
+                touched[0] |= user_response.changed() || user_response.lost_focus();
+                inline_field_error(ui, language, language.message("ui.user"), user, touched[0]);
+                let mut identity_changed = user_response.changed();
+                if fixed_endpoint {
+                    // Provider presets own the endpoint; it remains editable
+                    // under Advanced connection settings.
+                    ui.label(
+                        RichText::new(format!("{} · {}", language.message("ui.server"), host))
+                            .size(12.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                } else {
+                    let host_response =
+                        crate::ui::form_row(ui, language.message("ui.server"), |ui| {
+                            ui.add(crate::ui::field(host).desired_width(f32::INFINITY))
+                        });
+                    identity_changed |= host_response.changed();
+                    touched[1] |= host_response.changed() || host_response.lost_focus();
+                    inline_field_error(
+                        ui,
+                        language,
+                        language.message("ui.server"),
+                        host,
+                        touched[1],
+                    );
+                }
+                let suggest_endpoint = !local_dovecot && !fixed_endpoint && host.trim().is_empty();
+                if identity_changed {
+                    self.forget_account_credentials(source);
+                }
+                if !local_dovecot {
+                    self.render_endpoint_review(ui, source);
+                }
+                if suggest_endpoint {
+                    let selected = if source {
+                        self.source_provider
+                    } else {
+                        self.destination_provider
+                    };
+                    self.endpoint_suggestion(ui, source, selected);
+                }
+                if !local_dovecot {
+                    self.render_username_suggestion(ui, source);
+                }
+                if !local_dovecot {
+                    ui.add_space(6.0);
+                    self.account_sign_in(ui, source, preset);
+                }
+            })
         });
     }
 
@@ -1870,6 +1924,7 @@ impl App {
                 );
                 ui.add_space(8.0);
                 let editable = !self.running()
+                    && !self.oauth_cleanup_active()
                     && self.manual_oauth_refresh_receiver.is_none()
                     && self.oauth_authorization_receiver.is_none()
                     && !self.keyring_operation_pending();
@@ -1934,8 +1989,8 @@ impl App {
                 self.oauth_cleanup_review_section(ui);
                 ui.separator();
                 self.oauth_refresh_section(ui, editable);
-            })
- });
+            });
+            });
         self.keyring_open = open;
         self.oauth_cleanup_confirmation_dialog(ctx);
     }
@@ -1972,16 +2027,10 @@ impl App {
         let Some(credential_id) = self.oauth_cleanup_confirmation.clone() else {
             return;
         };
-        let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
-        crate::ui::dialog_window(
-            ctx,
-            self.language.message("ui.oauth-cleanup-review-title"),
-            520.0,
-        )
-        .open(&mut open)
-        .show(ctx, |ui| {
+        egui::Modal::new(egui::Id::new("oauth_cleanup_confirmation")).show(ctx, |ui| {
+            ui.set_min_width(520.0);
             crate::ui::dialog_body(ui, |ui| {
                 ui.label(
                     RichText::new(
@@ -2009,20 +2058,20 @@ impl App {
         if confirm {
             self.oauth_cleanup_confirmation = None;
             self.start_reviewed_oauth_cleanup(credential_id);
-        } else if cancel || !open {
+        } else if cancel {
             self.oauth_cleanup_confirmation = None;
         }
     }
 
     fn start_reviewed_oauth_cleanup(&mut self, credential_id: String) {
-        let attached = [
-            self.form.profile.source_oauth_refresh_credential_id.trim(),
-            self.form
-                .profile
-                .destination_oauth_refresh_credential_id
-                .trim(),
-        ]
-        .contains(&credential_id.as_str());
+        if !self.workspace_switch_allowed() {
+            self.set_status(
+                self.language
+                    .text("OAuth cleanup cannot start while another operation is active."),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         let Some(ledger_path) = self
             .state_path
             .clone()
@@ -2036,6 +2085,7 @@ impl App {
         };
         let report = self.oauth_cleanup_sender.clone();
         let activity = self.oauth_cleanup_activity.clone();
+        let active_profile = self.form.profile.clone();
         let spawn_failure_credential_id = credential_id.clone();
         let worker = crate::ui::spawn_oauth_cleanup_worker(
             "mailswiftsync-oauth-cleanup-review",
@@ -2043,10 +2093,11 @@ impl App {
             move || match remove_reviewed_oauth_credential(
                 &ledger_path,
                 &credential_id,
-                attached,
+                &active_profile,
+                crate::migration_plan::Form::load,
                 crate::oauth_authorize::delete_generated_oauth_refresh_credential,
             ) {
-                Ok(()) => crate::ui::report_oauth_cleanup_resolved(
+                Ok(ReviewedCleanupOutcome::Deleted) => crate::ui::report_oauth_cleanup_resolved(
                     &report,
                     &activity,
                     credential_id.clone(),
@@ -2054,6 +2105,16 @@ impl App {
                         "OAuth credential {credential_id} was removed from the keyring and its cleanup record was cleared."
                     ),
                 ),
+                Ok(ReviewedCleanupOutcome::Attached | ReviewedCleanupOutcome::StaleRecord) => {
+                    crate::ui::report_oauth_cleanup_resolved(
+                        &report,
+                        &activity,
+                        credential_id.clone(),
+                        format!(
+                            "OAuth credential {credential_id} is attached or its cleanup record was already cleared; no keyring deletion was performed."
+                        ),
+                    )
+                }
                 Err(error) => crate::ui::report_oauth_cleanup_review(
                     &report,
                     &activity,
@@ -2378,6 +2439,13 @@ impl App {
     }
 
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
+        if self.oauth_cleanup_active() || !self.workspace_switch_allowed() {
+            self.set_status(
+                "Wait for active account work to finish before starting OAuth authorization.",
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if !self.persistence_available || self.state_path.is_none() {
             self.set_status(
                 self.language.message("ui.oauth-workspace-required"),
@@ -2863,21 +2931,36 @@ impl App {
         }
     }
 
-    pub(crate) fn clear_saved_oauth_cleanup_records(&self) -> Result<(), String> {
-        for credential_id in [
+    pub(crate) fn clear_saved_oauth_cleanup_records(&mut self) -> Result<(), String> {
+        let attached_ids: Vec<String> = [
             self.form.profile.source_oauth_refresh_credential_id.trim(),
             self.form
                 .profile
                 .destination_oauth_refresh_credential_id
                 .trim(),
-        ] {
-            if crate::oauth_authorize::is_generated_refresh_credential_id(credential_id) {
-                self.store
-                    .clear_oauth_cleanup_record(credential_id)
-                    .map_err(|error| error.to_string())?;
+        ]
+        .iter()
+        .filter(|credential_id| {
+            crate::oauth_authorize::is_generated_refresh_credential_id(credential_id)
+        })
+        .map(|credential_id| (*credential_id).to_owned())
+        .collect();
+        let mut errors = Vec::new();
+        for credential_id in &attached_ids {
+            if let Err(error) = self.store.clear_oauth_cleanup_record(credential_id) {
+                errors.push(format!("{credential_id}: {error}"));
             }
         }
-        Ok(())
+        forget_attached_oauth_cleanup_reviews(
+            &mut self.oauth_cleanup_review_ids,
+            &mut self.oauth_cleanup_confirmation,
+            &attached_ids,
+        );
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     fn publish_oauth_authorization(
@@ -3028,6 +3111,13 @@ impl App {
     }
 
     fn run_manual_oauth_refresh(&mut self, source: bool) {
+        if self.oauth_cleanup_active() || !self.workspace_switch_allowed() {
+            self.set_status(
+                "Wait for active account work to finish before refreshing OAuth credentials.",
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if self.manual_oauth_refresh_receiver.is_some() {
             return;
         }
@@ -3554,23 +3644,144 @@ mod tests {
             .unwrap();
 
         let mut delete_called = false;
-        let attached = remove_reviewed_oauth_credential(&path, &credential_id, true, |_| {
-            delete_called = true;
-            Ok(())
-        });
-        assert!(attached.unwrap_err().contains("still attached"));
+        let active = Form::default();
+        let mut attached_form = Form::default();
+        attached_form.profile.source_oauth_refresh_credential_id = credential_id.clone();
+        let attached = remove_reviewed_oauth_credential(
+            &path,
+            &credential_id,
+            &active.profile,
+            || Ok(attached_form),
+            |_| {
+                delete_called = true;
+                Ok(())
+            },
+        );
+        assert_eq!(attached.unwrap(), super::ReviewedCleanupOutcome::Attached);
         assert!(!delete_called);
-        assert_eq!(store.pending_oauth_cleanup().unwrap().len(), 1);
+        assert!(store.pending_oauth_cleanup().unwrap().is_empty());
 
-        remove_reviewed_oauth_credential(&path, &credential_id, false, |id| {
-            assert_eq!(id, credential_id);
-            delete_called = true;
-            Ok(())
-        })
+        store
+            .set_oauth_cleanup_phase(&credential_id, "cleanup_required")
+            .unwrap();
+
+        remove_reviewed_oauth_credential(
+            &path,
+            &credential_id,
+            &active.profile,
+            || Ok(active.clone()),
+            |id| {
+                assert_eq!(id, credential_id);
+                delete_called = true;
+                Ok(())
+            },
+        )
         .unwrap();
         assert!(delete_called);
         assert!(store.pending_oauth_cleanup().unwrap().is_empty());
         drop(store);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn reviewed_cleanup_rejects_unreadable_saved_profile_and_cleared_record_without_deleting() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-oauth-stale-review-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let id = format!("mailswiftsync-source-test-{}", uuid::Uuid::new_v4());
+        store
+            .set_oauth_cleanup_phase(&id, "cleanup_required")
+            .unwrap();
+        let active = Form::default();
+        let mut calls = 0;
+        let failed_read = remove_reviewed_oauth_credential(
+            &path,
+            &id,
+            &active.profile,
+            || Err("malformed profile".into()),
+            |_| {
+                calls += 1;
+                Ok(())
+            },
+        );
+        assert!(
+            failed_read
+                .unwrap_err()
+                .contains("cannot verify saved credential ownership")
+        );
+        store.clear_oauth_cleanup_record(&id).unwrap();
+        let stale = remove_reviewed_oauth_credential(
+            &path,
+            &id,
+            &active.profile,
+            || Ok(active.clone()),
+            |_| {
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(stale, super::ReviewedCleanupOutcome::StaleRecord);
+        assert_eq!(calls, 0);
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn saved_profile_reference_blocks_cleanup_even_when_active_form_differs() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-oauth-saved-owner-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("state.db");
+        let store = crate::core::StateStore::open(&path).unwrap();
+        let id = format!("mailswiftsync-source-test-{}", uuid::Uuid::new_v4());
+        store
+            .set_oauth_cleanup_phase(&id, "cleanup_required")
+            .unwrap();
+        let active = Form::default();
+        let mut saved = Form::default();
+        saved.profile.destination_oauth_refresh_credential_id = id.clone();
+        let mut calls = 0;
+        let result = remove_reviewed_oauth_credential(
+            &path,
+            &id,
+            &active.profile,
+            || Ok(saved),
+            |_| {
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, super::ReviewedCleanupOutcome::Attached);
+        assert_eq!(calls, 0);
+        assert!(store.pending_oauth_cleanup().unwrap().is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn saving_attached_oauth_credential_removes_stale_review_and_confirmation() {
+        let attached = "mailswiftsync-source-test-123".to_owned();
+        let mut reviews = vec![
+            attached.clone(),
+            "mailswiftsync-destination-test-456".into(),
+        ];
+        let mut confirmation = Some(attached.clone());
+        super::forget_attached_oauth_cleanup_reviews(
+            &mut reviews,
+            &mut confirmation,
+            std::slice::from_ref(&attached),
+        );
+        assert_eq!(reviews, vec!["mailswiftsync-destination-test-456"]);
+        assert!(confirmation.is_none());
     }
 }

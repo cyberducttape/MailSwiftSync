@@ -179,6 +179,25 @@ pub(crate) fn acquire_oauth_refresh_lock(
         .map_err(|error| format!("could not coordinate OAuth refresh: {error}"))
 }
 
+/// Delete one generated keyring credential while excluding refresh-token
+/// rotation, then reconcile every recovery copy tied to that generated ID.
+/// The caller clears the workspace cleanup ledger only after this succeeds.
+pub(crate) fn delete_generated_oauth_credential_in(
+    keyring_id: &str,
+    lock_directory: &std::path::Path,
+    recovery_directory: &std::path::Path,
+    delete_keyring: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _lock =
+        acquire_oauth_refresh_lock_in(lock_directory, keyring_id, OAUTH_REFRESH_LOCK_TIMEOUT)?;
+    delete_keyring()?;
+    let recovery_path = oauth_refresh_recovery_path(recovery_directory, keyring_id);
+    clear_oauth_refresh_recovery(&recovery_path)?;
+    crate::oauth_refresh::clear_refresh_recovery(&format!("source:{keyring_id}"))?;
+    crate::oauth_refresh::clear_refresh_recovery(&format!("destination:{keyring_id}"))?;
+    Ok(())
+}
+
 pub(crate) struct PendingOAuthRefreshRecovery {
     previous_config_fingerprint: PreviousOAuthConfigFingerprint,
     pub(crate) rotated_config: crate::oauth_refresh::OAuthRefreshConfig,
@@ -446,6 +465,31 @@ mod fingerprint_tests {
         assert_eq!(recovered.refresh_token.as_str(), "rotated-refresh-token");
         assert!(!recovery_path.exists());
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn generated_credential_deletion_clears_its_durable_recovery_under_lock() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-oauth-delete-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let locks = directory.join("locks");
+        let recoveries = directory.join("recoveries");
+        std::fs::create_dir_all(&locks).unwrap();
+        std::fs::create_dir_all(&recoveries).unwrap();
+        let id = format!("mailswiftsync-source-test-{}", uuid::Uuid::new_v4());
+        let recovery = oauth_refresh_recovery_path(&recoveries, &id);
+        std::fs::write(&recovery, b"protected recovery fixture").unwrap();
+        let mut deleted = false;
+        delete_generated_oauth_credential_in(&id, &locks, &recoveries, || {
+            assert!(oauth_refresh_lock_path(&locks, &id).exists());
+            deleted = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(deleted);
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
 
