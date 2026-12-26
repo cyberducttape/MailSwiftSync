@@ -1595,10 +1595,35 @@ impl App {
         let Some(review) = self.current_endpoint_review(source) else {
             return;
         };
-        self.endpoint_reviews[usize::from(!source)] = None;
         if use_change {
             self.apply_endpoint_change(source, review.change);
+        } else if let EndpointChange::Discovered {
+            found,
+            project_id,
+            address,
+            ..
+        } = review.change
+        {
+            let current_user = if source {
+                self.form.profile.source_user.trim()
+            } else {
+                self.form.profile.destination_user.trim()
+            };
+            if let Some(suggested_username) = found.username.filter(|suggestion| {
+                !suggestion.trim().is_empty() && !suggestion.eq_ignore_ascii_case(current_user)
+            }) {
+                let index = usize::from(!source);
+                self.autoconfig_username_suggestions[index] =
+                    Some(crate::ui::app_state::UsernameSuggestion {
+                        account_generation: self.account_generations[index],
+                        account_fingerprint: self.autoconfig_account_fingerprint(source),
+                        project_id,
+                        original_address: address,
+                        suggested_username,
+                    });
+            }
         }
+        self.endpoint_reviews[usize::from(!source)] = None;
     }
 
     /// Show a held change and let the person use or keep it. It disappears
