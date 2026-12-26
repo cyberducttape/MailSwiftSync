@@ -42,6 +42,44 @@ fn oauth_cleanup_records_persist_only_generated_reference_and_recovery_phase() {
 }
 
 #[test]
+fn oauth_cleanup_detects_references_in_durable_mailbox_overrides() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("OAuth cleanup reference", "source", "destination")
+        .unwrap();
+    let credential_id = format!(
+        "mailswiftsync-source-alice@example.org-{}",
+        uuid::Uuid::new_v4()
+    );
+    let uuid_suffix = &credential_id[credential_id.len() - 36..];
+    let row_overrides = format!(
+        "source_oauth_refresh_credential_id = \"mailswiftsync-source-alice@example.org-{uuid_suffix}\""
+    );
+    store
+        .connection
+        .execute(
+            "INSERT INTO mailbox_jobs(id,project_id,source_mailbox,destination_mailbox,destination_identity,state,row_overrides) VALUES(?1,?2,'alice@example.org','alice@example.net','alice@example.net','queued',?3)",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), project.id, row_overrides],
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .oauth_credential_is_referenced_by_queue(&credential_id)
+            .unwrap()
+    );
+    let unrelated = format!(
+        "mailswiftsync-source-bob@example.org-{}",
+        uuid::Uuid::new_v4()
+    );
+    assert!(
+        !store
+            .oauth_credential_is_referenced_by_queue(&unrelated)
+            .unwrap()
+    );
+}
+
+#[test]
 fn mailbox_state_wire_values_and_policy_are_centralized() {
     let states = [
         MailboxState::Queued,

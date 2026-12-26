@@ -514,9 +514,24 @@ impl App {
                                     }
                                 };
                             for (credential_id, phase) in records {
+                                let durably_referenced = if profile_available {
+                                    match cleanup_store
+                                        .oauth_credential_is_referenced_by_queue(&credential_id)
+                                    {
+                                        Ok(referenced) => referenced,
+                                        Err(error) => {
+                                            report(format!(
+                                                "OAuth credential {credential_id} cleanup was deferred because durable mailbox references could not be checked: {error}"
+                                            ));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
                                 match oauth_cleanup_recovery_disposition(
                                     profile_available,
-                                    attached.contains(&credential_id),
+                                    attached.contains(&credential_id) || durably_referenced,
                                     &phase,
                                 ) {
                                     OAuthCleanupRecoveryDisposition::Keep => {

@@ -230,6 +230,31 @@ impl StateStore {
         Ok(())
     }
 
+    /// Durable mailbox plans may own OAuth IDs independently of the currently
+    /// loaded profile. Their TOML row overrides can escape characters from
+    /// the mailbox name, so search for the generated UUID suffix, which is
+    /// always preserved literally and uniquely identifies this credential.
+    pub(crate) fn oauth_credential_is_referenced_by_queue(
+        &self,
+        credential_id: &str,
+    ) -> rusqlite::Result<bool> {
+        if !valid_generated_oauth_keyring_id(credential_id) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let uuid_start = credential_id
+            .len()
+            .checked_sub(36)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        let uuid_suffix = credential_id
+            .get(uuid_start..)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailbox_jobs m LEFT JOIN batch_plans p ON p.id=m.batch_plan_id WHERE instr(COALESCE(m.row_overrides,''),?1)>0 OR instr(COALESCE(m.config,p.config,''),?1)>0)",
+            [uuid_suffix],
+            |row| row.get(0),
+        )
+    }
+
     /// Give every mailbox of a project one completed child run, as a
     /// 100k-row batch has after a pass. Scale benchmarks
     /// need this: presented queue states depend on each row's runs.
