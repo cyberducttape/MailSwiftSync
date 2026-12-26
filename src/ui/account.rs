@@ -1932,7 +1932,7 @@ impl App {
         if !durable_oauth_ready {
             ui.colored_label(
                 self.theme_colors().warning,
-                "Choose or repair a writable workspace before connecting an OAuth account.",
+                self.language.message("ui.oauth-workspace-required"),
             );
             if ui
                 .button(self.language.message("ui.workspace-choose-folder"))
@@ -2218,7 +2218,7 @@ impl App {
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
         if !self.persistence_available || self.state_path.is_none() {
             self.set_status(
-                "Choose or repair a writable workspace before connecting an OAuth account.",
+                self.language.message("ui.oauth-workspace-required"),
                 StatusSeverity::Warning,
             );
             return;

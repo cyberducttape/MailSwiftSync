@@ -440,14 +440,10 @@ impl App {
                 let modal_heading = ui.heading(self.language.message("ui.migration-still-running"));
 crate::ui::name_modal(ui, &modal_heading);
                 if self.running() {
-                if self.running() {
                     ui.label(self.language.message("ui.this-desktop-owns-the-migration-controller-closing-the-window-will-interrup-27f78da0f7"));
                     ui.label(self.language.message("ui.to-stop-safely-use-stop-migration-in-activity-and-wait-for-the-run-to-finis-e79da693d4"));
                 } else {
-                    ui.label("OAuth credential cleanup is still using the workspace or keyring. Keep the window open until it finishes.");
-                }
-                } else {
-                    ui.label("OAuth credential cleanup is still using the workspace or keyring. Keep the window open until it finishes.");
+                    ui.label(self.language.message("ui.oauth-cleanup-active-close-warning"));
                 }
                 ui.horizontal(|ui| {
                     let stay = ui.button(self.language.message("ui.keep-window-open"));
