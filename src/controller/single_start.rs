@@ -23,6 +23,13 @@ impl App {
     }
 
     fn start_attempt(&mut self) {
+        if self.oauth_cleanup_active() {
+            self.set_status(
+                "Wait for OAuth credential cleanup to finish before starting a migration.",
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         let mailbox_identity_ack_required =
             crate::controller::mailbox_identity_acknowledgement_required(
                 &self.form.profile.source_host,

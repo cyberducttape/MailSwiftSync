@@ -1076,6 +1076,12 @@ impl App {
         self.receiver.is_some() || self.batch_admission_receiver.is_some()
     }
 
+    pub(crate) fn oauth_cleanup_active(&self) -> bool {
+        self.oauth_cleanup_activity
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
+    }
+
     /// Whether the workspace can be replaced now without losing work.
     ///
     /// Replacing it drops this application state, and with it every result
@@ -1097,10 +1103,7 @@ impl App {
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
             || self.oauth_authorization_receiver.is_some()
-            || self
-                .oauth_cleanup_activity
-                .load(std::sync::atomic::Ordering::Acquire)
-                > 0
+            || self.oauth_cleanup_active()
             || self.start_credentials_receiver.is_some()
             || self.bulk_import_receiver.is_some())
     }

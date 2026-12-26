@@ -861,7 +861,10 @@ crate::ui::name_modal(ui, &modal_heading);
                             self.create_project();
                         }
                         if ui
-                            .button(self.language.message("ui.save-profile"))
+                            .add_enabled(
+                                self.workspace_switch_allowed(),
+                                egui::Button::new(self.language.message("ui.save-profile")),
+                            )
                             .clicked()
                         {
                             match self.form.save() {
@@ -1029,6 +1032,13 @@ crate::ui::name_modal(ui, &modal_heading);
     /// Kept separate from the account card so the two-column layout can put
     /// both sides' headers on one row even when the cards differ in height.
     fn connection_settings_section(&mut self, ui: &mut egui::Ui, source: bool, dovecot: bool) {
+        if self.oauth_cleanup_active() {
+            ui.label(
+                self.language
+                    .text("Connection settings are locked while OAuth cleanup is running."),
+            );
+            return;
+        }
         let language = self.language;
         let fixed_endpoint = (source || !dovecot)
             && !matches!(
