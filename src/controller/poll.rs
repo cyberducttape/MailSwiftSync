@@ -38,7 +38,24 @@ impl App {
         while let Ok(failure) = self.oauth_cleanup_receiver.try_recv() {
             self.oauth_cleanup_activity
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-            push_visible_output(&mut self.output, format!("WARNING: {}", failure.detail));
+            if let Some(credential_id) = failure.credential_id.as_ref() {
+                if failure.resolved {
+                    self.oauth_cleanup_review_ids
+                        .retain(|pending| pending != credential_id);
+                } else if !self
+                    .oauth_cleanup_review_ids
+                    .iter()
+                    .any(|pending| pending == credential_id)
+                {
+                    self.oauth_cleanup_review_ids.push(credential_id.clone());
+                }
+            }
+            let prefix = if failure.severity == crate::StatusSeverity::Success {
+                "INFO"
+            } else {
+                "WARNING"
+            };
+            push_visible_output(&mut self.output, format!("{prefix}: {}", failure.detail));
             latest_oauth_cleanup_notice = Some((failure.detail, failure.severity));
         }
         if let Some((detail, severity)) = latest_oauth_cleanup_notice {
@@ -1123,6 +1140,33 @@ mod tests {
             assert!(!app.background_work_pending());
             assert!(app.workspace_switch_allowed());
             assert!(app.status.text.contains("remains queued for review"));
+        });
+    }
+
+    #[test]
+    fn oauth_cleanup_review_is_delivered_and_removed_after_resolution() {
+        with_app(|app| {
+            let credential_id = format!("mailswiftsync-source-cleanup-{}", uuid::Uuid::new_v4());
+            crate::ui::report_oauth_cleanup_review(
+                &app.oauth_cleanup_sender,
+                &app.oauth_cleanup_activity,
+                credential_id.clone(),
+                "Credential needs operator review.".into(),
+            );
+            assert!(app.background_work_pending());
+            app.poll();
+            assert_eq!(app.oauth_cleanup_review_ids, vec![credential_id.clone()]);
+
+            crate::ui::report_oauth_cleanup_resolved(
+                &app.oauth_cleanup_sender,
+                &app.oauth_cleanup_activity,
+                credential_id,
+                "Credential was removed.".into(),
+            );
+            assert!(app.background_work_pending());
+            app.poll();
+            assert!(app.oauth_cleanup_review_ids.is_empty());
+            assert!(!app.background_work_pending());
         });
     }
 

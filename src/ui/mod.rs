@@ -49,12 +49,14 @@ pub(crate) use app_state::BatchAdmissionCancel;
 
 #[cfg(test)]
 pub(crate) use account::password_reveal_allowed;
-pub(crate) use app_state::OAuthCleanupWorkerActivity;
-pub(crate) use app_state::report_oauth_cleanup_failure;
+pub(crate) use app_state::spawn_oauth_cleanup_worker;
 pub(crate) use app_state::{App, OAuthAuthorizationMessage};
 #[cfg(test)]
 pub(crate) use app_state::{
     OAuthAuthorizationPersisted, OAuthAuthorizationResult, OAuthAuthorizationStage,
+};
+pub(crate) use app_state::{
+    report_oauth_cleanup_failure, report_oauth_cleanup_resolved, report_oauth_cleanup_review,
 };
 pub(crate) use batch_queue::mailbox_import_available;
 pub(crate) use bootstrap_failure::StartupShell;

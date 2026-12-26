@@ -108,6 +108,8 @@ pub(crate) enum OAuthAuthorizationMessage {
 pub(crate) struct OAuthCleanupFailure {
     pub(crate) detail: String,
     pub(crate) severity: StatusSeverity,
+    pub(crate) credential_id: Option<String>,
+    pub(crate) resolved: bool,
 }
 
 /// Keeps the UI polling while cleanup runs and tracks diagnostics until they
@@ -127,6 +129,22 @@ impl Drop for OAuthCleanupWorkerActivity {
     }
 }
 
+/// Reserve cleanup activity before spawning so a workspace switch cannot slip
+/// between `spawn()` and the worker's first instruction.
+pub(crate) fn spawn_oauth_cleanup_worker(
+    name: &str,
+    activity: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    task: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let activity_guard = OAuthCleanupWorkerActivity::new(activity);
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _activity = activity_guard;
+            task();
+        })
+}
+
 pub(crate) fn report_oauth_cleanup_failure(
     sender: &std::sync::mpsc::Sender<OAuthCleanupFailure>,
     activity: &std::sync::atomic::AtomicUsize,
@@ -137,6 +155,48 @@ pub(crate) fn report_oauth_cleanup_failure(
         .send(OAuthCleanupFailure {
             detail,
             severity: StatusSeverity::Warning,
+            credential_id: None,
+            resolved: false,
+        })
+        .is_err()
+    {
+        activity.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn report_oauth_cleanup_review(
+    sender: &std::sync::mpsc::Sender<OAuthCleanupFailure>,
+    activity: &std::sync::atomic::AtomicUsize,
+    credential_id: String,
+    detail: String,
+) {
+    activity.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if sender
+        .send(OAuthCleanupFailure {
+            detail,
+            severity: StatusSeverity::Warning,
+            credential_id: Some(credential_id),
+            resolved: false,
+        })
+        .is_err()
+    {
+        activity.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn report_oauth_cleanup_resolved(
+    sender: &std::sync::mpsc::Sender<OAuthCleanupFailure>,
+    activity: &std::sync::atomic::AtomicUsize,
+    credential_id: String,
+    detail: String,
+) {
+    activity.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if sender
+        .send(OAuthCleanupFailure {
+            detail,
+            severity: StatusSeverity::Success,
+            credential_id: Some(credential_id),
+            resolved: true,
         })
         .is_err()
     {
@@ -378,6 +438,8 @@ pub(crate) struct App {
     pub(crate) oauth_cleanup_receiver: std::sync::mpsc::Receiver<OAuthCleanupFailure>,
     pub(crate) oauth_cleanup_activity: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) oauth_cleanup_workers: Vec<std::thread::JoinHandle<()>>,
+    pub(crate) oauth_cleanup_review_ids: Vec<String>,
+    pub(crate) oauth_cleanup_confirmation: Option<String>,
     pub(crate) oauth_authorization_provider: String,
     pub(crate) oauth_authorization_tenant: String,
     pub(crate) oauth_authorization_client_id: String,
@@ -1267,3 +1329,36 @@ pub(crate) type AutoconfigLookup = (
     String,
     Result<crate::mail_autoconfig::DiscoveredImap, String>,
 );
+
+#[cfg(test)]
+mod oauth_cleanup_worker_tests {
+    use super::spawn_oauth_cleanup_worker;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    #[test]
+    fn cleanup_activity_is_reserved_before_worker_starts_and_released_after_join() {
+        let activity = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let worker = spawn_oauth_cleanup_worker(
+            "oauth-cleanup-lifecycle-test",
+            Arc::clone(&activity),
+            move || {
+                started_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+            },
+        )
+        .unwrap();
+
+        assert_eq!(activity.load(Ordering::Acquire), 1);
+        started_rx.recv().unwrap();
+        assert_eq!(activity.load(Ordering::Acquire), 1);
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(activity.load(Ordering::Acquire), 0);
+    }
+}

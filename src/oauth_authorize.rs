@@ -694,6 +694,28 @@ pub(crate) fn store_refresh_config(
     Ok(())
 }
 
+/// Delete a generated OAuth credential only after an operator has confirmed
+/// that other workspaces and backups do not reference it. Callers must also
+/// verify that the active workspace does not reference the credential.
+pub(crate) fn delete_generated_oauth_refresh_credential(keyring_id: &str) -> Result<(), String> {
+    validate_keyring_id(keyring_id)?;
+    if !is_generated_refresh_credential_id(keyring_id) {
+        return Err("refusing to delete an operator-managed OAuth credential".into());
+    }
+    let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
+        .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => {
+            return Err(format!(
+                "Could not remove the OAuth credential from the OS keyring: {error}"
+            ));
+        }
+    }
+    crate::migration_plan::forget_oauth_identity(keyring_id);
+    Ok(())
+}
+
 pub(crate) fn validate_keyring_id(id: &str) -> Result<(), String> {
     if id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
         return Err("the keyring ID must be 1-256 characters without control characters".into());

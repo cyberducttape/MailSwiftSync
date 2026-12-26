@@ -1,4 +1,5 @@
 mod credential_identity;
+pub(crate) use credential_identity::forget_oauth_identity;
 mod profile;
 pub(crate) use profile::DestinationMutationPolicy;
 mod engine_command;
