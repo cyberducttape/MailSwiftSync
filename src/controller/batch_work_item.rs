@@ -73,6 +73,13 @@ fn classify_sided_failure(
     ClassifiedFailure::attributed(error, vec![side], |side| form.endpoint_provider(side))
 }
 
+fn mail_side_label(side: crate::imap_probe::MailSide) -> &'static str {
+    match side {
+        crate::imap_probe::MailSide::Source => "source",
+        crate::imap_probe::MailSide::Destination => "destination",
+    }
+}
+
 /// Redact one mailbox's secrets from controller-generated text. Errors can
 /// carry upstream content (provider responses, OAuth `error_description`),
 /// so nothing leaves a batch worker for the journal, the ledger, or stderr
@@ -493,6 +500,31 @@ fn refresh_worker_credentials(
 /// into authentication if cancellation arrived while a bounded OAuth request
 /// was in flight. The HTTP exchange itself has a finite request deadline; this
 /// boundary prevents its completion from launching work after cancellation.
+enum CancellablePreparation<T, E> {
+    Ready(T),
+    Failed(E),
+    Cancelled { failure: Option<E> },
+}
+
+fn run_cancellable_preparation<T, E>(
+    cancel: &AtomicBool,
+    prepare: impl FnOnce() -> Result<T, E>,
+) -> CancellablePreparation<T, E> {
+    if cancel.load(Ordering::Acquire) {
+        return CancellablePreparation::Cancelled { failure: None };
+    }
+    let result = prepare();
+    if cancel.load(Ordering::Acquire) {
+        return CancellablePreparation::Cancelled {
+            failure: result.err(),
+        };
+    }
+    match result {
+        Ok(value) => CancellablePreparation::Ready(value),
+        Err(error) => CancellablePreparation::Failed(error),
+    }
+}
+
 fn refresh_credentials_before_auth(
     form: &mut crate::migration_plan::Form,
     locks: &OAuthRefreshLocks,
@@ -501,16 +533,13 @@ fn refresh_credentials_before_auth(
         &mut crate::migration_plan::Form,
         &OAuthRefreshLocks,
     ) -> Result<(), CredentialRefreshFailure>,
-) -> Result<bool, CredentialRefreshFailure> {
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(false);
-    }
-    refresh(form, locks)?;
-    Ok(!cancel.load(Ordering::Relaxed))
+) -> CancellablePreparation<(), CredentialRefreshFailure> {
+    run_cancellable_preparation(cancel, || refresh(form, locks))
 }
 
 enum BatchClaimError {
     Rejected(String),
+    Cancelled,
     /// The project is on hold; the mailbox stays as it is.
     Held(String),
     ControllerUnavailable,
@@ -528,12 +557,11 @@ fn claim_batch_job(
     cancel: &AtomicBool,
 ) -> Result<(), BatchClaimError> {
     // Cancellation before dispatch must not create a durable claim. Once the
-    // request is sent, however, always consume the reducer's acknowledgement:
-    // returning early could report rejection after the claim committed.
-    if cancel.load(Ordering::Relaxed) {
-        return Err(BatchClaimError::Rejected(
-            "cancelled by operator before durable claim".to_owned(),
-        ));
+    // request is sent, always consume the reducer's acknowledgement before
+    // settling cancellation: returning early could leave a committed claim
+    // without an execution owner.
+    if cancel.load(Ordering::Acquire) {
+        return Err(BatchClaimError::Cancelled);
     }
     let (reply, response) = mpsc::sync_channel(1);
     tx.send(Event::ClaimBatch {
@@ -547,7 +575,13 @@ fn claim_batch_job(
 
     loop {
         match response.recv_timeout(Duration::from_millis(100)) {
+            Ok(Ok(())) if cancel.load(Ordering::Acquire) => {
+                return Err(BatchClaimError::Cancelled);
+            }
             Ok(Ok(())) => return Ok(()),
+            Ok(Err(_)) if cancel.load(Ordering::Acquire) => {
+                return Err(BatchClaimError::Cancelled);
+            }
             Ok(Err(crate::controller::ClaimRefusal::Held(reason))) => {
                 return Err(BatchClaimError::Held(reason));
             }
@@ -1086,17 +1120,6 @@ impl BatchAttemptRunner {
             self.cancel_waiting(task);
             return AttemptOutcome::Finished;
         }
-        // Dry-run jobs still need configured credentials to authenticate, but
-        // loading them while the scheduler materializes its lookahead can
-        // refresh OAuth for mailboxes that never start. Do this only after a
-        // worker has claimed the task and passed its cancellation check.
-        if task.preparation_error.is_none()
-            && task.form.dry_run
-            && let Err(error) = task.form.load_configured_keyring_credentials()
-        {
-            task.preparation_error =
-                Some(format!("Could not load configured credentials: {error}"));
-        }
         if let Some(error) = task.preparation_error.take() {
             drop(admission);
             self.failed.store(true, Ordering::Relaxed);
@@ -1127,7 +1150,7 @@ impl BatchAttemptRunner {
                 &self.cancel,
                 refresh_worker_credentials,
             ) {
-                Err(error) => {
+                CancellablePreparation::Failed(error) => {
                     let failure = classify_credential_refresh_failure(&task.form, &error);
                     if failure.should_retry(attempt, self.retry_count) {
                         let penalized = self
@@ -1163,53 +1186,88 @@ impl BatchAttemptRunner {
                     self.finish_transcript(&task);
                     return AttemptOutcome::Finished;
                 }
-                Ok(false) => {
+                CancellablePreparation::Cancelled { failure } => {
+                    if let Some(failure) = failure {
+                        self.line(
+                            &task,
+                            format!(
+                                "[{}] {} credential refresh returned an error while cancellation was requested: {}",
+                                task.index + 1,
+                                mail_side_label(failure.side),
+                                redact_child_text(&task.form, &failure.message)
+                            ),
+                        );
+                    }
                     drop(admission);
                     self.cancel_waiting(task);
                     return AttemptOutcome::Finished;
                 }
-                Ok(true) => {}
+                CancellablePreparation::Ready(()) => {}
             }
         }
-        if live && let Err(SidedProbeError { side, error }) = fresh_dual_imaps_readiness(&task.form)
-        {
-            let failure = ClassifiedFailure::imap(&error, side, task.form.endpoint_provider(side));
-            let error = String::from(error);
-            if failure.should_retry(attempt, self.retry_count) {
-                let penalized = self
-                    .provider_limiter
-                    .observe_classified(&admission, &failure);
-                adapt_launch_rate(&self.launch_limiter, &penalized);
-                report_cooldowns(&self.tx, &self.provider_limiter, penalized);
-                drop(admission);
-                return self.retry_later(
-                    task,
-                    &failure,
-                    &error,
-                    "transient fresh authentication probe failure",
-                );
+        if live {
+            match run_cancellable_preparation(&self.cancel, || {
+                fresh_dual_imaps_readiness(&task.form)
+            }) {
+                CancellablePreparation::Cancelled { failure } => {
+                    if let Some(SidedProbeError { side, error }) = failure {
+                        let error = String::from(error);
+                        self.line(
+                            &task,
+                            format!(
+                                "[{}] {} endpoint readiness returned an error while cancellation was requested: {}",
+                                task.index + 1,
+                                mail_side_label(side),
+                                redact_child_text(&task.form, &error)
+                            ),
+                        );
+                    }
+                    drop(admission);
+                    self.cancel_waiting(task);
+                    return AttemptOutcome::Finished;
+                }
+                CancellablePreparation::Ready(()) => {}
+                CancellablePreparation::Failed(SidedProbeError { side, error }) => {
+                    let failure =
+                        ClassifiedFailure::imap(&error, side, task.form.endpoint_provider(side));
+                    let error = String::from(error);
+                    if failure.should_retry(attempt, self.retry_count) {
+                        let penalized = self
+                            .provider_limiter
+                            .observe_classified(&admission, &failure);
+                        adapt_launch_rate(&self.launch_limiter, &penalized);
+                        report_cooldowns(&self.tx, &self.provider_limiter, penalized);
+                        drop(admission);
+                        return self.retry_later(
+                            task,
+                            &failure,
+                            &error,
+                            "transient fresh authentication probe failure",
+                        );
+                    }
+                    drop(admission);
+                    self.failed.store(true, Ordering::Relaxed);
+                    self.line(
+                        &task,
+                        format!(
+                            "[{}] fresh live endpoint readiness failed before launch: {error}",
+                            task.index + 1,
+                        ),
+                    );
+                    // Classify the raw probe result. Prefixing it with
+                    // "authentication failed" would incorrectly mask a DNS,
+                    // TCP, TLS-disconnect, or provider-capacity failure.
+                    self.terminal(
+                        &task,
+                        "Failed",
+                        "failed",
+                        failure.durable_detail(&redact_child_text(&task.form, &error)),
+                        None,
+                    );
+                    self.finish_transcript(&task);
+                    return AttemptOutcome::Finished;
+                }
             }
-            drop(admission);
-            self.failed.store(true, Ordering::Relaxed);
-            self.line(
-                &task,
-                format!(
-                    "[{}] fresh live endpoint readiness failed before launch: {error}",
-                    task.index + 1
-                ),
-            );
-            // Classify the raw probe result. Prefixing it with
-            // "authentication failed" would incorrectly mask a DNS,
-            // TCP, TLS-disconnect, or provider-capacity failure.
-            self.terminal(
-                &task,
-                "Failed",
-                "failed",
-                failure.durable_detail(&redact_child_text(&task.form, &error)),
-                None,
-            );
-            self.finish_transcript(&task);
-            return AttemptOutcome::Finished;
         }
         if !task.claimed {
             match claim_batch_job(
@@ -1234,6 +1292,11 @@ impl BatchAttemptRunner {
                     self.finish_transcript(&task);
                     return AttemptOutcome::Finished;
                 }
+                Err(BatchClaimError::Cancelled) => {
+                    drop(admission);
+                    self.cancel_waiting(task);
+                    return AttemptOutcome::Finished;
+                }
                 Err(BatchClaimError::Held(reason)) => {
                     // Not a failure: the mailbox keeps its durable state and
                     // runs again once the hold is released.
@@ -1251,7 +1314,7 @@ impl BatchAttemptRunner {
                 }
             }
         }
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.cancel.load(Ordering::Acquire) {
             drop(admission);
             self.cancel_waiting(task);
             return AttemptOutcome::Finished;
@@ -1656,9 +1719,59 @@ mod tests {
             // cancelled while the request was in flight.
             cancel.store(true, Ordering::Relaxed);
             Ok(())
-        })
-        .unwrap();
-        assert!(!refreshed, "authentication must not follow cancellation");
+        });
+        assert!(matches!(
+            refreshed,
+            CancellablePreparation::Cancelled { failure: None }
+        ));
+    }
+
+    #[test]
+    fn cancellation_during_failed_oauth_refresh_preserves_error_without_retrying() {
+        let mut form = crate::Form::default();
+        let locks = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let cancel = AtomicBool::new(false);
+        let result = refresh_credentials_before_auth(&mut form, &locks, &cancel, |_, _| {
+            cancel.store(true, Ordering::Relaxed);
+            Err(CredentialRefreshFailure {
+                side: crate::imap_probe::MailSide::Destination,
+                message: "refresh token persistence failed".into(),
+                typed: None,
+            })
+        });
+        let CancellablePreparation::Cancelled {
+            failure: Some(failure),
+        } = result
+        else {
+            panic!("a cancelled refresh failure must settle as cancellation");
+        };
+        assert_eq!(failure.side, crate::imap_probe::MailSide::Destination);
+        assert_eq!(failure.message, "refresh token persistence failed");
+    }
+
+    #[test]
+    fn cancellation_during_failed_readiness_probe_is_not_a_retryable_failure() {
+        let cancel = AtomicBool::new(false);
+        let result = run_cancellable_preparation::<(), SidedProbeError>(&cancel, || {
+            cancel.store(true, Ordering::Relaxed);
+            Err(SidedProbeError {
+                side: crate::imap_probe::MailSide::Source,
+                error: "source authentication failed".to_owned().into(),
+            })
+        });
+        let CancellablePreparation::Cancelled {
+            failure: Some(failure),
+        } = result
+        else {
+            panic!("a cancelled readiness failure must settle as cancellation");
+        };
+        assert_eq!(failure.side, crate::imap_probe::MailSide::Source);
+        assert!(
+            failure
+                .error
+                .to_string()
+                .contains("source authentication failed")
+        );
     }
 
     #[test]
@@ -2107,10 +2220,38 @@ mod tests {
         };
 
         // Model the reducer committing the claim while cancellation arrives
-        // before its acknowledgement reaches the worker.
+        // before its acknowledgement reaches the worker. The worker consumes
+        // the acknowledgement, then settles the mailbox as cancelled.
         cancel.store(true, Ordering::Relaxed);
         reply.send(Ok(())).unwrap();
-        assert!(worker.join().unwrap().is_ok());
+        assert!(matches!(
+            worker.join().unwrap(),
+            Err(BatchClaimError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn cancellation_overrides_a_reducer_refusal_during_durable_claim() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker = thread::spawn(move || {
+            claim_batch_job(&tx, "project", "job", "parent", "child", &worker_cancel)
+        });
+        let Ok(Event::ClaimBatch { reply, .. }) = rx.recv() else {
+            panic!("expected a durable batch claim request");
+        };
+
+        cancel.store(true, Ordering::Relaxed);
+        reply
+            .send(Err(crate::controller::ClaimRefusal::Rejected(
+                "durable claim denied".into(),
+            )))
+            .unwrap();
+        assert!(matches!(
+            worker.join().unwrap(),
+            Err(BatchClaimError::Cancelled)
+        ));
     }
 
     #[test]
