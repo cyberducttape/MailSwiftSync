@@ -219,6 +219,38 @@ impl StateStore {
         rows.collect()
     }
 
+    pub(crate) fn oauth_cleanup_phase(
+        &self,
+        credential_id: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        if !valid_generated_oauth_keyring_id(credential_id) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.connection
+            .query_row(
+                "SELECT phase FROM oauth_credential_cleanup WHERE credential_id=?1",
+                [credential_id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    /// Advance an existing record to explicit review. Unlike the persistence
+    /// upsert, this must never resurrect a row cleared by profile attachment.
+    pub(crate) fn mark_oauth_cleanup_required(
+        &self,
+        credential_id: &str,
+    ) -> rusqlite::Result<bool> {
+        if !valid_generated_oauth_keyring_id(credential_id) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let changed = self.connection.execute(
+            "UPDATE oauth_credential_cleanup SET phase='cleanup_required' WHERE credential_id=?1",
+            [credential_id],
+        )?;
+        Ok(changed != 0)
+    }
+
     pub(crate) fn clear_oauth_cleanup_record(&self, credential_id: &str) -> rusqlite::Result<()> {
         if !valid_generated_oauth_keyring_id(credential_id) {
             return Err(rusqlite::Error::InvalidQuery);
