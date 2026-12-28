@@ -25,7 +25,8 @@ impl App {
     fn start_attempt(&mut self) {
         if self.oauth_cleanup_active() {
             self.set_status(
-                "Wait for OAuth credential cleanup to finish before starting a migration.",
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-migration"),
                 StatusSeverity::Warning,
             );
             return;

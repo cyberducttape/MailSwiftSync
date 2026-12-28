@@ -196,8 +196,10 @@ impl App {
     /// ownership remain in the controller layer.
     pub(crate) fn start_bulk(&mut self) {
         if self.oauth_cleanup_active() {
-            self.bulk_message =
-                "Wait for OAuth credential cleanup to finish before starting a batch.".into();
+            self.bulk_message = self
+                .language
+                .message("ui.oauth-cleanup-wait-before-migration")
+                .to_owned();
             return;
         }
         if self.batch_admission_receiver.is_some() || self.receiver.is_some() {

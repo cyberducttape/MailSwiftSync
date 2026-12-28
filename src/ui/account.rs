@@ -2067,7 +2067,7 @@ impl App {
         if !self.workspace_switch_allowed() {
             self.set_status(
                 self.language
-                    .text("OAuth cleanup cannot start while another operation is active."),
+                    .message("ui.oauth-cleanup-cannot-start-during-operation"),
                 StatusSeverity::Warning,
             );
             return;
@@ -2441,7 +2441,8 @@ impl App {
     fn start_oauth_authorization(&mut self, ctx: &egui::Context) {
         if self.oauth_cleanup_active() || !self.workspace_switch_allowed() {
             self.set_status(
-                "Wait for active account work to finish before starting OAuth authorization.",
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-oauth-authorization"),
                 StatusSeverity::Warning,
             );
             return;
@@ -3113,7 +3114,8 @@ impl App {
     fn run_manual_oauth_refresh(&mut self, source: bool) {
         if self.oauth_cleanup_active() || !self.workspace_switch_allowed() {
             self.set_status(
-                "Wait for active account work to finish before refreshing OAuth credentials.",
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-oauth-refresh"),
                 StatusSeverity::Warning,
             );
             return;

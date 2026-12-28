@@ -1035,7 +1035,7 @@ crate::ui::name_modal(ui, &modal_heading);
         if self.oauth_cleanup_active() {
             ui.label(
                 self.language
-                    .text("Connection settings are locked while OAuth cleanup is running."),
+                    .message("ui.oauth-cleanup-locks-connection-settings"),
             );
             return;
         }

@@ -142,7 +142,8 @@ impl App {
     pub(crate) fn begin_keyring_operation(&mut self, operation: KeyringOperation) {
         if self.oauth_cleanup_active() {
             self.set_status(
-                "Wait for OAuth credential cleanup to finish before changing keyring credentials.",
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-keyring-change"),
                 crate::StatusSeverity::Warning,
             );
             return;
