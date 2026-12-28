@@ -331,6 +331,14 @@ impl App {
     }
 
     pub(crate) fn start_capability_probe(&mut self) {
+        if self.oauth_cleanup_active() {
+            self.set_status(
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-capability-check"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if let Err(error) = self.form.validate() {
             self.set_status(
                 self.language
@@ -442,6 +450,14 @@ impl App {
         plan_fingerprint: String,
         credential_fingerprint: String,
     ) {
+        if self.oauth_cleanup_active() {
+            self.set_status(
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-auth-test"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if self.live_auth_receiver.is_some() {
             return;
         }
