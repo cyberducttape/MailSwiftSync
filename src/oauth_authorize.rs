@@ -702,16 +702,32 @@ pub(crate) fn delete_generated_oauth_refresh_credential(keyring_id: &str) -> Res
     if !is_generated_refresh_credential_id(keyring_id) {
         return Err("refusing to delete an operator-managed OAuth credential".into());
     }
-    let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
-        .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => {}
-        Err(error) => {
-            return Err(format!(
-                "Could not remove the OAuth credential from the OS keyring: {error}"
-            ));
-        }
-    }
+    let data_directory = dirs_next::data_local_dir()
+        .ok_or_else(|| "could not determine a private directory for OAuth cleanup".to_owned())?
+        .join("mailswiftsync");
+    let lock_directory = data_directory.join("oauth-refresh-locks");
+    let recovery_directory = data_directory.join("oauth-refresh-recovery");
+    crate::credentials::ensure_private_directory(&lock_directory)
+        .map_err(|error| format!("could not secure OAuth refresh lock directory: {error}"))?;
+    crate::credentials::ensure_private_directory(&recovery_directory)
+        .map_err(|error| format!("could not secure OAuth recovery directory: {error}"))?;
+    crate::oauth_refresh::durable::delete_generated_oauth_credential_in(
+        keyring_id,
+        &lock_directory,
+        &recovery_directory,
+        || {
+            let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
+                .map_err(|error| {
+                    format!("Could not open OS keyring entry `{keyring_id}`: {error}")
+                })?;
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(error) => Err(format!(
+                    "Could not remove the OAuth credential from the OS keyring: {error}"
+                )),
+            }
+        },
+    )?;
     crate::migration_plan::forget_oauth_identity(keyring_id);
     Ok(())
 }
