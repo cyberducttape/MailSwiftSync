@@ -37,6 +37,8 @@ RUN apt-get update \
     && apt-get install --no-install-recommends -y ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && curl --fail --location --proto '=https' --tlsv1.2 \
+        --retry 4 --retry-all-errors --retry-delay 2 --retry-max-time 180 \
+        --connect-timeout 30 --max-time 180 \
         "https://imapsync.lamiral.info/dist2/imapsync-${IMAPSYNC_VERSION}.deb" \
         --output /tmp/imapsync.deb \
     && echo "${IMAPSYNC_SHA256}  /tmp/imapsync.deb" | sha256sum --check
