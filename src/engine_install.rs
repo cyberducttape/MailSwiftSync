@@ -533,6 +533,25 @@ fn cleanup_partial_download(
     }
 }
 
+fn retry_transient<T, E>(
+    max_attempts: usize,
+    mut operation: impl FnMut() -> Result<T, E>,
+    mut transient: impl FnMut(&E) -> bool,
+    mut wait_before_retry: impl FnMut(usize),
+) -> Result<T, E> {
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt + 1 < attempts && transient(&error) => {
+                wait_before_retry(attempt);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("at least one download attempt is always made")
+}
+
 /// Download `artifact` into `directory` unless a copy with the pinned digest
 /// is already there.
 pub(crate) fn fetch_verified(
@@ -548,15 +567,30 @@ pub(crate) fn fetch_verified(
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(15 * 60))
+        // Five bounded attempts retain the existing fifteen-minute overall
+        // download ceiling while allowing the official host to recover.
+        .timeout(Duration::from_secs(3 * 60))
         .user_agent(concat!("MailSwiftSync/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("could not prepare the download client: {error}"))?;
-    let response = client
-        .get(artifact.url)
-        .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|error| format!("could not download {}: {error}", artifact.url))?;
+    let response = retry_transient(
+        5,
+        || {
+            client
+                .get(artifact.url)
+                .send()
+                .and_then(reqwest::blocking::Response::error_for_status)
+        },
+        |error| {
+            error.is_connect()
+                || error.is_timeout()
+                || error
+                    .status()
+                    .is_some_and(|status| status.is_server_error())
+        },
+        |attempt| std::thread::sleep(Duration::from_secs(1_u64 << attempt.min(3))),
+    )
+    .map_err(|error| format!("could not download {}: {error}", artifact.url))?;
     let total = response.content_length();
     store_verified(artifact, response, total, directory, progress)
 }
@@ -1317,6 +1351,44 @@ mod tests {
         assert!(error.contains("could not remove unverified partial engine artifact"));
         assert!(error.contains("unverified-engine.partial"));
         assert!(error.contains("injected cleanup failure"));
+    }
+
+    #[test]
+    fn transient_engine_download_failures_retry_with_a_bounded_attempt_count() {
+        let mut attempts = 0;
+        let result = super::retry_transient(
+            5,
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err("temporary connection failure")
+                } else {
+                    Ok("verified response")
+                }
+            },
+            |error| error.contains("temporary"),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(result, "verified response");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn nontransient_engine_download_failure_is_not_retried() {
+        let mut attempts = 0;
+        let error = super::retry_transient(
+            5,
+            || {
+                attempts += 1;
+                Err::<(), _>("HTTP 404")
+            },
+            |error| error.contains("temporary"),
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error, "HTTP 404");
+        assert_eq!(attempts, 1);
     }
 
     fn private_directory(name: &str) -> std::path::PathBuf {

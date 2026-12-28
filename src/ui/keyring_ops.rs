@@ -140,6 +140,14 @@ impl App {
     /// Start one keyring operation on a worker. Only one runs at a time; the
     /// credential fields stay locked until its result has been applied.
     pub(crate) fn begin_keyring_operation(&mut self, operation: KeyringOperation) {
+        if self.oauth_cleanup_active() {
+            self.set_status(
+                self.language
+                    .message("ui.oauth-cleanup-wait-before-keyring-change"),
+                crate::StatusSeverity::Warning,
+            );
+            return;
+        }
         if self.keyring_operation_pending() {
             self.set_status(
                 self.language

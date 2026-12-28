@@ -564,6 +564,18 @@ impl App {
                                         continue;
                                     }
                                     OAuthCleanupRecoveryDisposition::ReviewRequired => {
+                                        match cleanup_store
+                                            .mark_oauth_cleanup_required(&credential_id)
+                                        {
+                                            Ok(true) => {}
+                                            Ok(false) => continue,
+                                            Err(error) => {
+                                                report(format!(
+                                                    "Could not mark OAuth cleanup record for review for {credential_id}: {error}"
+                                                ));
+                                                continue;
+                                            }
+                                        }
                                         crate::ui::report_oauth_cleanup_review(
                                             &sender,
                                             &sender_activity,
