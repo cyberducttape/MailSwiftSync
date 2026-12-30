@@ -378,7 +378,10 @@ jobs:
       matrix:
         # ARM64 Linux runs natively so the arm64 artifact is tested on its
         # own architecture, not only cross-compiled.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-latest]
+        # Keep the native macOS runtime on the same explicit runner image as
+        # the successful cross-platform macOS builds below; the moving
+        # macos-latest label has previously remained unassigned until canceled.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
