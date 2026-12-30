@@ -1012,50 +1012,29 @@ mod tests {
         assert!(with(&["--tls-cert", "a", "--tls-cert", "b", "--tls-key", "k"]).is_err());
     }
 
-    /// A throwaway self-signed `localhost` certificate, or `None` where the
-    /// `openssl` command is unavailable.
+    /// Write the checked-in self-signed TLS fixture used by listener tests.
+    /// Keeping the DER extensions identical across host OpenSSL versions
+    /// avoids platform-specific rustls validation failures.
     #[cfg(unix)]
-    fn generated_certificate(directory: &std::path::Path) -> Option<(PathBuf, PathBuf)> {
+    fn generated_certificate(directory: &std::path::Path) -> (PathBuf, PathBuf) {
         let certificate = directory.join("cert.pem");
         let key = directory.join("key.pem");
-        let status = std::process::Command::new("openssl")
-            .args([
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:prime256v1",
-            ])
-            .args(["-nodes", "-days", "2", "-subj", "/CN=localhost"])
-            .args(["-addext", "subjectAltName=DNS:localhost"])
-            // A leaf, not a CA: webpki refuses a CA certificate as a server.
-            .args(["-addext", "basicConstraints=critical,CA:FALSE"])
-            .args(["-addext", "extendedKeyUsage=serverAuth"])
-            .arg("-keyout")
-            .arg(&key)
-            .arg("-out")
-            .arg(&certificate)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .ok()?;
-        if !status.success() {
-            return None;
-        }
+        std::fs::write(
+            &certificate,
+            include_bytes!("serve/testdata/serve-test-cert.pem"),
+        )
+        .unwrap();
+        std::fs::write(&key, include_bytes!("serve/testdata/serve-test-key.pem")).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        Some((certificate, key))
+        (certificate, key)
     }
 
     #[cfg(unix)]
     #[test]
     fn a_tls_listener_serves_requests_and_never_answers_plaintext() {
         let root = private_root();
-        let Some((certificate, key)) = generated_certificate(&root) else {
-            eprintln!("openssl unavailable; skipping the live TLS test");
-            return;
-        };
+        let (certificate, key) = generated_certificate(&root);
         let config = tls::server_config(&certificate, &key).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1112,9 +1091,7 @@ mod tests {
     #[test]
     fn a_trickled_tls_handshake_cannot_outlast_the_deadline() {
         let root = private_root();
-        let Some((certificate, key)) = generated_certificate(&root) else {
-            return;
-        };
+        let (certificate, key) = generated_certificate(&root);
         let config = tls::server_config(&certificate, &key).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1151,9 +1128,7 @@ mod tests {
     #[test]
     fn tls_configuration_refuses_unusable_files() {
         let root = private_root();
-        let Some((certificate, key)) = generated_certificate(&root) else {
-            return;
-        };
+        let (certificate, key) = generated_certificate(&root);
         let missing = root.join("missing.pem");
         assert!(tls::server_config(&missing, &key).is_err());
         assert!(tls::server_config(&certificate, &missing).is_err());
