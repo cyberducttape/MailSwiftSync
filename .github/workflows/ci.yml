@@ -21,7 +21,10 @@ permissions:
 
 concurrency:
   group: mailswiftsync-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep consecutive main-branch runs alive so the required cross-platform
+  # gate cannot lose its macOS result to a newer push. Stale PR commits may
+  # still be cancelled when that same PR branch is updated.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
@@ -35,6 +38,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        id: rust-toolchain
+        with:
+          toolchain: 1.92.0
+          components: rustfmt, clippy
       - name: Require coverage, builds and native tests to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
@@ -43,7 +53,6 @@ jobs:
             jq 'map_values(.result)' <<< "$RESULTS"
             exit 1
           }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned action-lock tooling
         run: gh extension install github/gh-actions-lock --pin v0.4.0
       - name: Require workflow action lock to pass
@@ -64,10 +73,6 @@ jobs:
           printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check --status
           tar -xzf "$archive" -C "$install_dir" actionlint
           "$install_dir/actionlint" .github/workflows/*.yml
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.92.0
-          components: rustfmt, clippy
       - run: cargo fmt --check
       - name: Analyze systemd supervisor security profile
         run: >-
@@ -139,7 +144,12 @@ jobs:
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Compile libFuzzer targets
         run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
-      - run: cargo test --locked --all-targets --all-features
+      - name: Run Linux test suite and retain its result log
+        id: cargo-test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --all-targets --all-features 2>&1 | tee cargo-test.log
       - name: Build and verify Linux packages
         run: |
           sudo apt-get update -qq
@@ -196,29 +206,40 @@ jobs:
       - name: Publish runnable test inventory
         if: ${{ always() && !cancelled() }}
         shell: bash
+        env:
+          CHECKOUT_RESULT: ${{ steps.checkout.outcome }}
+          RUST_SETUP_RESULT: ${{ steps.rust-toolchain.outcome }}
+          CARGO_TEST_RESULT: ${{ steps.cargo-test.outcome }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           mkdir -p dist
-          set +e
-          cargo test --locked --all-targets --all-features -- --list > test-list.log 2>&1
-          list_status=$?
-          set -e
-          if [ "$list_status" -ne 0 ]; then
-            echo "::warning title=Test inventory unavailable::cargo test --list exited with status $list_status; the main test step already reported the authoritative result"
+          if [[ -f scripts/test-inventory.py ]]; then
+            python3 scripts/test-inventory.py \
+              --repo . \
+              --output dist/test-summary.md \
+              --commit "$GITHUB_SHA" \
+              --platform "${RUNNER_OS:-unknown} / ${ImageOS:-unknown}" \
+              --checkout-result "$CHECKOUT_RESULT" \
+              --rust-setup-result "$RUST_SETUP_RESULT" \
+              --cargo-test-result "$CARGO_TEST_RESULT" \
+              --needs-json "$NEEDS_JSON"
+          else
+            {
+              echo "# MailSwiftSync test inventory"
+              echo
+              printf 'Commit: `%s`\n' "$GITHUB_SHA"
+              printf 'Platform: %s / %s\n' "${RUNNER_OS:-unknown}" "${ImageOS:-unknown}"
+              echo 'Inventory result: unavailable'
+              echo 'Reason: repository checkout did not provide the inventory reporter.'
+              echo 'Runnable tests discovered: not available'
+              echo 'Executed: not available'
+              echo 'Passed: not available'
+              echo 'Failed: not available'
+              echo 'Ignored: not available'
+              echo 'Skipped: not available'
+            } > dist/test-summary.md
           fi
-          cat test-list.log
-          total=$(awk '/^[[:space:]]*[0-9]+ tests,/{sum += $1} END{print sum + 0}' test-list.log)
-          {
-            echo "# MailSwiftSync test inventory"
-            echo
-            printf "Commit: \`%s\`\n" "$GITHUB_SHA"
-            echo "Platform: Linux (Ubuntu)"
-            echo "Runnable tests discovered: ${total}"
-            echo "Execution result: governed by the CI job status"
-          } > dist/test-summary.md
-          # Append to step summary if available (GITHUB_STEP_SUMMARY may not be set in all contexts)
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            cat dist/test-summary.md >> "$GITHUB_STEP_SUMMARY"
-          fi
+          cat dist/test-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload test summary
         if: ${{ always() && !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,6 +254,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test CI inventory reporting states
+        run: python3 tests/test_inventory_report_test.py
       - name: Install pinned coverage toolchains
         run: |
           rustup toolchain install 1.92.0 --profile minimal --component llvm-tools-preview
@@ -347,7 +370,9 @@ jobs:
 
   native-runtime-tests:
     name: Native runtime tests (${{ matrix.os }})
-    timeout-minutes: 20
+    # Cold builds of all targets/features have approached the old 20-minute
+    # ceiling on hosted macOS. Runner provisioning time is outside this limit.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -361,6 +386,16 @@ jobs:
         with:
           toolchain: 1.92.0
           components: rustfmt, clippy
+      - name: Cache Rust dependencies and native build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: native-${{ runner.os }}-${{ runner.arch }}-rust-1.92-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            native-${{ runner.os }}-${{ runner.arch }}-rust-1.92-
       - name: Initialize MSVC build environment
         if: matrix.os == 'windows-latest'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
@@ -409,7 +444,7 @@ jobs:
         with:
           name: native-test-log-${{ matrix.os }}
           path: native-test.log
-          if-no-files-found: error
+          if-no-files-found: warn
       - name: Summarize native test failure
         if: failure()
         shell: bash
@@ -417,7 +452,11 @@ jobs:
           {
             echo '### Native runtime test failure details (${{ matrix.os }})'
             echo '```text'
-            tail -n 160 native-test.log
+            if [[ -f native-test.log ]]; then
+              tail -n 160 native-test.log
+            else
+              echo 'No native-test.log was produced; the job did not reach test execution.'
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
   container-build:
