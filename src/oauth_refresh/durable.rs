@@ -179,9 +179,21 @@ pub(crate) fn acquire_oauth_refresh_lock(
         .map_err(|error| format!("could not coordinate OAuth refresh: {error}"))
 }
 
+/// Run a credential lifecycle operation while holding the same cross-process
+/// lock used by OAuth refresh. Profile attachment and reviewed cleanup use
+/// this to serialize their ownership checks with keyring mutation.
+pub(crate) fn with_oauth_refresh_lock<T>(
+    keyring_id: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = acquire_oauth_refresh_lock(keyring_id)?;
+    operation()
+}
+
 /// Delete one generated keyring credential while excluding refresh-token
 /// rotation, then reconcile every recovery copy tied to that generated ID.
 /// The caller clears the workspace cleanup ledger only after this succeeds.
+#[cfg(test)]
 pub(crate) fn delete_generated_oauth_credential_in(
     keyring_id: &str,
     lock_directory: &std::path::Path,
@@ -190,6 +202,16 @@ pub(crate) fn delete_generated_oauth_credential_in(
 ) -> Result<(), String> {
     let _lock =
         acquire_oauth_refresh_lock_in(lock_directory, keyring_id, OAUTH_REFRESH_LOCK_TIMEOUT)?;
+    delete_generated_oauth_credential_locked_in(keyring_id, recovery_directory, delete_keyring)
+}
+
+/// Reconcile keyring and recovery storage when the caller already holds the
+/// credential's OAuth refresh lock.
+pub(crate) fn delete_generated_oauth_credential_locked_in(
+    keyring_id: &str,
+    recovery_directory: &std::path::Path,
+    delete_keyring: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     delete_keyring()?;
     let recovery_path = oauth_refresh_recovery_path(recovery_directory, keyring_id);
     clear_oauth_refresh_recovery(&recovery_path)?;

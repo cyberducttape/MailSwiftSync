@@ -217,6 +217,43 @@ impl Form {
 
     #[allow(dead_code)]
     pub(crate) fn save(&self) -> Result<(), String> {
+        // Serialize profile attachment with reviewed cleanup and OAuth token
+        // rotation. A cleanup that wins this lock removes the keyring item;
+        // in that case a new profile reference must not be written afterward.
+        let mut oauth_ids = std::collections::BTreeSet::new();
+        for id in [
+            self.profile.source_oauth_refresh_credential_id.trim(),
+            self.profile.destination_oauth_refresh_credential_id.trim(),
+        ] {
+            if crate::oauth_authorize::is_generated_refresh_credential_id(id) {
+                oauth_ids.insert(id.to_owned());
+            }
+        }
+        let _locks = oauth_ids
+            .iter()
+            .map(|id| crate::oauth_refresh::durable::acquire_oauth_refresh_lock(id))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if !oauth_ids.is_empty() {
+            let existing = Self::load()?;
+            let previously_attached = [
+                existing.profile.source_oauth_refresh_credential_id.trim(),
+                existing
+                    .profile
+                    .destination_oauth_refresh_credential_id
+                    .trim(),
+            ];
+            for id in &oauth_ids {
+                if !previously_attached.contains(&id.as_str())
+                    && !crate::oauth_authorize::generated_oauth_refresh_credential_exists(id)?
+                {
+                    return Err(format!(
+                        "OAuth credential `{id}` is no longer present in the OS keyring; reconnect the account before saving."
+                    ));
+                }
+            }
+        }
+
         let path = Self::path()?;
         if let Some(parent) = path.parent() {
             credentials::ensure_private_directory(parent).map_err(|e| e.to_string())?;
