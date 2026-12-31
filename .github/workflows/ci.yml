@@ -148,8 +148,12 @@ jobs:
         id: cargo-test
         shell: bash
         run: |
-          set -o pipefail
-          cargo test --locked --all-targets --all-features 2>&1 | tee cargo-test.log
+          set +e
+          printf '%s\n' MAILSWIFTSYNC_CARGO_TEST_BEGIN | tee cargo-test.log
+          cargo test --locked --all-targets --all-features 2>&1 | tee -a cargo-test.log
+          status=${PIPESTATUS[0]}
+          printf '%s\n' MAILSWIFTSYNC_CARGO_TEST_END | tee -a cargo-test.log
+          exit "$status"
       - name: Build and verify Linux packages
         run: |
           sudo apt-get update -qq
@@ -227,16 +231,18 @@ jobs:
             {
               echo "# MailSwiftSync test inventory"
               echo
-              printf 'Commit: `%s`\n' "$GITHUB_SHA"
+              printf 'Commit: \x60%s\x60\n' "$GITHUB_SHA"
               printf 'Platform: %s / %s\n' "${RUNNER_OS:-unknown}" "${ImageOS:-unknown}"
               echo 'Inventory result: unavailable'
               echo 'Reason: repository checkout did not provide the inventory reporter.'
-              echo 'Runnable tests discovered: not available'
+              echo 'Test cases in completed suite summaries: not available'
               echo 'Executed: not available'
               echo 'Passed: not available'
               echo 'Failed: not available'
               echo 'Ignored: not available'
-              echo 'Skipped: not available'
+              echo 'Measured: not available'
+              echo 'Filtered: not available'
+              echo 'Accounted cases: not available'
             } > dist/test-summary.md
           fi
           cat dist/test-summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -369,22 +375,40 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   native-runtime-tests:
-    name: Native runtime tests (${{ matrix.os }})
+    name: Native runtime tests (${{ matrix.check_name }})
     # Cold builds of all targets/features have approached the old 20-minute
     # ceiling on hosted macOS. Runner provisioning time is outside this limit.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # ARM64 Linux runs natively so the arm64 artifact is tested on its
-        # own architecture, not only cross-compiled.
-        # Keep the native macOS runtime on the same explicit runner image as
-        # the successful cross-platform macOS builds below; the moving
-        # macos-latest label has previously remained unassigned until canceled.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+        # Keep stable required-check names separate from physical runner labels.
+        # ARM64 Linux runs natively, and macOS uses the proven Intel 15 image.
+        include:
+          - check_name: ubuntu-24.04
+            runner: ubuntu-24.04
+          - check_name: ubuntu-24.04-arm
+            runner: ubuntu-24.04-arm
+          - check_name: windows-latest
+            runner: windows-latest
+          - check_name: macos-latest
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Record native runtime platform
+        shell: bash
+        run: |
+          {
+            printf 'Required check label: %s\n' '${{ matrix.check_name }}'
+            printf 'Configured runner: %s\n' '${{ matrix.runner }}'
+            printf 'Observed OS: %s\n' "$RUNNER_OS"
+            printf 'Observed architecture: %s\n' "$RUNNER_ARCH"
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              sw_vers
+              uname -m
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.92.0
@@ -400,10 +424,10 @@ jobs:
           restore-keys: |
             native-${{ runner.os }}-${{ runner.arch }}-rust-1.92-
       - name: Initialize MSVC build environment
-        if: matrix.os == 'windows-latest'
+        if: matrix.runner == 'windows-latest'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Select the MSVC linker explicitly
-        if: matrix.os == 'windows-latest'
+        if: matrix.runner == 'windows-latest'
         shell: pwsh
         run: |
           $linker = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe'
@@ -418,16 +442,18 @@ jobs:
           MAILSWIFTSYNC_REQUIRE_STRAWBERRY_PERL: "1"
         shell: bash
         run: |
+          printf '%s\n' MAILSWIFTSYNC_CARGO_TEST_BEGIN | tee native-test.log
           set +e
-          cargo test --locked --all-targets --all-features -- --test-threads=1 --nocapture 2>&1 | tee native-test.log
+          cargo test --locked --all-targets --all-features -- --test-threads=1 --nocapture 2>&1 | tee -a native-test.log
           status=${PIPESTATUS[0]}
+          printf '%s\n' MAILSWIFTSYNC_CARGO_TEST_END | tee -a native-test.log
           if [ "$status" -ne 0 ]; then
             # Keep workflow-command data fixed; test output is untrusted.
-            echo "::error title=Native runtime test failure::Cargo test failed; inspect the uploaded native-test-log-${{ matrix.os }} artifact"
+            echo "::error title=Native runtime test failure::Cargo test failed; inspect the uploaded native-test-log-${{ matrix.check_name }} artifact"
           fi
           exit "$status"
       - name: The Windows binary carries its icon and version resource
-        if: matrix.os == 'windows-latest'
+        if: matrix.runner == 'windows-latest'
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
@@ -442,10 +468,10 @@ jobs:
           if ($icons -lt 1) { throw 'mailswiftsync.exe embeds no icon' }
           Write-Host "mailswiftsync.exe: $($info.ProductName) $($info.ProductVersion), $icons icon resource(s)"
       - name: Upload native test log
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-test-log-${{ matrix.os }}
+          name: native-test-log-${{ matrix.check_name }}
           path: native-test.log
           if-no-files-found: warn
       - name: Summarize native test failure
@@ -453,7 +479,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo '### Native runtime test failure details (${{ matrix.os }})'
+            echo '### Native runtime test failure details (${{ matrix.check_name }})'
             echo '```text'
             if [[ -f native-test.log ]]; then
               tail -n 160 native-test.log
