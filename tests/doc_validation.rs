@@ -374,9 +374,9 @@ fn cancelled_ci_runs_skip_the_test_inventory_rebuild() {
     let workflow =
         fs::read_to_string(".github/workflows/ci.yml").expect("Could not read CI workflow");
     let inventory_and_upload_steps = workflow
-        .split("- name: Publish runnable test inventory")
+        .split("- name: Publish test result inventory")
         .nth(1)
-        .expect("CI workflow must publish its runnable test inventory")
+        .expect("CI workflow must publish its test result inventory")
         .split("  critical-coverage:")
         .next()
         .expect("CI workflow must retain its coverage job");

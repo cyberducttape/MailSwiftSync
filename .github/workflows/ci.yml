@@ -207,7 +207,7 @@ jobs:
               dnf -y -q remove mailswiftsync
               test ! -e /usr/bin/mailswiftsync
             '
-      - name: Publish runnable test inventory
+      - name: Publish test result inventory
         if: ${{ always() && !cancelled() }}
         shell: bash
         env:
