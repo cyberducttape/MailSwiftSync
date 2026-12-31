@@ -101,7 +101,7 @@ jobs:
           report="$(./mailswiftsync doctor --json)"
           printf '%s\n' "$report"
           printf '%s' "$report" | tr -d '\n' |
-            grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+            grep -E '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"' >/dev/null
 
   compatibility:
     name: launch compatibility (${{ matrix.name }})
@@ -155,7 +155,7 @@ jobs:
           report="$(target/release/mailswiftsync doctor --json)"
           printf '%s\n' "$report"
           printf '%s' "$report" | tr -d '\n' |
-            grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+            grep -E '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"' >/dev/null
 
   macos-without-homebrew:
     # Most Macs have no Homebrew: the self-contained engine from the pinned
@@ -191,7 +191,7 @@ jobs:
           report="$(target/release/mailswiftsync doctor --json)"
           printf '%s\n' "$report"
           printf '%s' "$report" | tr -d '\n' |
-            grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+            grep -E '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"' >/dev/null
 
   windows-setup:
     # The double-click Setup.exe installs the engine by default, so a new

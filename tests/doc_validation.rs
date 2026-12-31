@@ -1293,12 +1293,12 @@ fn native_runtime_failures_retain_logs_for_every_platform() {
         .next()
         .expect("native-test log upload step should be delimited");
     assert!(
-        upload_step.contains("if: failure()")
+        upload_step.contains("if: always()")
             && upload_step.contains("uses: actions/upload-artifact@"),
-        "failed native-test jobs must upload diagnostics on every matrix platform"
+        "native-test jobs must retain diagnostics on every matrix platform"
     );
     assert!(
-        ci.contains("name: native-test-log-${{ matrix.os }}"),
+        ci.contains("name: native-test-log-${{ matrix.check_name }}"),
         "native-test artifact names must identify their runner platform"
     );
     assert!(

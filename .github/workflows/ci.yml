@@ -167,7 +167,7 @@ jobs:
           set -euo pipefail
           package="$(find "$RUNNER_TEMP/packages" -maxdepth 1 -name '*.deb' -print -quit)"
           test -n "$package"
-          if sudo dpkg-query -W -f='${Status}' mailswiftsync 2>/dev/null | grep -q 'install ok installed'; then
+          if sudo dpkg-query -W -f='${Status}' mailswiftsync 2>/dev/null | grep 'install ok installed' >/dev/null; then
             echo 'MailSwiftSync was already installed on the CI runner' >&2
             exit 1
           fi

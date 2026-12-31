@@ -58,7 +58,7 @@ jobs:
           report="$("$home/.local/bin/mailswiftsync" doctor --json)"
           printf '%s\n' "$report"
           printf '%s' "$report" | tr -d '\n' |
-            grep -Eq '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"'
+            grep -E '"name":[[:space:]]*"imapsync executable",[[:space:]]*"status":[[:space:]]*"qualified"' >/dev/null
           echo "MAILSWIFTSYNC_TEST_IMAPSYNC=$(command -v imapsync)" >> "$GITHUB_ENV"
       - name: Start a disposable Dovecot IMAPS server
         run: |
