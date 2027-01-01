@@ -9,6 +9,21 @@ New profiles use a TOML envelope with `format = "mailswiftsync-profile"` and
 legacy format and remain readable. Unknown format identifiers and unsupported
 future versions are rejected; they are never partially loaded using defaults.
 
+Profile reads reject symlinks and special files, including FIFOs, instead of
+following them or waiting for a writer. Profile saves run in a tracked
+background operation. The save takes a lock shared with other MailSwiftSync
+profile updates and compares the file revision captured when the application
+loaded it; if another process changed the profile, reload and review the
+current settings before retrying.
+
+If the saved profile is malformed or uses an unsupported format, startup
+blocks migration execution and offers an explicit **Repair and save profile**
+confirmation. Confirming it first preserves the unreadable file as a private
+backup, then writes the current form as the replacement. If the file cannot be
+safely read and fingerprinted, has changed since the repair dialog opened, or
+cannot be backed up, the replacement is refused and the original is left
+untouched. Review the backup path shown after a successful repair.
+
 ## What it does not save
 
 MailSwiftSync does not save passwords, sync output, or mailbox contents. Password fields are blank after a restart.
@@ -27,6 +42,17 @@ For imapsync runs, MailSwiftSync writes passwords to short-lived owner-only pass
 The command preview intentionally redacts passwords and OAuth tokens, but the preview is not a substitute for host-level process security. OS-keyring references improve operator-managed sessions. MailSwiftSync supports operator-supplied XOAUTH2 access tokens for imapsync, and — once a token endpoint, client ID/secret, and refresh token are stored under an OS-keyring ID (Settings → the keyring dialog's "Automatic OAuth refresh" section) — automatically exchanges them for a fresh access token before each live launch. The imapsync reconnect callback (`--oauthrefreshcmd1/2`) runs on Linux, macOS and Windows; on Windows a path containing `%` or `"` is refused rather than escaped. The independent native verifier refreshes before it connects and on supported reconnect paths. Rotated refresh tokens are persisted back to the configured keyring or refresh-config file. If a persistence attempt fails after rotation, a private recovery record is retained for the next refresh attempt; it contains credentials in plaintext protected only by owner-only filesystem permissions and the local OS account boundary. Keyring recovery uses a hashed keyring ID; file-backed recovery uses a sibling sidecar. Recovery refuses to overwrite a keyring entry or config file that no longer matches either the pre-rotation or rotated value. The initial refresh token comes from `mailswiftsync oauth-authorize` (a browser consent flow with PKCE against the operator's registered application) or from the provider's own tooling, and unattended secret brokering beyond the OS keyring is still required before describing unattended credential delivery as enterprise-grade.
 
 The application holds an exclusive lock beside the SQLite database while it is open. This prevents a second MailSwiftSync instance from treating a live first instance as an abandoned owner during startup recovery. If the lock message appears, close the existing window; do not delete the lock file casually. imapsync is also started with `--nolog` so diagnostic output remains under MailSwiftSync’s journal and report policy rather than creating an unmanaged `LOG_imapsync/` file.
+
+New OAuth keyring IDs can have durable lifecycle records while they are being
+stored or attached to a profile. An unreferenced entry is not deleted
+automatically: startup preserves it for review unless a readable profile
+already proves it is attached. Before an operator-confirmed cleanup, MailSwiftSync
+checks the saved profile, the active workspace's mailbox plans, and historical
+run snapshots. If any check is unreadable or uncertain, cleanup stays blocked.
+The active workspace cannot establish ownership across other workspaces or
+backups that share the OS keyring; inspect those separately before approving
+deletion. See the [credential lifecycle guide](../distribution/CREDENTIAL-LIFECYCLE.md)
+for the scope and limits of that review.
 
 ## Recommended practice
 
