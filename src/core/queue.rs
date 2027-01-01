@@ -41,6 +41,23 @@ fn grouped_facts(predicate: &str) -> String {
 }
 const MAX_IDS_PER_QUERY: usize = 500;
 
+/// The queue transaction is already committed before the connection cache is
+/// restored. A failure in this connection-local tuning step must not turn a
+/// durable import into an apparent failure that invites the caller to retry.
+fn finish_batch_queue_insert<T>(
+    inserted: rusqlite::Result<T>,
+    restore_cache_size: impl FnOnce() -> rusqlite::Result<()>,
+) -> rusqlite::Result<T> {
+    let restore = restore_cache_size();
+    match inserted {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let _ = restore;
+            Err(error)
+        }
+    }
+}
+
 /// Operator-facing groups of effective mailbox states. The command center
 /// counts rows into these buckets and the mailbox filter accepts the same
 /// names, so a bucket's count and its drill-down always agree.
@@ -306,9 +323,10 @@ impl StateStore {
         self.connection
             .pragma_update(None, "cache_size", -(64 * 1024))?;
         let result = self.insert_batch_queue(&project, rows);
-        self.connection
-            .pragma_update(None, "cache_size", previous_cache)?;
-        let ids = result?;
+        let ids = finish_batch_queue_insert(result, || {
+            self.connection
+                .pragma_update(None, "cache_size", previous_cache)
+        })?;
         Ok((project, ids))
     }
 
@@ -1045,6 +1063,24 @@ fn queue_plan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuePlanRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committed_queue_ids_survive_cache_restore_failure() {
+        let ids = vec!["durably-committed-row".to_owned()];
+        let returned =
+            finish_batch_queue_insert(Ok(ids.clone()), || Err(rusqlite::Error::InvalidQuery))
+                .unwrap();
+        assert_eq!(returned, ids);
+    }
+
+    #[test]
+    fn cache_restore_failure_does_not_replace_the_insert_error() {
+        let inserted: rusqlite::Result<Vec<String>> = Err(rusqlite::Error::InvalidQuery);
+        let result = finish_batch_queue_insert(inserted, || {
+            Err(rusqlite::Error::InvalidParameterName("cache_size".into()))
+        });
+        assert!(matches!(result, Err(rusqlite::Error::InvalidQuery)));
+    }
 
     fn insert(index: usize, destructive: bool) -> QueueInsert {
         let user = format!("user{index}@example.test");
