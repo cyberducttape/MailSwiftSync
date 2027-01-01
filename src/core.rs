@@ -103,7 +103,7 @@ pub use transfer_passes::{
 };
 pub use verification_limit::VerificationLimit;
 pub use waves::{Wave, WaveSettings, WaveStatus, WaveSummary};
-pub const CURRENT_SCHEMA_VERSION: i64 = 41;
+pub const CURRENT_SCHEMA_VERSION: i64 = 42;
 pub(crate) const DESTINATION_IDENTITY_SCHEMA_VERSION: i64 = 13;
 pub(crate) const MAX_DURABLE_MAILBOX_ROWS: usize = 100_000;
 
@@ -280,9 +280,30 @@ impl StateStore {
         let uuid_suffix = credential_id
             .get(uuid_start..)
             .ok_or(rusqlite::Error::InvalidQuery)?;
-        self.connection.query_row(
+        let queued_reference: bool = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM mailbox_jobs m LEFT JOIN batch_plans p ON p.id=m.batch_plan_id WHERE instr(COALESCE(m.row_overrides,''),?1)>0 OR instr(COALESCE(m.config,p.config,''),?1)>0)",
             [uuid_suffix],
+            |row| row.get(0),
+        )?;
+        if queued_reference {
+            return Ok(true);
+        }
+        self.refresh_pending_run_oauth_snapshot_references()?;
+        let has_unreadable_snapshot: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_oauth_snapshot_index WHERE parse_status<>1)",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_unreadable_snapshot {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::other(
+                    "OAuth credential ownership is uncertain because a historical run snapshot is unreadable or not indexed; review or restore the workspace before cleanup",
+                ),
+            )));
+        }
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_oauth_credential_refs WHERE credential_id=?1)",
+            [credential_id],
             |row| row.get(0),
         )
     }

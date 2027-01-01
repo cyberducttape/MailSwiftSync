@@ -80,6 +80,160 @@ fn oauth_cleanup_detects_references_in_durable_mailbox_overrides() {
 }
 
 #[test]
+fn oauth_cleanup_detects_references_in_historical_run_snapshots() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("OAuth historical snapshot", "source", "destination")
+        .unwrap();
+    let job = store
+        .add_mailbox(&project.id, "alice@example.org", "alice@example.net")
+        .unwrap();
+    let credential_id = format!(
+        "mailswiftsync-source-alice@example.org-{}",
+        uuid::Uuid::new_v4()
+    );
+    let mut form = crate::migration_plan::Form::default();
+    form.profile.source_credential_id = credential_id.clone();
+    store
+        .begin_run_with_snapshot(
+            &project.id,
+            &job,
+            &uuid::Uuid::new_v4().to_string(),
+            "imapsync",
+            &form.plan_snapshot(),
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .oauth_credential_is_referenced_by_queue(&credential_id)
+            .unwrap()
+    );
+    let query_plan = store
+        .connection
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM run_oauth_credential_refs WHERE credential_id=?1)",
+        )
+        .unwrap()
+        .query_map([credential_id], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+        .join(" ");
+    assert!(query_plan.contains("idx_run_oauth_credential_refs_credential"));
+}
+
+#[test]
+fn oauth_snapshot_reference_migration_backfills_legacy_runs() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("OAuth legacy snapshot", "source", "destination")
+        .unwrap();
+    let credential_id = format!(
+        "mailswiftsync-source-alice@example.org-{}",
+        uuid::Uuid::new_v4()
+    );
+    store
+        .connection
+        .execute_batch(
+            "DROP TRIGGER run_oauth_snapshot_index_insert;
+             DROP TRIGGER run_oauth_snapshot_index_update;
+             DROP TABLE run_oauth_credential_refs;
+             DROP TABLE run_oauth_snapshot_index;
+             PRAGMA user_version=41;",
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO runs(id,project_id,engine,phase_at_start,plan_snapshot,status) VALUES('legacy-oauth-snapshot',?1,'imapsync','migration',?2,'completed')",
+            rusqlite::params![
+                project.id,
+                format!(
+                    "[profile]\nsource_credential_id = \"{credential_id}\"\ndestination_credential_id = \"\"\n"
+                )
+            ],
+        )
+        .unwrap();
+
+    store.migrate().unwrap();
+    assert!(
+        store
+            .oauth_credential_is_referenced_by_queue(&credential_id)
+            .unwrap()
+    );
+}
+
+#[test]
+fn oauth_run_reference_lookup_remains_indexed_at_100k_records() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("OAuth scale references", "source", "destination")
+        .unwrap();
+    let run_id = "oauth-reference-scale-run";
+    store
+        .connection
+        .execute(
+            "INSERT INTO runs(id,project_id,engine,phase_at_start,plan_snapshot,status) VALUES(?1,?2,'imapsync','migration','','completed')",
+            rusqlite::params![run_id, project.id],
+        )
+        .unwrap();
+    store
+        .refresh_pending_run_oauth_snapshot_references()
+        .unwrap();
+    let candidate = format!(
+        "mailswiftsync-source-alice@example.org-{}",
+        uuid::Uuid::new_v4()
+    );
+    let tx = store.connection.unchecked_transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO run_oauth_credential_refs(run_id,credential_id) VALUES(?1,?2)")
+            .unwrap();
+        for sequence in 0..100_000 {
+            insert
+                .execute(rusqlite::params![run_id, format!("synthetic-{sequence}")])
+                .unwrap();
+        }
+        insert
+            .execute(rusqlite::params![run_id, candidate])
+            .unwrap();
+    }
+    tx.commit().unwrap();
+
+    assert!(
+        store
+            .oauth_credential_is_referenced_by_queue(&candidate)
+            .unwrap()
+    );
+}
+
+#[test]
+fn oauth_cleanup_fails_closed_on_unreadable_run_snapshot() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("OAuth unreadable snapshot", "source", "destination")
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO runs(id,project_id,engine,phase_at_start,plan_snapshot,status) VALUES('unreadable-snapshot',?1,'imapsync','migration','not valid TOML [', 'completed')",
+            [&project.id],
+        )
+        .unwrap();
+    let credential_id = format!(
+        "mailswiftsync-source-alice@example.org-{}",
+        uuid::Uuid::new_v4()
+    );
+
+    assert!(
+        store
+            .oauth_credential_is_referenced_by_queue(&credential_id)
+            .is_err()
+    );
+}
+
+#[test]
 fn mailbox_state_wire_values_and_policy_are_centralized() {
     let states = [
         MailboxState::Queued,

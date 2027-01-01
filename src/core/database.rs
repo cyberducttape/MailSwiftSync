@@ -530,7 +530,8 @@ impl StateStore {
         // version 39 records operator project holds that stop new launches,
         // and version 40 stores stable terminal failure codes on runs,
         // version 41 tracks OAuth keyring references through attachment or
-        // cleanup without putting credential secrets in the ledger.
+        // cleanup without putting credential secrets in the ledger; version
+        // 42 indexes OAuth references held by immutable run snapshots.
         // Keep the compatibility column checks below for pre-versioned alpha
         // databases, then stamp the completed layout explicitly.
         let stored_schema_version: i64 =
@@ -599,6 +600,12 @@ impl StateStore {
                  CREATE INDEX IF NOT EXISTS idx_batch_plans_project ON batch_plans(project_id);
                  CREATE TABLE IF NOT EXISTS transfer_pass_folders (run_id TEXT NOT NULL, attempt INTEGER NOT NULL, side INTEGER NOT NULL CHECK(side IN (0,1)), folder_digest TEXT NOT NULL, uidvalidity INTEGER NOT NULL CHECK(uidvalidity >= 0), uidnext INTEGER NOT NULL CHECK(uidnext >= 0), exists_count INTEGER NOT NULL CHECK(exists_count >= 0), verified_through_uid INTEGER NOT NULL CHECK(verified_through_uid >= 0), staged_messages INTEGER NOT NULL CHECK(staged_messages >= 0), complete INTEGER NOT NULL CHECK(complete IN (0,1)), scan_started_at TEXT, scan_completed_at TEXT, source_revalidated_at TEXT, destination_revalidated_at TEXT, PRIMARY KEY(run_id, attempt, side, folder_digest), FOREIGN KEY(run_id, attempt) REFERENCES transfer_passes(run_id, attempt));
                  CREATE TABLE IF NOT EXISTS verification_run_folders (run_id TEXT NOT NULL REFERENCES runs(id), side INTEGER NOT NULL CHECK(side IN (0,1)), folder_digest TEXT NOT NULL, uidvalidity INTEGER NOT NULL CHECK(uidvalidity >= 0), uidnext INTEGER NOT NULL CHECK(uidnext >= 0), exists_count INTEGER NOT NULL CHECK(exists_count >= 0), verified_through_uid INTEGER NOT NULL CHECK(verified_through_uid >= 0), staged_messages INTEGER NOT NULL CHECK(staged_messages >= 0), complete INTEGER NOT NULL CHECK(complete IN (0,1)), scan_started_at TEXT, scan_completed_at TEXT, source_revalidated_at TEXT, destination_revalidated_at TEXT, PRIMARY KEY(run_id, side, folder_digest));
+                 CREATE TABLE IF NOT EXISTS run_oauth_snapshot_index (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, parse_status INTEGER NOT NULL CHECK(parse_status IN (0,1,2)));
+                 CREATE TABLE IF NOT EXISTS run_oauth_credential_refs (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, credential_id TEXT NOT NULL, PRIMARY KEY(run_id,credential_id));
+                 CREATE INDEX IF NOT EXISTS idx_run_oauth_snapshot_index_status ON run_oauth_snapshot_index(parse_status,run_id);
+                 CREATE INDEX IF NOT EXISTS idx_run_oauth_credential_refs_credential ON run_oauth_credential_refs(credential_id,run_id);
+                 CREATE TRIGGER IF NOT EXISTS run_oauth_snapshot_index_insert AFTER INSERT ON runs BEGIN INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0); END;
+                 CREATE TRIGGER IF NOT EXISTS run_oauth_snapshot_index_update AFTER UPDATE OF plan_snapshot ON runs WHEN OLD.plan_snapshot<>NEW.plan_snapshot BEGIN DELETE FROM run_oauth_credential_refs WHERE run_id=NEW.id; INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0) ON CONFLICT(run_id) DO UPDATE SET parse_status=0; END;
                  CREATE INDEX IF NOT EXISTS idx_events_project_created ON events(project_id, created_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_events_project_kind_id ON events(project_id, kind, id DESC);
                  CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(endpoint_digest, status, next_attempt_at, created_at);
@@ -606,6 +613,7 @@ impl StateStore {
                  CREATE INDEX IF NOT EXISTS idx_evidence_history_job_captured ON evidence_history(job_id, captured_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_active_processes_pid ON active_processes(pid);",
             )?;
+        Self::migrate_run_oauth_snapshot_index(&tx)?;
         Self::migrate_webhook_delivery_leases(&tx)?;
         let cutover_columns = tx
             .prepare("PRAGMA table_info(cutover_workflows)")?
@@ -1114,6 +1122,102 @@ impl StateStore {
             )?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn oauth_credential_ids_from_run_snapshot(snapshot: &str) -> Result<Vec<String>, ()> {
+        if snapshot.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let document = toml::from_str::<toml::Value>(snapshot).map_err(|_| ())?;
+        let profile = document
+            .get("profile")
+            .and_then(toml::Value::as_table)
+            .ok_or(())?;
+        let mut ids = BTreeSet::new();
+        for (field, required) in [
+            ("source_credential_id", true),
+            ("source_oauth_refresh_credential_id", false),
+            ("destination_credential_id", true),
+            ("destination_oauth_refresh_credential_id", false),
+        ] {
+            let value = match profile.get(field) {
+                Some(value) => value,
+                None if required => return Err(()),
+                None => continue,
+            };
+            let id = value.as_str().ok_or(())?.trim();
+            if super::valid_generated_oauth_keyring_id(id) {
+                ids.insert(id.to_owned());
+            }
+        }
+        Ok(ids.into_iter().collect())
+    }
+
+    pub(super) fn index_run_oauth_snapshot_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        run_id: &str,
+        snapshot: &str,
+    ) -> rusqlite::Result<()> {
+        tx.execute(
+            "DELETE FROM run_oauth_credential_refs WHERE run_id=?1",
+            [run_id],
+        )?;
+        match Self::oauth_credential_ids_from_run_snapshot(snapshot) {
+            Ok(ids) => {
+                for credential_id in ids {
+                    tx.execute(
+                        "INSERT INTO run_oauth_credential_refs(run_id,credential_id) VALUES(?1,?2)",
+                        rusqlite::params![run_id, credential_id],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(?1,1) ON CONFLICT(run_id) DO UPDATE SET parse_status=1",
+                    [run_id],
+                )?;
+            }
+            Err(()) => {
+                tx.execute(
+                    "INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(?1,2) ON CONFLICT(run_id) DO UPDATE SET parse_status=2",
+                    [run_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh_pending_run_oauth_snapshot_references(&self) -> rusqlite::Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        let pending = tx
+            .prepare(
+                "SELECT r.id,r.plan_snapshot FROM run_oauth_snapshot_index i JOIN runs r ON r.id=i.run_id WHERE i.parse_status=0 ORDER BY i.run_id",
+            )?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (run_id, snapshot) in pending {
+            Self::index_run_oauth_snapshot_in_tx(&tx, &run_id, &snapshot)?;
+        }
+        tx.commit()
+    }
+
+    fn migrate_run_oauth_snapshot_index(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute(
+            "INSERT OR IGNORE INTO run_oauth_snapshot_index(run_id,parse_status) SELECT id,0 FROM runs",
+            [],
+        )?;
+        let pending = tx
+            .prepare(
+                "SELECT r.id,r.plan_snapshot FROM run_oauth_snapshot_index i JOIN runs r ON r.id=i.run_id WHERE i.parse_status=0 ORDER BY i.run_id",
+            )?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (run_id, snapshot) in pending {
+            Self::index_run_oauth_snapshot_in_tx(tx, &run_id, &snapshot)?;
+        }
         Ok(())
     }
 

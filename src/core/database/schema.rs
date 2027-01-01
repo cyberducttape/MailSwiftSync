@@ -162,6 +162,20 @@ impl StateStore {
                 ],
             ),
             (
+                "run_oauth_snapshot_index",
+                &[
+                    ("run_id", "TEXT", false, 1),
+                    ("parse_status", "INTEGER", true, 0),
+                ],
+            ),
+            (
+                "run_oauth_credential_refs",
+                &[
+                    ("run_id", "TEXT", true, 1),
+                    ("credential_id", "TEXT", true, 2),
+                ],
+            ),
+            (
                 "active_processes",
                 &[
                     ("run_id", "TEXT", true, 1),
@@ -555,6 +569,14 @@ impl StateStore {
                 ],
             ),
             (
+                "run_oauth_snapshot_index",
+                &[("runs", "run_id", "id", "NO ACTION", "CASCADE", "NONE")],
+            ),
+            (
+                "run_oauth_credential_refs",
+                &[("runs", "run_id", "id", "NO ACTION", "CASCADE", "NONE")],
+            ),
+            (
                 "active_processes",
                 &[
                     ("runs", "run_id", "id", "NO ACTION", "NO ACTION", "NONE"),
@@ -841,6 +863,18 @@ impl StateStore {
                 false,
             ),
             (
+                "idx_run_oauth_snapshot_index_status",
+                &["parse_status", "run_id"],
+                false,
+                false,
+            ),
+            (
+                "idx_run_oauth_credential_refs_credential",
+                &["credential_id", "run_id"],
+                false,
+                false,
+            ),
+            (
                 "idx_events_project_created",
                 &["project_id", "created_at"],
                 false,
@@ -928,6 +962,14 @@ impl StateStore {
             ("idx_mailbox_jobs_project_rowid", "mailbox_jobs"),
             ("idx_runs_project_started", "runs"),
             ("idx_runs_job_started", "runs"),
+            (
+                "idx_run_oauth_snapshot_index_status",
+                "run_oauth_snapshot_index",
+            ),
+            (
+                "idx_run_oauth_credential_refs_credential",
+                "run_oauth_credential_refs",
+            ),
             ("idx_events_project_created", "events"),
             ("idx_events_project_kind_id", "events"),
             ("idx_evidence_history_job_captured", "evidence_history"),
