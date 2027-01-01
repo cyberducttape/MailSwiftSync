@@ -679,6 +679,17 @@ pub(crate) fn store_refresh_config(
     keyring_id: &str,
     config: &OAuthRefreshConfig,
 ) -> Result<(), String> {
+    crate::oauth_refresh::durable::with_oauth_refresh_lock(keyring_id, || {
+        store_refresh_config_locked(keyring_id, config)
+    })
+}
+
+/// Store and verify an OAuth configuration when the caller already holds the
+/// credential's refresh lock across a larger lifecycle transition.
+pub(crate) fn store_refresh_config_locked(
+    keyring_id: &str,
+    config: &OAuthRefreshConfig,
+) -> Result<(), String> {
     let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
         .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
     entry
@@ -687,8 +698,19 @@ pub(crate) fn store_refresh_config(
     let stored = Zeroizing::new(entry.get_password().map_err(|error| {
         format!("The OAuth refresh configuration could not be read back from the keyring: {error}")
     })?);
-    let decoded = crate::oauth_refresh::decode_refresh_config(&stored)?;
-    if decoded.refresh_token.as_str() != config.refresh_token.as_str() {
+    verify_refresh_config_readback(config, &stored)
+}
+
+fn verify_refresh_config_readback(
+    expected: &OAuthRefreshConfig,
+    stored: &str,
+) -> Result<(), String> {
+    let decoded = crate::oauth_refresh::decode_refresh_config(stored)?;
+    if decoded.token_endpoint != expected.token_endpoint
+        || decoded.client_id != expected.client_id
+        || decoded.client_secret.as_str() != expected.client_secret.as_str()
+        || decoded.refresh_token.as_str() != expected.refresh_token.as_str()
+    {
         return Err("The OS keyring returned a different OAuth refresh configuration".into());
     }
     Ok(())
@@ -778,6 +800,48 @@ pub(crate) fn is_generated_refresh_credential_id(id: &str) -> bool {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn keyring_readback_requires_every_oauth_configuration_field_to_match() {
+        let expected = OAuthRefreshConfig {
+            token_endpoint: "https://oauth.example.test/token".into(),
+            client_id: "client-a".into(),
+            client_secret: SecretString::from("client-secret-a"),
+            refresh_token: SecretString::from("refresh-token-a"),
+        };
+        let matching = crate::oauth_refresh::encode_refresh_config(&expected);
+        assert!(verify_refresh_config_readback(&expected, &matching).is_ok());
+
+        for changed in [
+            OAuthRefreshConfig {
+                token_endpoint: "https://other.example.test/token".into(),
+                client_id: expected.client_id.clone(),
+                client_secret: SecretString::from(expected.client_secret.as_str()),
+                refresh_token: SecretString::from(expected.refresh_token.as_str()),
+            },
+            OAuthRefreshConfig {
+                token_endpoint: expected.token_endpoint.clone(),
+                client_id: "client-b".into(),
+                client_secret: SecretString::from(expected.client_secret.as_str()),
+                refresh_token: SecretString::from(expected.refresh_token.as_str()),
+            },
+            OAuthRefreshConfig {
+                token_endpoint: expected.token_endpoint.clone(),
+                client_id: expected.client_id.clone(),
+                client_secret: SecretString::from("client-secret-b"),
+                refresh_token: SecretString::from(expected.refresh_token.as_str()),
+            },
+            OAuthRefreshConfig {
+                token_endpoint: expected.token_endpoint.clone(),
+                client_id: expected.client_id.clone(),
+                client_secret: SecretString::from(expected.client_secret.as_str()),
+                refresh_token: SecretString::from("refresh-token-b"),
+            },
+        ] {
+            let encoded = crate::oauth_refresh::encode_refresh_config(&changed);
+            assert!(verify_refresh_config_readback(&expected, &encoded).is_err());
+        }
+    }
 
     fn google() -> ProviderProfile {
         provider_profile("google", ProviderOverrides::default()).unwrap()

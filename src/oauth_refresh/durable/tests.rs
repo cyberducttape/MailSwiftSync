@@ -1,6 +1,6 @@
 use super::{
     oauth_refresh_credential_digest, oauth_refresh_file_recovery_path, oauth_refresh_lock_path,
-    oauth_refresh_recovery_path, read_pending_oauth_refresh_recovery,
+    oauth_refresh_recovery_path, read_pending_oauth_refresh_recovery, with_oauth_refresh_lock_in,
 };
 
 #[test]
@@ -81,5 +81,53 @@ fn malformed_recovery_metadata_fails_closed_before_restoring_a_token() {
             assert!(error.contains("unsupported version"), "{error}");
         }
     }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn credential_storage_and_cleanup_share_one_serialized_lock() {
+    use std::sync::mpsc;
+
+    let directory =
+        std::env::temp_dir().join(format!("mss-oauth-lifecycle-lock-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    crate::credentials::restrict_directory_permissions(&directory).unwrap();
+    let credential_id = format!("mailswiftsync-source-lock-{}", uuid::Uuid::new_v4());
+    let (first_entered_tx, first_entered_rx) = mpsc::channel();
+    let (release_first_tx, release_first_rx) = mpsc::channel();
+    let first_directory = directory.clone();
+    let first_id = credential_id.clone();
+    let first = std::thread::spawn(move || {
+        with_oauth_refresh_lock_in(&first_directory, &first_id, || {
+            first_entered_tx.send(()).unwrap();
+            release_first_rx.recv().unwrap();
+            Ok(())
+        })
+    });
+    first_entered_rx.recv().unwrap();
+
+    let (second_attempting_tx, second_attempting_rx) = mpsc::channel();
+    let (second_entered_tx, second_entered_rx) = mpsc::channel();
+    let second_directory = directory.clone();
+    let second_id = credential_id.clone();
+    let second = std::thread::spawn(move || {
+        second_attempting_tx.send(()).unwrap();
+        with_oauth_refresh_lock_in(&second_directory, &second_id, || {
+            second_entered_tx.send(()).unwrap();
+            Ok(())
+        })
+    });
+    second_attempting_rx.recv().unwrap();
+    assert!(
+        second_entered_rx
+            .recv_timeout(std::time::Duration::from_millis(40))
+            .is_err()
+    );
+    release_first_tx.send(()).unwrap();
+    first.join().unwrap().unwrap();
+    second_entered_rx
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap();
+    second.join().unwrap().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }

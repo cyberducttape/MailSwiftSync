@@ -186,7 +186,22 @@ pub(crate) fn with_oauth_refresh_lock<T>(
     keyring_id: &str,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let _lock = acquire_oauth_refresh_lock(keyring_id)?;
+    let lock_directory = dirs_next::data_local_dir()
+        .ok_or_else(|| "could not determine a private directory for OAuth coordination".to_owned())?
+        .join("mailswiftsync")
+        .join("oauth-refresh-locks");
+    crate::credentials::ensure_private_directory(&lock_directory)
+        .map_err(|error| format!("could not secure OAuth coordination directory: {error}"))?;
+    with_oauth_refresh_lock_in(&lock_directory, keyring_id, operation)
+}
+
+fn with_oauth_refresh_lock_in<T>(
+    lock_directory: &std::path::Path,
+    keyring_id: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock =
+        acquire_oauth_refresh_lock_in(lock_directory, keyring_id, OAUTH_REFRESH_LOCK_TIMEOUT)?;
     operation()
 }
 

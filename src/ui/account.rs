@@ -2787,28 +2787,28 @@ impl App {
             "mailswiftsync-oauth-credential-persistence",
             cleanup_activity.clone(),
             move || {
-                let keyring_result = match crate::core::StateStore::open_for_control(
-                &cleanup_ledger_path,
-            ) {
-                Err(error) => Err(format!(
-                    "OAuth credentials were not saved because cleanup tracking could not be opened: {error}"
-                )),
-                Ok(store) => match store.set_oauth_cleanup_phase(&target, "pending") {
-                    Err(error) => Err(format!(
-                        "OAuth credentials were not saved because cleanup tracking could not be written: {error}"
-                    )),
-                    Ok(()) => match crate::oauth_authorize::store_refresh_config(&target, &config) {
-                        Ok(()) => store
+                let keyring_result = crate::oauth_refresh::durable::with_oauth_refresh_lock(
+                    &target,
+                    || {
+                        let store = crate::core::StateStore::open_for_control(&cleanup_ledger_path)
+                            .map_err(|error| {
+                                format!("OAuth credentials were not saved because cleanup tracking could not be opened: {error}")
+                            })?;
+                        store
+                            .set_oauth_cleanup_phase(&target, "pending")
+                            .map_err(|error| {
+                                format!("OAuth credentials were not saved because cleanup tracking could not be written: {error}")
+                            })?;
+                        crate::oauth_authorize::store_refresh_config_locked(&target, &config)?;
+                        store
                             .set_oauth_cleanup_phase(&target, "stored")
                             .map_err(|error| {
                                 format!(
                                     "OAuth credentials were stored, but their cleanup state could not be recorded: {error}"
                                 )
-                            }),
-                        Err(error) => Err(error),
+                            })
                     },
-                },
-            };
+                );
                 let persisted = crate::ui::app_state::OAuthAuthorizationPersisted {
                     result,
                     credential_id: target,
