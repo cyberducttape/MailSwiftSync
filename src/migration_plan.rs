@@ -146,13 +146,10 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         crate::credentials::restrict_directory_permissions(&directory).unwrap();
         let path = directory.join("profile.toml");
-        let old_contents = b"broken = [";
+        let old_contents = b"broken = [ \xff";
         std::fs::write(&path, old_contents).unwrap();
 
-        let expected = saved_profile_revision(
-            Some(path.clone()),
-            Some(std::str::from_utf8(old_contents).unwrap()),
-        );
+        let expected = saved_profile_revision(Some(path.clone()), Some(old_contents.as_slice()));
         let backup = replace_profile_preserving_unreadable(
             &path,
             &path,
@@ -267,7 +264,7 @@ mod tests {
         let path = directory.join("profile.toml");
         let malformed = "broken = [";
         std::fs::write(&path, malformed).unwrap();
-        let expected = saved_profile_revision(Some(path.clone()), Some(malformed));
+        let expected = saved_profile_revision(Some(path.clone()), Some(malformed.as_bytes()));
         let new_profile = "format = 'repaired-by-another-process'\n";
 
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();

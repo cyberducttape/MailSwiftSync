@@ -661,14 +661,7 @@ impl App {
             );
             return;
         };
-        let attached_ids: Vec<String> = [
-            form.profile.source_oauth_refresh_credential_id.trim(),
-            form.profile.destination_oauth_refresh_credential_id.trim(),
-        ]
-        .into_iter()
-        .filter(|id| crate::oauth_authorize::is_generated_refresh_credential_id(id))
-        .map(str::to_owned)
-        .collect();
+        let attached_ids = generated_profile_oauth_ids(&form);
         self.start_profile_save_task(move || {
             form.save_with_revision(&expected_revision)
                 .map(|profile_revision| ProfileSaveResult {

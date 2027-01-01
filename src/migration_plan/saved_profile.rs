@@ -28,13 +28,12 @@ impl std::fmt::Display for SavedProfileLoadError {
 
 pub(super) fn saved_profile_revision(
     path: Option<PathBuf>,
-    contents: Option<&str>,
+    contents: Option<&[u8]>,
 ) -> SavedProfileRevision {
     SavedProfileRevision {
         path,
-        sha256: contents.map(|contents| {
-            crate::oauth_refresh::durable::digest_hex(&Sha256::digest(contents.as_bytes()))
-        }),
+        sha256: contents
+            .map(|contents| crate::oauth_refresh::durable::digest_hex(&Sha256::digest(contents))),
     }
 }
 
@@ -90,7 +89,7 @@ pub(super) struct SavedProfile<'a> {
     pub(super) profile: &'a Profile,
 }
 
-pub(super) fn read_profile_file(path: &Path) -> std::io::Result<String> {
+pub(super) fn read_profile_file(path: &Path) -> std::io::Result<Vec<u8>> {
     let path_metadata = std::fs::symlink_metadata(path)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         return Err(Error::new(
@@ -135,17 +134,17 @@ pub(super) fn read_profile_file(path: &Path) -> std::io::Result<String> {
             format!("profile exceeds the {MAX_PROFILE_BYTES}-byte limit"),
         ));
     }
-    let mut text = String::new();
+    let mut contents = Vec::new();
     file.by_ref()
         .take(MAX_PROFILE_BYTES + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_PROFILE_BYTES {
+        .read_to_end(&mut contents)?;
+    if contents.len() as u64 > MAX_PROFILE_BYTES {
         return Err(Error::new(
             ErrorKind::InvalidData,
             format!("profile exceeds the {MAX_PROFILE_BYTES}-byte limit"),
         ));
     }
-    Ok(text)
+    Ok(contents)
 }
 
 fn open_profile_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -342,11 +341,11 @@ impl Form {
             .ok_or_else(|| {
                 load_error("Saved profile path has no configuration directory.", None)
             })?;
-        let text = match read_profile_file(&path) {
-            Ok(text) => Some((path, text)),
+        let stored = match read_profile_file(&path) {
+            Ok(contents) => Some((path, contents)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match read_profile_file(&legacy) {
-                    Ok(text) => Some((legacy, text)),
+                    Ok(contents) => Some((legacy, contents)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => {
                         return Err(load_error(
@@ -363,9 +362,13 @@ impl Form {
                 ));
             }
         };
-        if let Some((path, text)) = text {
-            let revision = saved_profile_revision(Some(path.clone()), Some(&text));
-            form.profile = decode_saved_profile(&path, &text)
+        if let Some((path, contents)) = stored {
+            // Fingerprint the raw bytes before decoding, so a profile with
+            // damaged encoding can still be identified and repaired.
+            let revision = saved_profile_revision(Some(path.clone()), Some(&contents));
+            form.profile = std::str::from_utf8(&contents)
+                .map_err(|error| format!("could not read profile: {error}"))
+                .and_then(|text| decode_saved_profile(&path, text))
                 .map_err(|error| load_error(error, Some(revision.clone())))?;
             Ok((form, revision))
         } else {
@@ -441,7 +444,7 @@ impl Form {
         })
         .map_err(|e| e.to_string())?;
         write_private_atomic(&path, &content).map_err(|e| e.to_string())?;
-        Ok(saved_profile_revision(Some(path), Some(&content)))
+        Ok(saved_profile_revision(Some(path), Some(content.as_bytes())))
     }
 
     /// Replace an unreadable saved profile only after preserving the prior
@@ -522,7 +525,10 @@ impl Form {
             &content,
             expected_revision.sha256.as_deref(),
         )?;
-        Ok((backup, saved_profile_revision(Some(path), Some(&content))))
+        Ok((
+            backup,
+            saved_profile_revision(Some(path), Some(content.as_bytes())),
+        ))
     }
 }
 

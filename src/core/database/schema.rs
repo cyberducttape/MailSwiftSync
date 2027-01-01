@@ -777,27 +777,14 @@ impl StateStore {
         // The derived OAuth ownership index is part of the credential safety
         // boundary. Validate trigger bodies, not only names: a stale or
         // no-op trigger can make an existing run look unattached.
-        for (name, required) in [
-            (
-                "run_oauth_snapshot_index_insert",
-                &[
-                    "after insert on runs",
-                    "insert into run_oauth_snapshot_index",
-                    "values(new.id,0)",
-                ][..],
-            ),
-            (
-                "run_oauth_snapshot_index_update",
-                &[
-                    "after update of plan_snapshot on runs",
-                    "when old.plan_snapshot<>new.plan_snapshot",
-                    "delete from run_oauth_credential_refs where run_id=new.id",
-                    "insert into run_oauth_snapshot_index",
-                    "values(new.id,0)",
-                    "on conflict(run_id) do update set parse_status=0",
-                ][..],
-            ),
-        ] {
+        let normalize = |sql: &str| {
+            sql.trim_end_matches(';')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase()
+        };
+        for (name, definition) in super::RUN_OAUTH_INDEX_TRIGGERS {
             let sql: Option<String> = connection
                 .query_row(
                     "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?1 AND tbl_name='runs'",
@@ -805,13 +792,7 @@ impl StateStore {
                     |row| row.get(0),
                 )
                 .optional()?;
-            let normalized = sql.map(|sql| {
-                sql.to_ascii_lowercase()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            });
-            if !normalized.is_some_and(|sql| required.iter().all(|part| sql.contains(part))) {
+            if sql.is_none_or(|sql| normalize(&sql) != normalize(definition)) {
                 return Err(rusqlite::Error::InvalidQuery);
             }
         }

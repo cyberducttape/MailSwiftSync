@@ -717,6 +717,8 @@ fn verify_refresh_config_readback(
 }
 
 /// Delete and reconcile a generated credential when the caller already holds
+/// its refresh lock. The caller must have checked ownership and obtained the
+/// operator's confirmation that other workspaces and backups do not use it.
 pub(crate) fn delete_generated_oauth_refresh_credential_locked(
     keyring_id: &str,
 ) -> Result<(), String> {

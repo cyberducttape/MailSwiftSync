@@ -300,6 +300,67 @@ fn oversized_historical_snapshot_stays_uncertain_without_loading_it_for_cleanup(
 }
 
 #[test]
+fn invalid_utf8_historical_snapshot_stays_uncertain_without_aborting_migration() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("Damaged OAuth snapshot", "source", "destination")
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO runs(id,project_id,engine,phase_at_start,plan_snapshot,status) VALUES('damaged-oauth-snapshot',?1,'imapsync','migration',CAST(x'70ff' AS TEXT),'completed')",
+            [&project.id],
+        )
+        .unwrap();
+    store
+        .connection
+        .pragma_update(None, "user_version", 42)
+        .unwrap();
+
+    store.migrate().unwrap();
+
+    let status: i64 = store
+        .connection
+        .query_row(
+            "SELECT parse_status FROM run_oauth_snapshot_index WHERE run_id='damaged-oauth-snapshot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, 2);
+    let candidate = format!("mailswiftsync-source-alice-{}", uuid::Uuid::new_v4());
+    assert!(
+        store
+            .oauth_credential_is_referenced_by_queue(&candidate)
+            .is_err()
+    );
+}
+
+#[test]
+fn weakened_oauth_index_trigger_is_refused_for_control_and_repaired_on_open() {
+    let directory =
+        std::env::temp_dir().join(format!("mss-oauth-trigger-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    crate::credentials::restrict_directory_permissions(&directory).unwrap();
+    let path = directory.join("state.db");
+    let store = StateStore::open(&path).unwrap();
+    // Every expected clause is present, but the trigger can never fire.
+    store
+        .connection
+        .execute_batch(
+            "DROP TRIGGER run_oauth_snapshot_index_update;
+             CREATE TRIGGER run_oauth_snapshot_index_update AFTER UPDATE OF plan_snapshot ON runs WHEN OLD.plan_snapshot<>NEW.plan_snapshot AND 0 BEGIN DELETE FROM run_oauth_credential_refs WHERE run_id=NEW.id; INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0) ON CONFLICT(run_id) DO UPDATE SET parse_status=0; END;",
+        )
+        .unwrap();
+    drop(store);
+
+    assert!(StateStore::open_for_control(&path).is_err());
+    drop(StateStore::open(&path).unwrap());
+    drop(StateStore::open_for_control(&path).unwrap());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn oauth_snapshot_backfill_crosses_byte_bounded_batches_without_missing_references() {
     const RUNS: usize = 160;
     const PADDING_BYTES: usize = 64 * 1024;

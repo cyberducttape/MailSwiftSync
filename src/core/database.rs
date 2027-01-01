@@ -11,6 +11,20 @@ use files::{
 const RUN_OAUTH_INDEX_BATCH_ROWS: i64 = 32;
 const RUN_OAUTH_INDEX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Triggers that keep the OAuth ownership index complete. Migration creates
+/// them and schema validation compares the stored SQL with these definitions,
+/// so a weakened trigger cannot pass as the real one.
+pub(super) const RUN_OAUTH_INDEX_TRIGGERS: [(&str, &str); 2] = [
+    (
+        "run_oauth_snapshot_index_insert",
+        "CREATE TRIGGER run_oauth_snapshot_index_insert AFTER INSERT ON runs BEGIN INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0); END;",
+    ),
+    (
+        "run_oauth_snapshot_index_update",
+        "CREATE TRIGGER run_oauth_snapshot_index_update AFTER UPDATE OF plan_snapshot ON runs WHEN OLD.plan_snapshot<>NEW.plan_snapshot BEGIN DELETE FROM run_oauth_credential_refs WHERE run_id=NEW.id; INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0) ON CONFLICT(run_id) DO UPDATE SET parse_status=0; END;",
+    ),
+];
+
 type SchemaColumn = (&'static str, &'static str, bool, i64);
 type SchemaTable = (&'static str, &'static [SchemaColumn]);
 type ForeignKey = (
@@ -534,7 +548,8 @@ impl StateStore {
         // and version 40 stores stable terminal failure codes on runs,
         // version 41 tracks OAuth keyring references through attachment or
         // cleanup without putting credential secrets in the ledger; version
-        // 42 indexes OAuth references held by immutable run snapshots.
+        // 42 indexes OAuth references held by immutable run snapshots, and
+        // version 43 rebuilds that index with an explicit unreadable state.
         // Keep the compatibility column checks below for pre-versioned alpha
         // databases, then stamp the completed layout explicitly.
         let stored_schema_version: i64 =
@@ -617,10 +632,6 @@ impl StateStore {
                  CREATE TABLE IF NOT EXISTS run_oauth_credential_refs (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, credential_id TEXT NOT NULL, PRIMARY KEY(run_id,credential_id));
                  CREATE INDEX IF NOT EXISTS idx_run_oauth_snapshot_index_status ON run_oauth_snapshot_index(parse_status,run_id);
                  CREATE INDEX IF NOT EXISTS idx_run_oauth_credential_refs_credential ON run_oauth_credential_refs(credential_id,run_id);
-                 DROP TRIGGER IF EXISTS run_oauth_snapshot_index_insert;
-                 DROP TRIGGER IF EXISTS run_oauth_snapshot_index_update;
-                 CREATE TRIGGER run_oauth_snapshot_index_insert AFTER INSERT ON runs BEGIN INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0); END;
-                 CREATE TRIGGER run_oauth_snapshot_index_update AFTER UPDATE OF plan_snapshot ON runs WHEN OLD.plan_snapshot<>NEW.plan_snapshot BEGIN DELETE FROM run_oauth_credential_refs WHERE run_id=NEW.id; INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0) ON CONFLICT(run_id) DO UPDATE SET parse_status=0; END;
                  CREATE INDEX IF NOT EXISTS idx_events_project_created ON events(project_id, created_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_events_project_kind_id ON events(project_id, kind, id DESC);
                  CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(endpoint_digest, status, next_attempt_at, created_at);
@@ -628,6 +639,9 @@ impl StateStore {
                  CREATE INDEX IF NOT EXISTS idx_evidence_history_job_captured ON evidence_history(job_id, captured_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_active_processes_pid ON active_processes(pid);",
             )?;
+        for (_, definition) in RUN_OAUTH_INDEX_TRIGGERS {
+            tx.execute_batch(definition)?;
+        }
         Self::migrate_run_oauth_snapshot_index(&tx)?;
         Self::migrate_webhook_delivery_leases(&tx)?;
         let cutover_columns = tx
@@ -1169,35 +1183,37 @@ impl StateStore {
         Ok(ids.into_iter().collect())
     }
 
+    /// Index one run's snapshot. Batch admission calls this once per mailbox,
+    /// so its statements are cached on the connection.
     pub(super) fn index_run_oauth_snapshot_in_tx(
         tx: &rusqlite::Transaction<'_>,
         run_id: &str,
         snapshot: &str,
     ) -> rusqlite::Result<()> {
-        tx.execute(
-            "DELETE FROM run_oauth_credential_refs WHERE run_id=?1",
-            [run_id],
-        )?;
-        match Self::oauth_credential_ids_from_run_snapshot(snapshot) {
-            Ok(ids) => {
-                for credential_id in ids {
-                    tx.execute(
-                        "INSERT INTO run_oauth_credential_refs(run_id,credential_id) VALUES(?1,?2)",
-                        rusqlite::params![run_id, credential_id],
-                    )?;
-                }
-                tx.execute(
-                    "INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(?1,1) ON CONFLICT(run_id) DO UPDATE SET parse_status=1",
-                    [run_id],
-                )?;
-            }
-            Err(()) => {
-                tx.execute(
-                    "INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(?1,2) ON CONFLICT(run_id) DO UPDATE SET parse_status=2",
-                    [run_id],
-                )?;
-            }
+        tx.prepare_cached("DELETE FROM run_oauth_credential_refs WHERE run_id=?1")?
+            .execute([run_id])?;
+        let Ok(ids) = Self::oauth_credential_ids_from_run_snapshot(snapshot) else {
+            return Self::set_run_oauth_snapshot_status(tx, run_id, 2);
+        };
+        for credential_id in ids {
+            tx.prepare_cached(
+                "INSERT INTO run_oauth_credential_refs(run_id,credential_id) VALUES(?1,?2)",
+            )?
+            .execute(rusqlite::params![run_id, credential_id])?;
         }
+        Self::set_run_oauth_snapshot_status(tx, run_id, 1)
+    }
+
+    /// Record whether a run's snapshot was parsed (1) or is uncertain (2).
+    fn set_run_oauth_snapshot_status(
+        tx: &rusqlite::Transaction<'_>,
+        run_id: &str,
+        status: i64,
+    ) -> rusqlite::Result<()> {
+        tx.prepare_cached(
+            "INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(?1,?2) ON CONFLICT(run_id) DO UPDATE SET parse_status=excluded.parse_status",
+        )?
+        .execute(rusqlite::params![run_id, status])?;
         Ok(())
     }
 
@@ -1237,7 +1253,7 @@ impl StateStore {
         loop {
             let pending = tx
                 .prepare(
-                    "SELECT r.id,length(CAST(r.plan_snapshot AS BLOB))
+                    "SELECT r.id,octet_length(r.plan_snapshot)
                      FROM run_oauth_snapshot_index i JOIN runs r ON r.id=i.run_id
                      WHERE i.parse_status=0 ORDER BY i.run_id LIMIT ?1",
                 )?
@@ -1253,10 +1269,7 @@ impl StateStore {
             let mut processed = false;
             for (run_id, snapshot_bytes) in pending {
                 if snapshot_bytes > MAX_PERSISTED_PROFILE_BYTES as u64 {
-                    tx.execute(
-                        "UPDATE run_oauth_snapshot_index SET parse_status=2 WHERE run_id=?1 AND parse_status=0",
-                        [&run_id],
-                    )?;
+                    Self::set_run_oauth_snapshot_status(tx, &run_id, 2)?;
                     processed = true;
                     continue;
                 }
@@ -1265,12 +1278,15 @@ impl StateStore {
                 {
                     break;
                 }
-                let snapshot: String = tx.query_row(
-                    "SELECT plan_snapshot FROM runs WHERE id=?1",
-                    [&run_id],
-                    |row| row.get(0),
-                )?;
-                Self::index_run_oauth_snapshot_in_tx(tx, &run_id, &snapshot)?;
+                // Read raw bytes: a snapshot with damaged encoding must leave
+                // its ownership uncertain, not abort the whole migration.
+                let snapshot: Vec<u8> = tx
+                    .prepare_cached("SELECT CAST(plan_snapshot AS BLOB) FROM runs WHERE id=?1")?
+                    .query_row([&run_id], |row| row.get(0))?;
+                match std::str::from_utf8(&snapshot) {
+                    Ok(snapshot) => Self::index_run_oauth_snapshot_in_tx(tx, &run_id, snapshot)?,
+                    Err(_) => Self::set_run_oauth_snapshot_status(tx, &run_id, 2)?,
+                }
                 batch_bytes = batch_bytes.saturating_add(snapshot_bytes);
                 processed = true;
             }

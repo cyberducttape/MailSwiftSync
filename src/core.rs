@@ -280,7 +280,12 @@ impl StateStore {
         let uuid_suffix = credential_id
             .get(uuid_start..)
             .ok_or(rusqlite::Error::InvalidQuery)?;
-        let tx = self.connection.unchecked_transaction()?;
+        // Take the write lock up front: upgrading a read transaction after
+        // another connection commits fails at once instead of waiting.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let queued_reference: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM mailbox_jobs m LEFT JOIN batch_plans p ON p.id=m.batch_plan_id WHERE instr(COALESCE(m.row_overrides,''),?1)>0 OR instr(COALESCE(m.config,p.config,''),?1)>0)",
             [uuid_suffix],
@@ -292,7 +297,7 @@ impl StateStore {
         }
         Self::index_pending_run_oauth_snapshots(&tx)?;
         let has_unreadable_snapshot: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM run_oauth_snapshot_index WHERE parse_status<>1)
+            "SELECT EXISTS(SELECT 1 FROM run_oauth_snapshot_index WHERE parse_status IN (0,2))
              OR EXISTS(
                  SELECT 1 FROM runs r LEFT JOIN run_oauth_snapshot_index i ON i.run_id=r.id
                  WHERE i.run_id IS NULL
