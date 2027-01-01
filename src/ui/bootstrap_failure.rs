@@ -1523,11 +1523,12 @@ mod tests {
         let mut app = App::from_state_path(Some(&directory.join("state.db")));
         assert!(app.workspace_switch_allowed());
 
-        let blockers: [fn(&mut App); 10] = [
+        let blockers: [fn(&mut App); 11] = [
             |app| app.capability_receiver = Some(std::sync::mpsc::channel().1),
             |app| app.live_auth_receiver = Some(std::sync::mpsc::channel().1),
             |app| app.manual_oauth_refresh_receiver = Some(std::sync::mpsc::channel().1),
             |app| app.report_export_receiver = Some(std::sync::mpsc::channel().1),
+            |app| app.profile_save_receiver = Some(std::sync::mpsc::channel().1),
             |app| app.folder_role_receiver = Some(std::sync::mpsc::channel().1),
             |app| app.keyring_operation_receiver = Some(std::sync::mpsc::channel().1),
             |app| app.engine_setup_receiver = Some(std::sync::mpsc::channel().1),
@@ -1553,6 +1554,7 @@ mod tests {
             app.live_auth_receiver = None;
             app.manual_oauth_refresh_receiver = None;
             app.report_export_receiver = None;
+            app.profile_save_receiver = None;
             app.folder_role_receiver = None;
             app.keyring_operation_receiver = None;
             app.engine_setup_receiver = None;

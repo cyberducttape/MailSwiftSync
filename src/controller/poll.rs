@@ -162,6 +162,45 @@ impl App {
             ),
             WorkerPoll::Pending => {}
         }
+        match poll_worker(&mut self.profile_save_receiver) {
+            WorkerPoll::Ready(Ok(attached_ids)) => {
+                if let Some(worker) = self.profile_save_worker.take() {
+                    let _ = worker.join();
+                }
+                match self.clear_saved_oauth_cleanup_records(&attached_ids) {
+                    Ok(()) => self.set_status(
+                        self.language.text("Profile saved without credential material."),
+                        StatusSeverity::Success,
+                    ),
+                    Err(error) => self.set_status(
+                        format!("Profile saved, but OAuth cleanup records could not be cleared and will be checked on the next launch: {error}"),
+                        StatusSeverity::Warning,
+                    ),
+                }
+            }
+            WorkerPoll::Ready(Err(error)) => {
+                if let Some(worker) = self.profile_save_worker.take() {
+                    let _ = worker.join();
+                }
+                self.set_status(
+                    format!(
+                        "{}: {error}",
+                        self.language.message("ui.could-not-save-profile")
+                    ),
+                    StatusSeverity::Error,
+                );
+            }
+            WorkerPoll::Stopped => {
+                if let Some(worker) = self.profile_save_worker.take() {
+                    let _ = worker.join();
+                }
+                self.set_status(
+                    format!("Profile save {WORKER_STOPPED_UNEXPECTEDLY}."),
+                    StatusSeverity::Error,
+                );
+            }
+            WorkerPoll::Pending => {}
+        }
         match poll_worker(&mut self.folder_role_receiver) {
             WorkerPoll::Ready(result) => self.complete_special_folder_probe(result),
             WorkerPoll::Stopped => {

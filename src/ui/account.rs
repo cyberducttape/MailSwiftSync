@@ -2975,30 +2975,22 @@ impl App {
         }
     }
 
-    pub(crate) fn clear_saved_oauth_cleanup_records(&mut self) -> Result<(), String> {
-        let attached_ids: Vec<String> = [
-            self.form.profile.source_oauth_refresh_credential_id.trim(),
-            self.form
-                .profile
-                .destination_oauth_refresh_credential_id
-                .trim(),
-        ]
-        .iter()
-        .filter(|credential_id| {
-            crate::oauth_authorize::is_generated_refresh_credential_id(credential_id)
-        })
-        .map(|credential_id| (*credential_id).to_owned())
-        .collect();
+    pub(crate) fn clear_saved_oauth_cleanup_records(
+        &mut self,
+        attached_ids: &[String],
+    ) -> Result<(), String> {
         let mut errors = Vec::new();
-        for credential_id in &attached_ids {
-            if let Err(error) = self.store.clear_oauth_cleanup_record(credential_id) {
-                errors.push(format!("{credential_id}: {error}"));
+        let mut cleared_ids = Vec::new();
+        for credential_id in attached_ids {
+            match self.store.clear_oauth_cleanup_record(credential_id) {
+                Ok(()) => cleared_ids.push(credential_id.clone()),
+                Err(error) => errors.push(format!("{credential_id}: {error}")),
             }
         }
         forget_attached_oauth_cleanup_reviews(
             &mut self.oauth_cleanup_review_ids,
             &mut self.oauth_cleanup_confirmation,
-            &attached_ids,
+            &cleared_ids,
         );
         if errors.is_empty() {
             Ok(())

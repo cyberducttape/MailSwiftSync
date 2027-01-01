@@ -58,6 +58,7 @@ impl eframe::App for App {
         }
         if ctx.input(|input| input.viewport().close_requested())
             && (self.running()
+                || self.profile_save_receiver.is_some()
                 || self
                     .oauth_cleanup_activity
                     .load(std::sync::atomic::Ordering::Acquire)
@@ -867,28 +868,7 @@ crate::ui::name_modal(ui, &modal_heading);
                             )
                             .clicked()
                         {
-                            match self.form.save() {
-                                Ok(()) => match self.clear_saved_oauth_cleanup_records() {
-                                    Ok(()) => self.set_status(
-                                        self.language
-                                            .text("Profile saved without credential material."),
-                                        StatusSeverity::Success,
-                                    ),
-                                    Err(error) => self.set_status(
-                                        format!(
-                                            "Profile saved, but OAuth cleanup records could not be cleared and will be checked on the next launch: {error}"
-                                        ),
-                                        StatusSeverity::Warning,
-                                    ),
-                                },
-                                Err(error) => self.set_status(
-                                    format!(
-                                        "{}: {error}",
-                                        self.language.message("ui.could-not-save-profile")
-                                    ),
-                                    StatusSeverity::Error,
-                                ),
-                            }
+                            self.start_profile_save();
                         }
                         if ui
                             .button(self.language.message("ui.preview-command"))

@@ -718,6 +718,8 @@ impl App {
             live_auth_receiver: None,
             manual_oauth_refresh_receiver: None,
             report_export_receiver: None,
+            profile_save_receiver: None,
+            profile_save_worker: None,
             keyring_operation_receiver: None,
             keyring_credential_checks: [None, None],
             keyring_credential_check_pending: [None, None],
