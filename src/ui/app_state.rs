@@ -665,7 +665,10 @@ impl App {
             Ok(worker) => {
                 self.profile_save_worker = Some(worker);
                 self.profile_save_receiver = Some(receiver);
-                self.set_status("Saving profile…", StatusSeverity::Info);
+                self.set_status(
+                    self.language.message("ui.saving-profile"),
+                    StatusSeverity::Info,
+                );
             }
             Err(error) => self.set_status(
                 format!("Could not start profile save: {error}"),
