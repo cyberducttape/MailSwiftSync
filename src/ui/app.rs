@@ -418,10 +418,42 @@ impl eframe::App for App {
         self.bulk_import_confirmation(&ctx);
         self.bulk_live_confirmation(&ctx);
         self.close_during_run_confirmation(&ctx);
+        self.profile_repair_confirmation(&ctx);
     }
 }
 
 impl App {
+    fn profile_repair_confirmation(&mut self, ctx: &egui::Context) {
+        if !self.profile_repair_confirmation_open {
+            return;
+        }
+        let mut confirm = false;
+        let mut close = false;
+        egui::Modal::new(egui::Id::new("profile_repair_confirmation")).show(ctx, |ui| {
+            let heading = ui.heading(self.language.message("ui.profile-repair-title"));
+            crate::ui::name_modal(ui, &heading);
+            ui.label(self.language.message("ui.profile-repair-description"));
+            ui.label(self.language.message("ui.profile-repair-backup-warning"));
+            ui.horizontal(|ui| {
+                if ui.button(self.language.message("ui.cancel")).clicked() {
+                    close = true;
+                }
+                if ui
+                    .button(self.language.message("ui.repair-and-save-profile"))
+                    .clicked()
+                {
+                    confirm = true;
+                }
+            });
+        });
+        if close || confirm {
+            self.profile_repair_confirmation_open = false;
+        }
+        if confirm {
+            self.start_profile_repair();
+        }
+    }
+
     fn close_during_run_confirmation(&mut self, ctx: &egui::Context) {
         if !self.close_during_run_confirm_open {
             return;
@@ -868,7 +900,11 @@ crate::ui::name_modal(ui, &modal_heading);
                             )
                             .clicked()
                         {
-                            self.start_profile_save();
+                            if self.profile_available {
+                                self.start_profile_save();
+                            } else {
+                                self.profile_repair_confirmation_open = true;
+                            }
                         }
                         if ui
                             .button(self.language.message("ui.preview-command"))

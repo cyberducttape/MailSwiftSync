@@ -163,17 +163,34 @@ impl App {
             WorkerPoll::Pending => {}
         }
         match poll_worker(&mut self.profile_save_receiver) {
-            WorkerPoll::Ready(Ok(attached_ids)) => {
+            WorkerPoll::Ready(Ok(result)) => {
                 if let Some(worker) = self.profile_save_worker.take() {
                     let _ = worker.join();
                 }
-                match self.clear_saved_oauth_cleanup_records(&attached_ids) {
+                self.profile_available = true;
+                let backup_note = result.repair_backup.as_ref().map(|path| {
+                    self.language
+                        .message("ui.profile-repair-backup-note")
+                        .replace("{}", &path.display().to_string())
+                });
+                match self.clear_saved_oauth_cleanup_records(&result.attached_ids) {
                     Ok(()) => self.set_status(
-                        self.language.text("Profile saved without credential material."),
+                        backup_note.unwrap_or_else(|| {
+                            self.language
+                                .message("ui.profile-saved-without-credential-material")
+                                .to_owned()
+                        }),
                         StatusSeverity::Success,
                     ),
                     Err(error) => self.set_status(
-                        format!("Profile saved, but OAuth cleanup records could not be cleared and will be checked on the next launch: {error}"),
+                        format!(
+                            "{}: {error}{}",
+                            self.language
+                                .message("ui.profile-saved-cleanup-not-cleared"),
+                            backup_note
+                                .map(|note| format!(" {note}"))
+                                .unwrap_or_default()
+                        ),
                         StatusSeverity::Warning,
                     ),
                 }

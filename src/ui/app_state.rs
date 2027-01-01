@@ -112,6 +112,11 @@ pub(crate) struct OAuthCleanupFailure {
     pub(crate) resolved: bool,
 }
 
+pub(crate) struct ProfileSaveResult {
+    pub(crate) attached_ids: Vec<String>,
+    pub(crate) repair_backup: Option<PathBuf>,
+}
+
 /// Keeps the UI polling while cleanup runs and tracks diagnostics until they
 /// are drained. The worker handle is owned by App and joined during shutdown.
 pub(crate) struct OAuthCleanupWorkerActivity(std::sync::Arc<std::sync::atomic::AtomicUsize>);
@@ -382,8 +387,9 @@ pub(crate) struct App {
     /// Profile persistence may wait on cross-process OAuth locks or the OS
     /// keyring. Keep that work off the rendering thread and own the worker
     /// until its result has been applied.
-    pub(crate) profile_save_receiver: Option<Receiver<Result<Vec<String>, String>>>,
+    pub(crate) profile_save_receiver: Option<Receiver<Result<ProfileSaveResult, String>>>,
     pub(crate) profile_save_worker: Option<std::thread::JoinHandle<()>>,
+    pub(crate) profile_repair_confirmation_open: bool,
     /// Whether the user [0] and server [1] fields of the source [0] and
     /// destination [1] account cards have been edited or left, so empty
     /// "required" fields are flagged only after the operator used them.
@@ -634,6 +640,14 @@ impl App {
     /// Save an immutable form snapshot without holding up the GUI while the
     /// OAuth lock or operating-system keyring responds.
     pub(crate) fn start_profile_save(&mut self) {
+        if !self.workspace_switch_allowed() {
+            self.set_status(
+                self.language
+                    .message("ui.profile-save-waits-for-background-work"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
         if self.profile_save_receiver.is_some() {
             return;
         }
@@ -646,12 +660,40 @@ impl App {
         .filter(|id| crate::oauth_authorize::is_generated_refresh_credential_id(id))
         .map(str::to_owned)
         .collect();
-        self.start_profile_save_task(move || form.save().map(|()| attached_ids));
+        self.start_profile_save_task(move || {
+            form.save().map(|()| ProfileSaveResult {
+                attached_ids,
+                repair_backup: None,
+            })
+        });
+    }
+
+    pub(crate) fn start_profile_repair(&mut self) {
+        if !self.workspace_switch_allowed() {
+            self.set_status(
+                self.language
+                    .message("ui.profile-save-waits-for-background-work"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
+        if self.profile_save_receiver.is_some() {
+            return;
+        }
+        let form = self.form.clone();
+        let attached_ids = generated_profile_oauth_ids(&form);
+        self.start_profile_save_task(move || {
+            form.replace_unreadable_saved_profile()
+                .map(|backup| ProfileSaveResult {
+                    attached_ids,
+                    repair_backup: Some(backup),
+                })
+        });
     }
 
     fn start_profile_save_task(
         &mut self,
-        task: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+        task: impl FnOnce() -> Result<ProfileSaveResult, String> + Send + 'static,
     ) {
         if self.profile_save_receiver.is_some() {
             return;
@@ -1302,6 +1344,17 @@ impl App {
     }
 }
 
+fn generated_profile_oauth_ids(form: &Form) -> Vec<String> {
+    [
+        form.profile.source_oauth_refresh_credential_id.trim(),
+        form.profile.destination_oauth_refresh_credential_id.trim(),
+    ]
+    .into_iter()
+    .filter(|id| crate::oauth_authorize::is_generated_refresh_credential_id(id))
+    .map(str::to_owned)
+    .collect()
+}
+
 /// Whether moving an account from one server and sign-in method to another
 /// changes which account its credentials belong to. Credentials entered
 /// before any server was chosen are not yet bound to a server.
@@ -1391,7 +1444,7 @@ pub(crate) type AutoconfigLookup = (
 
 #[cfg(test)]
 mod oauth_cleanup_worker_tests {
-    use super::{App, spawn_oauth_cleanup_worker};
+    use super::{App, ProfileSaveResult, spawn_oauth_cleanup_worker};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1436,7 +1489,10 @@ mod oauth_cleanup_worker_tests {
         app.start_profile_save_task(move || {
             started_tx.send(()).unwrap();
             finish_rx.recv().unwrap();
-            Ok(Vec::new())
+            Ok(ProfileSaveResult {
+                attached_ids: Vec::new(),
+                repair_backup: None,
+            })
         });
         started_rx.recv().unwrap();
         assert!(app.background_work_pending());

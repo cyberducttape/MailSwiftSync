@@ -266,4 +266,137 @@ impl Form {
         .map_err(|e| e.to_string())?;
         write_private_atomic(&path, &content).map_err(|e| e.to_string())
     }
+
+    /// Replace an unreadable saved profile only after preserving the prior
+    /// file privately. This is used only after the GUI's explicit repair
+    /// confirmation; generated OAuth IDs are all verified because the old
+    /// profile cannot establish which credentials were already attached.
+    pub(crate) fn replace_unreadable_saved_profile(&self) -> Result<PathBuf, String> {
+        let load_error = match Self::load() {
+            Ok(_) => {
+                return Err(
+                    "The saved profile is readable now; restart the app and review it before saving."
+                        .into(),
+                );
+            }
+            Err(error) => error,
+        };
+        let path = Self::path()?;
+        let legacy = path
+            .parent()
+            .and_then(|parent| parent.parent())
+            .map(|directory| directory.join("sourcecraft-imapsync/profile.toml"))
+            .ok_or_else(|| "Saved profile path has no configuration directory.".to_owned())?;
+        let source = match std::fs::symlink_metadata(&path) {
+            Ok(_) => path.clone(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(&legacy) {
+                    Ok(_) => legacy,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(format!(
+                            "The unreadable saved profile could not be located for backup: {load_error}"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "could not inspect the legacy saved profile for backup: {error}"
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not inspect the saved profile for backup: {error}"
+                ));
+            }
+        };
+
+        let mut oauth_ids = std::collections::BTreeSet::new();
+        for id in [
+            self.profile.source_oauth_refresh_credential_id.trim(),
+            self.profile.destination_oauth_refresh_credential_id.trim(),
+        ] {
+            if crate::oauth_authorize::is_generated_refresh_credential_id(id) {
+                oauth_ids.insert(id.to_owned());
+            }
+        }
+        let _locks = oauth_ids
+            .iter()
+            .map(|id| crate::oauth_refresh::durable::acquire_oauth_refresh_lock(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        for id in &oauth_ids {
+            if !crate::oauth_authorize::generated_oauth_refresh_credential_exists(id)? {
+                return Err(format!(
+                    "OAuth credential `{id}` is no longer present in the OS keyring; reconnect the account before repairing the profile."
+                ));
+            }
+        }
+
+        let parent = path
+            .parent()
+            .ok_or_else(|| "Saved profile path has no parent directory.".to_owned())?;
+        credentials::ensure_private_directory(parent).map_err(|error| error.to_string())?;
+        let content = toml::to_string_pretty(&SavedProfile {
+            format: PROFILE_FORMAT,
+            format_version: PROFILE_FORMAT_VERSION,
+            profile: &self.profile,
+        })
+        .map_err(|error| error.to_string())?;
+        replace_profile_preserving_unreadable(&path, &source, &content)
+    }
+}
+
+pub(super) fn replace_profile_preserving_unreadable(
+    target: &Path,
+    source: &Path,
+    content: &str,
+) -> Result<PathBuf, String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Saved profile path has no parent directory.".to_owned())?;
+    credentials::ensure_private_directory(parent).map_err(|error| error.to_string())?;
+    let backup = preserve_unreadable_profile(source, parent)?;
+    write_private_atomic(target, content).map_err(|error| {
+        format!(
+            "could not write the repaired profile; the unreadable original remains at {} and its private backup is at {}: {error}",
+            source.display(),
+            backup.display()
+        )
+    })?;
+    Ok(backup)
+}
+
+fn preserve_unreadable_profile(source: &Path, backup_directory: &Path) -> Result<PathBuf, String> {
+    let metadata = std::fs::symlink_metadata(source)
+        .map_err(|error| format!("could not inspect the unreadable profile: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(
+            "the unreadable saved profile is not a regular file; it was left untouched".into(),
+        );
+    }
+    if metadata.len() > MAX_PROFILE_BYTES {
+        return Err(format!(
+            "the unreadable profile exceeds the {MAX_PROFILE_BYTES}-byte backup limit; it was left untouched"
+        ));
+    }
+    let backup = backup_directory.join(format!(
+        "profile.toml.repair-backup-{}.toml",
+        uuid::Uuid::new_v4()
+    ));
+    crate::atomic_artifact::write_private_atomic_with(&backup, |destination| {
+        let source = std::fs::File::open(source)?;
+        let copied = std::io::copy(
+            &mut source.take(MAX_PROFILE_BYTES.saturating_add(1)),
+            destination,
+        )?;
+        if copied > MAX_PROFILE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "profile grew beyond the private backup limit while being copied",
+            ));
+        }
+        Ok(())
+    })
+    .map_err(|error| format!("could not preserve the unreadable profile privately: {error}"))?;
+    Ok(backup)
 }

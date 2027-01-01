@@ -119,6 +119,7 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
+    use super::saved_profile::replace_profile_preserving_unreadable;
     use super::{
         DovecotConfigDialect, Form, MAX_PROFILE_BYTES, OAuthRefreshOutcome, PROFILE_FORMAT,
         PROFILE_FORMAT_VERSION, Profile, SavedProfile, decode_report_run_snapshot,
@@ -132,6 +133,67 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn unreadable_profile_repair_preserves_a_private_copy_before_replacement() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-profile-repair-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("profile.toml");
+        let old_contents = b"broken = [";
+        std::fs::write(&path, old_contents).unwrap();
+
+        let backup =
+            replace_profile_preserving_unreadable(&path, &path, "format = 'repaired'\n").unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), old_contents);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "format = 'repaired'\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&backup).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_profile_repair_keeps_original_and_private_backup() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-profile-repair-failure-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let source = directory.join("old-profile.toml");
+        std::fs::write(&source, b"broken = [").unwrap();
+        let target = directory.join("profile.toml");
+        std::fs::create_dir(&target).unwrap();
+
+        let error =
+            replace_profile_preserving_unreadable(&target, &source, "new profile").unwrap_err();
+        assert!(error.contains("private backup"), "{error}");
+        assert_eq!(std::fs::read(&source).unwrap(), b"broken = [");
+        assert_eq!(
+            std::fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("repair-backup"))
+                .count(),
+            1
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn dovecot_mail_location_syntax_tracks_supported_major_minor_versions() {

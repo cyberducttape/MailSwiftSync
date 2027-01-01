@@ -720,6 +720,7 @@ impl App {
             report_export_receiver: None,
             profile_save_receiver: None,
             profile_save_worker: None,
+            profile_repair_confirmation_open: false,
             keyring_operation_receiver: None,
             keyring_credential_checks: [None, None],
             keyring_credential_check_pending: [None, None],
