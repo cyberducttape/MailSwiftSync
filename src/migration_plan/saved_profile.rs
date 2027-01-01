@@ -8,6 +8,81 @@ pub(super) const PROFILE_FORMAT: &str = "mailswiftsync-profile";
 
 pub(super) const PROFILE_FORMAT_VERSION: i64 = 1;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SavedProfileRevision {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) sha256: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SavedProfileLoadError {
+    pub(crate) message: String,
+    pub(crate) revision: Option<SavedProfileRevision>,
+}
+
+impl std::fmt::Display for SavedProfileLoadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+pub(super) fn saved_profile_revision(
+    path: Option<PathBuf>,
+    contents: Option<&str>,
+) -> SavedProfileRevision {
+    SavedProfileRevision {
+        path,
+        sha256: contents.map(|contents| {
+            crate::oauth_refresh::durable::digest_hex(&Sha256::digest(contents.as_bytes()))
+        }),
+    }
+}
+
+fn load_error(
+    message: impl Into<String>,
+    revision: Option<SavedProfileRevision>,
+) -> SavedProfileLoadError {
+    SavedProfileLoadError {
+        message: message.into(),
+        revision,
+    }
+}
+
+pub(crate) fn acquire_saved_profile_lock() -> Result<crate::process::InstanceLock, String> {
+    let path = Form::path()?;
+    acquire_profile_lock_for(&path)
+}
+
+pub(super) fn acquire_profile_lock_for(
+    path: &Path,
+) -> Result<crate::process::InstanceLock, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Saved profile path has no parent directory.".to_owned())?;
+    credentials::ensure_private_directory(parent).map_err(|error| error.to_string())?;
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    crate::process::acquire_named_lock_with_timeout(
+        Path::new(&lock_path),
+        "another MailSwiftSync process is updating the saved profile; retry when it finishes",
+        Duration::from_secs(35),
+    )
+}
+
+pub(super) fn ensure_profile_revision_matches(
+    expected: &SavedProfileRevision,
+    current: &SavedProfileRevision,
+) -> Result<(), String> {
+    if expected == current {
+        Ok(())
+    } else {
+        Err(
+            "the saved profile changed in another process; reload it and review your changes before saving"
+                .into(),
+        )
+    }
+}
+
 #[derive(serde::Serialize)]
 pub(super) struct SavedProfile<'a> {
     pub(super) format: &'static str,
@@ -16,8 +91,45 @@ pub(super) struct SavedProfile<'a> {
 }
 
 pub(super) fn read_profile_file(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > MAX_PROFILE_BYTES {
+    let path_metadata = std::fs::symlink_metadata(path)?;
+    if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "saved profile is not a regular file (symlinks and special files are unsupported)",
+        ));
+    }
+    let mut file = open_profile_file(path)?;
+    let opened_metadata = file.metadata()?;
+    if !opened_metadata.is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "saved profile is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if path_metadata.dev() != opened_metadata.dev()
+            || path_metadata.ino() != opened_metadata.ino()
+        {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "saved profile changed while it was opened",
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if crate::windows_private::path_identity(path)?
+            != crate::windows_private::handle_identity(&file)?
+        {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "saved profile changed while it was opened",
+            ));
+        }
+    }
+    if opened_metadata.len() > MAX_PROFILE_BYTES {
         return Err(Error::new(
             ErrorKind::InvalidData,
             format!("profile exceeds the {MAX_PROFILE_BYTES}-byte limit"),
@@ -34,6 +146,29 @@ pub(super) fn read_profile_file(path: &Path) -> std::io::Result<String> {
         ));
     }
     Ok(text)
+}
+
+fn open_profile_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(windows)]
+    {
+        return crate::windows_private::open_no_follow(
+            path,
+            false,
+            windows_sys::Win32::Foundation::GENERIC_READ,
+        );
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::OpenOptions::new().read(true).open(path)
+    }
 }
 
 pub(crate) fn decode_report_run_snapshot(
@@ -191,32 +326,74 @@ impl Form {
     }
 
     pub(crate) fn load() -> Result<Self, String> {
+        Self::load_with_revision()
+            .map(|(form, _)| form)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn load_with_revision() -> Result<(Self, SavedProfileRevision), SavedProfileLoadError>
+    {
         let mut form = Self::default();
-        let path = Self::path()?;
+        let path = Self::path().map_err(|error| load_error(error, None))?;
         let legacy = path
             .parent()
             .and_then(|parent| parent.parent())
             .map(|directory| directory.join("sourcecraft-imapsync/profile.toml"))
-            .ok_or_else(|| "Saved profile path has no configuration directory.".to_owned())?;
+            .ok_or_else(|| {
+                load_error("Saved profile path has no configuration directory.", None)
+            })?;
         let text = match read_profile_file(&path) {
             Ok(text) => Some((path, text)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match read_profile_file(&legacy) {
                     Ok(text) => Some((legacy, text)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(format!("could not read legacy profile: {error}")),
+                    Err(error) => {
+                        return Err(load_error(
+                            format!("could not read legacy profile: {error}"),
+                            Some(saved_profile_revision(Some(legacy), None)),
+                        ));
+                    }
                 }
             }
-            Err(error) => return Err(format!("could not read profile: {error}")),
+            Err(error) => {
+                return Err(load_error(
+                    format!("could not read profile: {error}"),
+                    Some(saved_profile_revision(Some(path), None)),
+                ));
+            }
         };
         if let Some((path, text)) = text {
-            form.profile = decode_saved_profile(&path, &text)?;
+            let revision = saved_profile_revision(Some(path.clone()), Some(&text));
+            form.profile = decode_saved_profile(&path, &text)
+                .map_err(|error| load_error(error, Some(revision.clone())))?;
+            Ok((form, revision))
+        } else {
+            Ok((form, saved_profile_revision(None, None)))
         }
-        Ok(form)
     }
 
     #[allow(dead_code)]
     pub(crate) fn save(&self) -> Result<(), String> {
+        let (_, revision) = Self::load_with_revision().map_err(|error| {
+            format!(
+                "the saved profile is unreadable; use explicit profile repair before saving: {error}"
+            )
+        })?;
+        self.save_with_revision(&revision).map(|_| ())
+    }
+
+    pub(crate) fn save_with_revision(
+        &self,
+        expected_revision: &SavedProfileRevision,
+    ) -> Result<SavedProfileRevision, String> {
+        let _profile_lock = acquire_saved_profile_lock()?;
+        let (existing, current_revision) = Self::load_with_revision().map_err(|error| {
+            format!(
+                "the saved profile became unreadable; it was left untouched and needs explicit repair: {error}"
+            )
+        })?;
+        ensure_profile_revision_matches(expected_revision, &current_revision)?;
         // Serialize profile attachment with reviewed cleanup and OAuth token
         // rotation. A cleanup that wins this lock removes the keyring item;
         // in that case a new profile reference must not be written afterward.
@@ -235,7 +412,6 @@ impl Form {
             .collect::<Result<Vec<_>, _>>()?;
 
         if !oauth_ids.is_empty() {
-            let existing = Self::load()?;
             let previously_attached = [
                 existing.profile.source_oauth_refresh_credential_id.trim(),
                 existing
@@ -264,52 +440,50 @@ impl Form {
             profile: &self.profile,
         })
         .map_err(|e| e.to_string())?;
-        write_private_atomic(&path, &content).map_err(|e| e.to_string())
+        write_private_atomic(&path, &content).map_err(|e| e.to_string())?;
+        Ok(saved_profile_revision(Some(path), Some(&content)))
     }
 
     /// Replace an unreadable saved profile only after preserving the prior
     /// file privately. This is used only after the GUI's explicit repair
     /// confirmation; generated OAuth IDs are all verified because the old
     /// profile cannot establish which credentials were already attached.
-    pub(crate) fn replace_unreadable_saved_profile(&self) -> Result<PathBuf, String> {
-        let load_error = match Self::load() {
+    pub(crate) fn replace_unreadable_saved_profile(
+        &self,
+        expected_revision: &SavedProfileRevision,
+    ) -> Result<(PathBuf, SavedProfileRevision), String> {
+        let _profile_lock = acquire_saved_profile_lock()?;
+        let load_error = match Self::load_with_revision() {
             Ok(_) => {
                 return Err(
                     "The saved profile is readable now; restart the app and review it before saving."
                         .into(),
                 );
             }
-            Err(error) => error,
+            Err(error) => {
+                let Some(current_revision) = error.revision.as_ref() else {
+                    return Err(
+                        "the unreadable saved profile could not be identified; it was left untouched"
+                            .into(),
+                    );
+                };
+                ensure_profile_revision_matches(expected_revision, current_revision).map_err(
+                    |_| {
+                        "the unreadable saved profile changed in another process; reload it and review the repair before replacing it".to_owned()
+                    },
+                )?;
+                if expected_revision.sha256.is_none() {
+                    return Err(format!(
+                        "the unreadable profile could not be safely fingerprinted; it was left untouched: {error}"
+                    ));
+                }
+                error
+            }
         };
         let path = Self::path()?;
-        let legacy = path
-            .parent()
-            .and_then(|parent| parent.parent())
-            .map(|directory| directory.join("sourcecraft-imapsync/profile.toml"))
-            .ok_or_else(|| "Saved profile path has no configuration directory.".to_owned())?;
-        let source = match std::fs::symlink_metadata(&path) {
-            Ok(_) => path.clone(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::symlink_metadata(&legacy) {
-                    Ok(_) => legacy,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(format!(
-                            "The unreadable saved profile could not be located for backup: {load_error}"
-                        ));
-                    }
-                    Err(error) => {
-                        return Err(format!(
-                            "could not inspect the legacy saved profile for backup: {error}"
-                        ));
-                    }
-                }
-            }
-            Err(error) => {
-                return Err(format!(
-                    "could not inspect the saved profile for backup: {error}"
-                ));
-            }
-        };
+        let source = expected_revision.path.as_ref().ok_or_else(|| {
+            format!("The unreadable saved profile could not be located for backup: {load_error}")
+        })?;
 
         let mut oauth_ids = std::collections::BTreeSet::new();
         for id in [
@@ -342,7 +516,13 @@ impl Form {
             profile: &self.profile,
         })
         .map_err(|error| error.to_string())?;
-        replace_profile_preserving_unreadable(&path, &source, &content)
+        let backup = replace_profile_preserving_unreadable(
+            &path,
+            source,
+            &content,
+            expected_revision.sha256.as_deref(),
+        )?;
+        Ok((backup, saved_profile_revision(Some(path), Some(&content))))
     }
 }
 
@@ -350,12 +530,19 @@ pub(super) fn replace_profile_preserving_unreadable(
     target: &Path,
     source: &Path,
     content: &str,
+    expected_source_sha256: Option<&str>,
 ) -> Result<PathBuf, String> {
     let parent = target
         .parent()
         .ok_or_else(|| "Saved profile path has no parent directory.".to_owned())?;
     credentials::ensure_private_directory(parent).map_err(|error| error.to_string())?;
-    let backup = preserve_unreadable_profile(source, parent)?;
+    let (backup, backup_sha256) = preserve_unreadable_profile(source, parent)?;
+    if expected_source_sha256.is_some_and(|expected| expected != backup_sha256) {
+        return Err(format!(
+            "the unreadable profile changed while its backup was being created; the private backup is at {} and no replacement was written",
+            backup.display()
+        ));
+    }
     write_private_atomic(target, content).map_err(|error| {
         format!(
             "could not write the repaired profile; the unreadable original remains at {} and its private backup is at {}: {error}",
@@ -366,37 +553,38 @@ pub(super) fn replace_profile_preserving_unreadable(
     Ok(backup)
 }
 
-fn preserve_unreadable_profile(source: &Path, backup_directory: &Path) -> Result<PathBuf, String> {
-    let metadata = std::fs::symlink_metadata(source)
+fn preserve_unreadable_profile(
+    source: &Path,
+    backup_directory: &Path,
+) -> Result<(PathBuf, String), String> {
+    let source_file = open_profile_file(source)
+        .map_err(|error| format!("could not safely open the unreadable profile: {error}"))?;
+    let metadata = source_file
+        .metadata()
         .map_err(|error| format!("could not inspect the unreadable profile: {error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(
-            "the unreadable saved profile is not a regular file; it was left untouched".into(),
-        );
-    }
     if metadata.len() > MAX_PROFILE_BYTES {
         return Err(format!(
             "the unreadable profile exceeds the {MAX_PROFILE_BYTES}-byte backup limit; it was left untouched"
         ));
     }
+    let mut source_file = source_file.take(MAX_PROFILE_BYTES.saturating_add(1));
+    let mut contents = Vec::with_capacity(metadata.len() as usize);
+    source_file
+        .read_to_end(&mut contents)
+        .map_err(|error| format!("could not read the unreadable profile for backup: {error}"))?;
+    if contents.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(format!(
+            "the unreadable profile grew beyond the {MAX_PROFILE_BYTES}-byte backup limit; it was left untouched"
+        ));
+    }
+    let backup_sha256 = crate::oauth_refresh::durable::digest_hex(&Sha256::digest(&contents));
     let backup = backup_directory.join(format!(
         "profile.toml.repair-backup-{}.toml",
         uuid::Uuid::new_v4()
     ));
     crate::atomic_artifact::write_private_atomic_with(&backup, |destination| {
-        let source = std::fs::File::open(source)?;
-        let copied = std::io::copy(
-            &mut source.take(MAX_PROFILE_BYTES.saturating_add(1)),
-            destination,
-        )?;
-        if copied > MAX_PROFILE_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "profile grew beyond the private backup limit while being copied",
-            ));
-        }
-        Ok(())
+        destination.write_all(&contents)
     })
     .map_err(|error| format!("could not preserve the unreadable profile privately: {error}"))?;
-    Ok(backup)
+    Ok((backup, backup_sha256))
 }

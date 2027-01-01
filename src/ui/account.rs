@@ -159,6 +159,12 @@ fn remove_reviewed_oauth_credential(
     delete_credential: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<ReviewedCleanupOutcome, String> {
     validate_oauth_cleanup_target(credential_id)?;
+    // Global profile ownership is coordinated before credential ownership.
+    // Save/repair use the same order, so an attachment cannot win between
+    // this check and keyring removal without the cleanup observing it.
+    let _profile_lock = crate::migration_plan::acquire_saved_profile_lock()?;
+    let _credential_lock =
+        crate::oauth_refresh::durable::acquire_oauth_refresh_lock(credential_id)?;
     let saved = load_saved_profile()
         .map_err(|error| format!("cannot verify saved credential ownership: {error}"))?;
     if profile_references_oauth_credential(active_profile, credential_id)
@@ -2106,17 +2112,12 @@ impl App {
             "mailswiftsync-oauth-cleanup-review",
             activity.clone(),
             move || {
-                let cleanup_result = crate::oauth_refresh::durable::with_oauth_refresh_lock(
+                let cleanup_result = remove_reviewed_oauth_credential(
+                    &ledger_path,
                     &credential_id,
-                    || {
-                        remove_reviewed_oauth_credential(
-                            &ledger_path,
-                            &credential_id,
-                            &active_profile,
-                            crate::migration_plan::Form::load,
-                            crate::oauth_authorize::delete_generated_oauth_refresh_credential_locked,
-                        )
-                    },
+                    &active_profile,
+                    crate::migration_plan::Form::load,
+                    crate::oauth_authorize::delete_generated_oauth_refresh_credential_locked,
                 );
                 match cleanup_result {
                     Ok(ReviewedCleanupOutcome::Deleted) => {

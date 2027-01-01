@@ -119,7 +119,10 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
-    use super::saved_profile::replace_profile_preserving_unreadable;
+    use super::saved_profile::{
+        acquire_profile_lock_for, ensure_profile_revision_matches, read_profile_file,
+        replace_profile_preserving_unreadable, saved_profile_revision,
+    };
     use super::{
         DovecotConfigDialect, Form, MAX_PROFILE_BYTES, OAuthRefreshOutcome, PROFILE_FORMAT,
         PROFILE_FORMAT_VERSION, Profile, SavedProfile, decode_report_run_snapshot,
@@ -146,8 +149,17 @@ mod tests {
         let old_contents = b"broken = [";
         std::fs::write(&path, old_contents).unwrap();
 
-        let backup =
-            replace_profile_preserving_unreadable(&path, &path, "format = 'repaired'\n").unwrap();
+        let expected = saved_profile_revision(
+            Some(path.clone()),
+            Some(std::str::from_utf8(old_contents).unwrap()),
+        );
+        let backup = replace_profile_preserving_unreadable(
+            &path,
+            &path,
+            "format = 'repaired'\n",
+            expected.sha256.as_deref(),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&backup).unwrap(), old_contents);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -177,8 +189,8 @@ mod tests {
         let target = directory.join("profile.toml");
         std::fs::create_dir(&target).unwrap();
 
-        let error =
-            replace_profile_preserving_unreadable(&target, &source, "new profile").unwrap_err();
+        let error = replace_profile_preserving_unreadable(&target, &source, "new profile", None)
+            .unwrap_err();
         assert!(error.contains("private backup"), "{error}");
         assert_eq!(std::fs::read(&source).unwrap(), b"broken = [");
         assert_eq!(
@@ -192,6 +204,92 @@ mod tests {
                 .count(),
             1
         );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_reader_rejects_fifo_without_waiting_for_a_writer() {
+        use std::{
+            ffi::CString,
+            os::unix::ffi::OsStrExt,
+            time::{Duration, Instant},
+        };
+
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-profile-fifo-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("profile.toml");
+        let encoded_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: the path is a NUL-terminated string and the directory is a
+        // private test fixture; mkfifo does not retain the pointer.
+        assert_eq!(unsafe { libc::mkfifo(encoded_path.as_ptr(), 0o600) }, 0);
+
+        let started = Instant::now();
+        let error = read_profile_file(&path).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_reader_rejects_symlinks_instead_of_following_them() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-profile-symlink-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let target = directory.join("target.toml");
+        let link = directory.join("profile.toml");
+        std::fs::write(&target, "name = 'private'\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert_eq!(
+            read_profile_file(&link).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn repair_revision_conflict_preserves_the_other_process_profile() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-profile-revision-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("profile.toml");
+        let malformed = "broken = [";
+        std::fs::write(&path, malformed).unwrap();
+        let expected = saved_profile_revision(Some(path.clone()), Some(malformed));
+        let new_profile = "format = 'repaired-by-another-process'\n";
+
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let (conflict_tx, conflict_rx) = std::sync::mpsc::channel();
+        let reader_path = path.clone();
+        let reader = std::thread::spawn(move || {
+            resume_rx.recv().unwrap();
+            let _lock = acquire_profile_lock_for(&reader_path).unwrap();
+            let current_text = read_profile_file(&reader_path).unwrap();
+            let current = saved_profile_revision(Some(reader_path), Some(&current_text));
+            conflict_tx
+                .send(ensure_profile_revision_matches(&expected, &current).is_err())
+                .unwrap();
+        });
+
+        let _writer_lock = acquire_profile_lock_for(&path).unwrap();
+        crate::atomic_artifact::write_private_atomic(&path, new_profile).unwrap();
+        drop(_writer_lock);
+        resume_tx.send(()).unwrap();
+        assert!(conflict_rx.recv().unwrap());
+        reader.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), new_profile);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

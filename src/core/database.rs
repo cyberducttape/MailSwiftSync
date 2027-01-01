@@ -8,6 +8,9 @@ use files::{
     verify_database_identity, verify_database_parent,
 };
 
+const RUN_OAUTH_INDEX_BATCH_ROWS: i64 = 32;
+const RUN_OAUTH_INDEX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
+
 type SchemaColumn = (&'static str, &'static str, bool, i64);
 type SchemaTable = (&'static str, &'static [SchemaColumn]);
 type ForeignKey = (
@@ -567,6 +570,16 @@ impl StateStore {
         // through, SQLite can roll back to the prior durable ledger.
         let tx = self.connection.unchecked_transaction()?;
         Self::prepare_legacy_mailbox_jobs(&tx)?;
+        // The snapshot ownership tables are derived entirely from immutable
+        // run snapshots. Recreate them during every migration/repair so a
+        // version-42 table with its original CHECK constraint is upgraded to
+        // include the fail-closed oversized/uncertain state as well.
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS run_oauth_snapshot_index_insert;
+             DROP TRIGGER IF EXISTS run_oauth_snapshot_index_update;
+             DROP TABLE IF EXISTS run_oauth_credential_refs;
+             DROP TABLE IF EXISTS run_oauth_snapshot_index;",
+        )?;
         tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, source_endpoint TEXT NOT NULL, destination_endpoint TEXT NOT NULL, phase TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
                  CREATE TABLE IF NOT EXISTS waves (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 120), position INTEGER NOT NULL CHECK(position >= 0), scheduled_at TEXT, maintenance_window TEXT, concurrency INTEGER CHECK(concurrency IS NULL OR concurrency >= 1), approved_by TEXT, approved_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(project_id, name), UNIQUE(project_id, position));
@@ -604,8 +617,10 @@ impl StateStore {
                  CREATE TABLE IF NOT EXISTS run_oauth_credential_refs (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, credential_id TEXT NOT NULL, PRIMARY KEY(run_id,credential_id));
                  CREATE INDEX IF NOT EXISTS idx_run_oauth_snapshot_index_status ON run_oauth_snapshot_index(parse_status,run_id);
                  CREATE INDEX IF NOT EXISTS idx_run_oauth_credential_refs_credential ON run_oauth_credential_refs(credential_id,run_id);
-                 CREATE TRIGGER IF NOT EXISTS run_oauth_snapshot_index_insert AFTER INSERT ON runs BEGIN INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0); END;
-                 CREATE TRIGGER IF NOT EXISTS run_oauth_snapshot_index_update AFTER UPDATE OF plan_snapshot ON runs WHEN OLD.plan_snapshot<>NEW.plan_snapshot BEGIN DELETE FROM run_oauth_credential_refs WHERE run_id=NEW.id; INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0) ON CONFLICT(run_id) DO UPDATE SET parse_status=0; END;
+                 DROP TRIGGER IF EXISTS run_oauth_snapshot_index_insert;
+                 DROP TRIGGER IF EXISTS run_oauth_snapshot_index_update;
+                 CREATE TRIGGER run_oauth_snapshot_index_insert AFTER INSERT ON runs BEGIN INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0); END;
+                 CREATE TRIGGER run_oauth_snapshot_index_update AFTER UPDATE OF plan_snapshot ON runs WHEN OLD.plan_snapshot<>NEW.plan_snapshot BEGIN DELETE FROM run_oauth_credential_refs WHERE run_id=NEW.id; INSERT INTO run_oauth_snapshot_index(run_id,parse_status) VALUES(NEW.id,0) ON CONFLICT(run_id) DO UPDATE SET parse_status=0; END;
                  CREATE INDEX IF NOT EXISTS idx_events_project_created ON events(project_id, created_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_events_project_kind_id ON events(project_id, kind, id DESC);
                  CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(endpoint_digest, status, next_attempt_at, created_at);
@@ -1186,37 +1201,82 @@ impl StateStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn refresh_pending_run_oauth_snapshot_references(&self) -> rusqlite::Result<()> {
         let tx = self.connection.unchecked_transaction()?;
-        let pending = tx
-            .prepare(
-                "SELECT r.id,r.plan_snapshot FROM run_oauth_snapshot_index i JOIN runs r ON r.id=i.run_id WHERE i.parse_status=0 ORDER BY i.run_id",
-            )?
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (run_id, snapshot) in pending {
-            Self::index_run_oauth_snapshot_in_tx(&tx, &run_id, &snapshot)?;
-        }
+        Self::index_pending_run_oauth_snapshots(&tx)?;
         tx.commit()
     }
 
     fn migrate_run_oauth_snapshot_index(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        // Rebuild the derived index from canonical immutable snapshots so a
+        // dropped/incorrect update trigger cannot leave stale credential
+        // references that appear complete.
+        tx.execute("DELETE FROM run_oauth_credential_refs", [])?;
+        tx.execute("DELETE FROM run_oauth_snapshot_index", [])?;
         tx.execute(
-            "INSERT OR IGNORE INTO run_oauth_snapshot_index(run_id,parse_status) SELECT id,0 FROM runs",
+            "INSERT INTO run_oauth_snapshot_index(run_id,parse_status) SELECT id,0 FROM runs ORDER BY id",
             [],
         )?;
-        let pending = tx
-            .prepare(
-                "SELECT r.id,r.plan_snapshot FROM run_oauth_snapshot_index i JOIN runs r ON r.id=i.run_id WHERE i.parse_status=0 ORDER BY i.run_id",
-            )?
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (run_id, snapshot) in pending {
-            Self::index_run_oauth_snapshot_in_tx(tx, &run_id, &snapshot)?;
+        Self::index_pending_run_oauth_snapshots(tx)
+    }
+
+    pub(super) fn index_pending_run_oauth_snapshots(
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<()> {
+        // Backfill only bounded identifiers and byte lengths first. Snapshot
+        // text is fetched one row at a time and never exceeds either the
+        // admission limit or this transaction's aggregate batch budget.
+        tx.execute(
+            "INSERT OR IGNORE INTO run_oauth_snapshot_index(run_id,parse_status)
+             SELECT r.id,0 FROM runs r
+             LEFT JOIN run_oauth_snapshot_index i ON i.run_id=r.id
+             WHERE i.run_id IS NULL",
+            [],
+        )?;
+        loop {
+            let pending = tx
+                .prepare(
+                    "SELECT r.id,length(CAST(r.plan_snapshot AS BLOB))
+                     FROM run_oauth_snapshot_index i JOIN runs r ON r.id=i.run_id
+                     WHERE i.parse_status=0 ORDER BY i.run_id LIMIT ?1",
+                )?
+                .query_map([RUN_OAUTH_INDEX_BATCH_ROWS], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if pending.is_empty() {
+                break;
+            }
+
+            let mut batch_bytes = 0_u64;
+            let mut processed = false;
+            for (run_id, snapshot_bytes) in pending {
+                if snapshot_bytes > MAX_PERSISTED_PROFILE_BYTES as u64 {
+                    tx.execute(
+                        "UPDATE run_oauth_snapshot_index SET parse_status=2 WHERE run_id=?1 AND parse_status=0",
+                        [&run_id],
+                    )?;
+                    processed = true;
+                    continue;
+                }
+                if batch_bytes > 0
+                    && batch_bytes.saturating_add(snapshot_bytes) > RUN_OAUTH_INDEX_BATCH_BYTES
+                {
+                    break;
+                }
+                let snapshot: String = tx.query_row(
+                    "SELECT plan_snapshot FROM runs WHERE id=?1",
+                    [&run_id],
+                    |row| row.get(0),
+                )?;
+                Self::index_run_oauth_snapshot_in_tx(tx, &run_id, &snapshot)?;
+                batch_bytes = batch_bytes.saturating_add(snapshot_bytes);
+                processed = true;
+            }
+            if !processed {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
         }
         Ok(())
     }

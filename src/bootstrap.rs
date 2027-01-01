@@ -311,13 +311,14 @@ impl App {
         for line in initial_output_lines {
             push_visible_output(&mut initial_output, line);
         }
-        let (mut form, profile_warning) = match Form::load() {
-            Ok(form) => (form, None),
+        let (mut form, profile_warning, profile_revision) = match Form::load_with_revision() {
+            Ok((form, revision)) => (form, None, Some(revision)),
             Err(error) => (
                 Form::default(),
                 Some(format!(
                     "Saved migration profile is unavailable; execution is blocked: {error}"
                 )),
+                error.revision,
             ),
         };
         if let Some(warning) = profile_warning.as_ref() {
@@ -483,20 +484,6 @@ impl App {
             match store.pending_oauth_cleanup() {
                 Ok(records) if !records.is_empty() => {
                     let record_count = records.len();
-                    let attached = [
-                        form.profile
-                            .source_oauth_refresh_credential_id
-                            .trim()
-                            .to_owned(),
-                        form.profile
-                            .destination_oauth_refresh_credential_id
-                            .trim()
-                            .to_owned(),
-                    ]
-                    .into_iter()
-                    .filter(|id| !id.is_empty())
-                    .collect::<std::collections::HashSet<_>>();
-                    let profile_available = profile_warning.is_none();
                     let sender = oauth_cleanup_sender.clone();
                     let activity = oauth_cleanup_activity.clone();
                     let sender_activity = activity.clone();
@@ -510,6 +497,40 @@ impl App {
                                     &sender_activity,
                                     detail,
                                 );
+                            };
+                            let _profile_lock =
+                                match crate::migration_plan::acquire_saved_profile_lock() {
+                                    Ok(lock) => lock,
+                                    Err(error) => {
+                                        report(format!(
+                                            "OAuth cleanup review was deferred because the saved profile could not be coordinated: {error}"
+                                        ));
+                                        return;
+                                    }
+                                };
+                            let (profile_available, attached) = match Form::load() {
+                                Ok(form) => (
+                                    true,
+                                    [
+                                        form.profile
+                                            .source_oauth_refresh_credential_id
+                                            .trim()
+                                            .to_owned(),
+                                        form.profile
+                                            .destination_oauth_refresh_credential_id
+                                            .trim()
+                                            .to_owned(),
+                                    ]
+                                    .into_iter()
+                                    .filter(|id| !id.is_empty())
+                                    .collect::<std::collections::HashSet<_>>(),
+                                ),
+                                Err(error) => {
+                                    report(format!(
+                                        "OAuth cleanup review was deferred because the saved profile remains unreadable: {error}"
+                                    ));
+                                    (false, std::collections::HashSet::new())
+                                }
                             };
                             let cleanup_store = match core::StateStore::open_for_control(&path) {
                                 Ok(store) => store,
@@ -686,6 +707,7 @@ impl App {
             persistence_detail: persistence_warning.clone(),
             instance_lock_busy,
             profile_available: profile_warning.is_none(),
+            profile_revision,
             selected_project_id: restored_bulk_project_id
                 .clone()
                 .or_else(|| project_id.clone()),

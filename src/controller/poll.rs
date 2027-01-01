@@ -168,6 +168,7 @@ impl App {
                     let _ = worker.join();
                 }
                 self.profile_available = true;
+                self.profile_revision = Some(result.profile_revision.clone());
                 let backup_note = result.repair_backup.as_ref().map(|path| {
                     self.language
                         .message("ui.profile-repair-backup-note")

@@ -115,6 +115,7 @@ pub(crate) struct OAuthCleanupFailure {
 pub(crate) struct ProfileSaveResult {
     pub(crate) attached_ids: Vec<String>,
     pub(crate) repair_backup: Option<PathBuf>,
+    pub(crate) profile_revision: crate::migration_plan::SavedProfileRevision,
 }
 
 /// Keeps the UI polling while cleanup runs and tracks diagnostics until they
@@ -318,6 +319,7 @@ pub(crate) struct App {
     /// typed so supervisors do not infer retry policy from diagnostics text.
     pub(crate) instance_lock_busy: bool,
     pub(crate) profile_available: bool,
+    pub(crate) profile_revision: Option<crate::migration_plan::SavedProfileRevision>,
     /// The project currently selected by the operator for views and exports.
     /// This is deliberately separate from `active_run`, which is execution
     /// ownership and must never be inferred from UI selection.
@@ -652,6 +654,13 @@ impl App {
             return;
         }
         let form = self.form.clone();
+        let Some(expected_revision) = self.profile_revision.clone() else {
+            self.set_status(
+                self.language.message("ui.profile-save-reload-before-retry"),
+                StatusSeverity::Warning,
+            );
+            return;
+        };
         let attached_ids: Vec<String> = [
             form.profile.source_oauth_refresh_credential_id.trim(),
             form.profile.destination_oauth_refresh_credential_id.trim(),
@@ -661,10 +670,12 @@ impl App {
         .map(str::to_owned)
         .collect();
         self.start_profile_save_task(move || {
-            form.save().map(|()| ProfileSaveResult {
-                attached_ids,
-                repair_backup: None,
-            })
+            form.save_with_revision(&expected_revision)
+                .map(|profile_revision| ProfileSaveResult {
+                    attached_ids,
+                    repair_backup: None,
+                    profile_revision,
+                })
         });
     }
 
@@ -681,12 +692,20 @@ impl App {
             return;
         }
         let form = self.form.clone();
+        let Some(expected_revision) = self.profile_revision.clone() else {
+            self.set_status(
+                self.language.message("ui.profile-save-reload-before-retry"),
+                StatusSeverity::Warning,
+            );
+            return;
+        };
         let attached_ids = generated_profile_oauth_ids(&form);
         self.start_profile_save_task(move || {
-            form.replace_unreadable_saved_profile()
-                .map(|backup| ProfileSaveResult {
+            form.replace_unreadable_saved_profile(&expected_revision)
+                .map(|(backup, profile_revision)| ProfileSaveResult {
                     attached_ids,
                     repair_backup: Some(backup),
+                    profile_revision,
                 })
         });
     }
@@ -1492,6 +1511,10 @@ mod oauth_cleanup_worker_tests {
             Ok(ProfileSaveResult {
                 attached_ids: Vec::new(),
                 repair_backup: None,
+                profile_revision: crate::migration_plan::SavedProfileRevision {
+                    path: None,
+                    sha256: None,
+                },
             })
         });
         started_rx.recv().unwrap();
