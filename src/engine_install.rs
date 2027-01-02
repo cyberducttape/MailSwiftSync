@@ -239,6 +239,21 @@ pub(crate) enum Elevation {
     /// `pkexec`, prompting with the desktop's polkit agent. On macOS, where
     /// only Rosetta needs root, the system's administrator password dialog.
     Pkexec,
+    /// Already root, so nothing to ask for. Minimal servers and containers
+    /// often have no `sudo` at all.
+    AlreadyRoot,
+}
+
+impl Elevation {
+    /// How a terminal command obtains root.
+    pub(crate) fn for_terminal() -> Self {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } == 0 {
+            return Self::AlreadyRoot;
+        }
+        Self::Sudo
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -729,10 +744,16 @@ fn package_manager_argv(method: InstallMethod, package: &Path) -> Vec<std::ffi::
 }
 
 fn package_install_command(elevation: Elevation, argv: &[std::ffi::OsString]) -> Command {
-    let mut command = Command::new(match elevation {
+    let launcher = match elevation {
         Elevation::Sudo => "sudo",
         Elevation::Pkexec => "pkexec",
-    });
+        Elevation::AlreadyRoot => {
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]);
+            return command;
+        }
+    };
+    let mut command = Command::new(launcher);
     command.args(argv);
     command
 }
@@ -1150,6 +1171,11 @@ fn rosetta_install_command(elevation: Elevation) -> Command {
         Elevation::Sudo => {
             let mut command = Command::new("sudo");
             command.args([SOFTWAREUPDATE, "--install-rosetta", "--agree-to-license"]);
+            command
+        }
+        Elevation::AlreadyRoot => {
+            let mut command = Command::new(SOFTWAREUPDATE);
+            command.args(["--install-rosetta", "--agree-to-license"]);
             command
         }
         Elevation::Pkexec => {
@@ -1675,6 +1701,30 @@ mod tests {
             .find(|line| line.starts_with("Name: \"engine\""))
             .unwrap();
         assert!(!task.contains("unchecked"));
+    }
+
+    #[test]
+    fn root_runs_the_package_manager_without_sudo() {
+        let argv = super::package_manager_argv(
+            super::InstallMethod::DebianPackage,
+            std::path::Path::new("/tmp/imapsync.deb"),
+        );
+        let root = super::package_install_command(super::Elevation::AlreadyRoot, &argv);
+        assert_eq!(root.get_program(), super::APT_GET);
+        assert_eq!(
+            root.get_args().collect::<Vec<_>>(),
+            [
+                "install",
+                "--no-install-recommends",
+                "--yes",
+                "/tmp/imapsync.deb"
+            ]
+        );
+        let user = super::package_install_command(super::Elevation::Sudo, &argv);
+        assert_eq!(user.get_program(), "sudo");
+        assert_eq!(user.get_args().next().unwrap(), super::APT_GET);
+        let rosetta = super::rosetta_install_command(super::Elevation::AlreadyRoot);
+        assert_eq!(rosetta.get_program(), super::SOFTWAREUPDATE);
     }
 
     #[test]

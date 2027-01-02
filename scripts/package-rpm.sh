@@ -144,6 +144,9 @@ built="$(find "$work/rpmbuild/RPMS" -type f -name '*.rpm' -print -quit)"
 [[ -n "$built" ]] || { echo "rpmbuild produced no package" >&2; exit 1; }
 mkdir -p "$output_dir"
 package_name="$(basename -- "$built")"
+# GitHub serves an uploaded '~' as '.', so the file (not the version inside it)
+# uses '.'; otherwise the published checksum names a file nobody can download.
+package_name="${package_name//\~/.}"
 cp -- "$built" "$output_dir/$package_name"
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$output_dir" && sha256sum "$package_name") > "$output_dir/$package_name.sha256"

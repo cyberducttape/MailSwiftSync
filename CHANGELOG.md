@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Breaking for unattended runs:** a live `headless`, batch, `supervise`,
+  worker or cutover run is now refused when the source and destination could
+  be the same mailbox, until you check both and add
+  `--acknowledge-ambiguous-mailbox-identity`. This includes the common case
+  of the same username on both servers, so jobs scripted for 0.1.0-alpha.4
+  need the new option after upgrading.
+- The checksum files of the Debian and RPM packages now name the file you
+  download. In 0.1.0-alpha.4 they named a file with `~` where GitHub serves
+  `.`, so `sha256sum -c` failed although the packages were intact.
+- `install-engine` no longer needs `sudo` when it already runs as root, as in
+  containers and on minimal servers.
 - Installing is now download-and-double-click. Releases name their
   installers for people rather than build targets:
   `MailSwiftSync-Windows-Setup.exe`, `MailSwiftSync-Mac-AppleSilicon.dmg`
