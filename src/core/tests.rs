@@ -411,6 +411,63 @@ fn oauth_snapshot_backfill_crosses_byte_bounded_batches_without_missing_referenc
 }
 
 #[test]
+fn a_mixed_snapshot_batch_gives_every_run_its_own_references() {
+    let store = StateStore::in_memory().unwrap();
+    let project = store
+        .create_project("OAuth mixed batch", "source", "destination")
+        .unwrap();
+    // More rows than one batch, so several threads each parse a share.
+    const RUNS: usize = 300;
+    let credential = |index: usize| {
+        format!(
+            "mailswiftsync-source-u{index}@example.org-{}",
+            uuid::Uuid::from_u128((4 << 76) | (8 << 60) | index as u128)
+        )
+    };
+    let tx = store.connection.unchecked_transaction().unwrap();
+    for index in 0..RUNS {
+        let snapshot = match index % 10 {
+            3 => b"not = [toml".to_vec(),
+            7 => b"p\xff".to_vec(),
+            _ => format!(
+                "[profile]\nsource_credential_id = \"{}\"\ndestination_credential_id = \"\"\n",
+                credential(index)
+            )
+            .into_bytes(),
+        };
+        tx.execute(
+            "INSERT INTO runs(id,project_id,engine,phase_at_start,plan_snapshot,status) VALUES(?1,?2,'imapsync','migration',CAST(?3 AS TEXT),'completed')",
+            rusqlite::params![format!("run-{index:04}"), project.id, snapshot],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    store
+        .refresh_pending_run_oauth_snapshot_references()
+        .unwrap();
+
+    for index in 0..RUNS {
+        let (status, reference): (i64, Option<String>) = store
+            .connection
+            .query_row(
+                "SELECT i.parse_status,c.credential_id FROM run_oauth_snapshot_index i LEFT JOIN run_oauth_credential_refs c ON c.run_id=i.run_id WHERE i.run_id=?1",
+                [format!("run-{index:04}")],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if matches!(index % 10, 3 | 7) {
+            assert_eq!((status, reference), (2, None), "run {index}");
+        } else {
+            assert_eq!(
+                (status, reference),
+                (1, Some(credential(index))),
+                "run {index}"
+            );
+        }
+    }
+}
+
+#[test]
 fn oauth_snapshot_reference_migration_backfills_legacy_runs() {
     let store = StateStore::in_memory().unwrap();
     let project = store

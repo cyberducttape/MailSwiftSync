@@ -8,8 +8,9 @@ use files::{
     verify_database_identity, verify_database_parent,
 };
 
-const RUN_OAUTH_INDEX_BATCH_ROWS: i64 = 32;
+const RUN_OAUTH_INDEX_BATCH_ROWS: i64 = 256;
 const RUN_OAUTH_INDEX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
+const RUN_OAUTH_INDEX_MAX_THREADS: usize = 4;
 
 /// Triggers that keep the OAuth ownership index complete. Migration creates
 /// them and schema validation compares the stored SQL with these definitions,
@@ -1190,9 +1191,19 @@ impl StateStore {
         run_id: &str,
         snapshot: &str,
     ) -> rusqlite::Result<()> {
+        let ids = Self::oauth_credential_ids_from_run_snapshot(snapshot);
+        Self::set_run_oauth_references(tx, run_id, ids)
+    }
+
+    /// Replace a run's credential references; `Err` marks them uncertain.
+    fn set_run_oauth_references(
+        tx: &rusqlite::Transaction<'_>,
+        run_id: &str,
+        ids: Result<Vec<String>, ()>,
+    ) -> rusqlite::Result<()> {
         tx.prepare_cached("DELETE FROM run_oauth_credential_refs WHERE run_id=?1")?
             .execute([run_id])?;
-        let Ok(ids) = Self::oauth_credential_ids_from_run_snapshot(snapshot) else {
+        let Ok(ids) = ids else {
             return Self::set_run_oauth_snapshot_status(tx, run_id, 2);
         };
         for credential_id in ids {
@@ -1202,6 +1213,41 @@ impl StateStore {
             .execute(rusqlite::params![run_id, credential_id])?;
         }
         Self::set_run_oauth_snapshot_status(tx, run_id, 1)
+    }
+
+    /// Parse a batch of snapshots on a few threads. Parsing TOML is most of
+    /// the work of indexing a large ledger, and other writers wait for it.
+    /// An oversized, damaged or unparsable snapshot yields `Err`.
+    fn parse_run_oauth_snapshots(
+        batch: &[(String, Option<Vec<u8>>)],
+    ) -> Vec<Result<Vec<String>, ()>> {
+        const MIN_ROWS_PER_THREAD: usize = 16;
+        let parse = |(_, snapshot): &(String, Option<Vec<u8>>)| {
+            let snapshot = snapshot.as_deref().ok_or(())?;
+            let snapshot = std::str::from_utf8(snapshot).map_err(|_| ())?;
+            Self::oauth_credential_ids_from_run_snapshot(snapshot)
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(RUN_OAUTH_INDEX_MAX_THREADS)
+            .min(batch.len() / MIN_ROWS_PER_THREAD);
+        if threads < 2 {
+            return batch.iter().map(parse).collect();
+        }
+        std::thread::scope(|scope| {
+            let workers = batch
+                .chunks(batch.len().div_ceil(threads))
+                .map(|rows| scope.spawn(move || rows.iter().map(parse).collect::<Vec<_>>()))
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .flat_map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        })
     }
 
     /// Record whether a run's snapshot was parsed (1) or is uncertain (2).
@@ -1266,11 +1312,10 @@ impl StateStore {
             }
 
             let mut batch_bytes = 0_u64;
-            let mut processed = false;
+            let mut batch = Vec::with_capacity(pending.len());
             for (run_id, snapshot_bytes) in pending {
                 if snapshot_bytes > MAX_PERSISTED_PROFILE_BYTES as u64 {
-                    Self::set_run_oauth_snapshot_status(tx, &run_id, 2)?;
-                    processed = true;
+                    batch.push((run_id, None));
                     continue;
                 }
                 if batch_bytes > 0
@@ -1283,15 +1328,12 @@ impl StateStore {
                 let snapshot: Vec<u8> = tx
                     .prepare_cached("SELECT CAST(plan_snapshot AS BLOB) FROM runs WHERE id=?1")?
                     .query_row([&run_id], |row| row.get(0))?;
-                match std::str::from_utf8(&snapshot) {
-                    Ok(snapshot) => Self::index_run_oauth_snapshot_in_tx(tx, &run_id, snapshot)?,
-                    Err(_) => Self::set_run_oauth_snapshot_status(tx, &run_id, 2)?,
-                }
                 batch_bytes = batch_bytes.saturating_add(snapshot_bytes);
-                processed = true;
+                batch.push((run_id, Some(snapshot)));
             }
-            if !processed {
-                return Err(rusqlite::Error::InvalidQuery);
+            let parsed = Self::parse_run_oauth_snapshots(&batch);
+            for ((run_id, _), ids) in batch.iter().zip(parsed) {
+                Self::set_run_oauth_references(tx, run_id, ids)?;
             }
         }
         Ok(())
