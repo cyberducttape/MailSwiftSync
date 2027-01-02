@@ -132,7 +132,8 @@ pub(super) fn install_engine_command(confirmed: bool) -> Result<String, (i32, St
         }
     }
     let mut last_percent = None;
-    let installed = crate::engine_install::install(method, Elevation::Sudo, |event| match event {
+    let elevation = Elevation::for_terminal();
+    let installed = crate::engine_install::install(method, elevation, |event| match event {
         InstallProgress::Downloading { received, total } => {
             if let Some(total) = total.filter(|total| *total > 0) {
                 let percent = received * 100 / total / 10 * 10;

@@ -32,6 +32,12 @@ for manifest in "${checksums[@]}"; do
         exit 1
         ;;
     esac
+    # GitHub rewrites other characters when it stores a release asset, which
+    # would leave this checksum naming a file that cannot be downloaded.
+    if [[ "${file##*/}" =~ [^A-Za-z0-9._+-] ]]; then
+      echo "File name in $manifest would change when published: $file" >&2
+      exit 1
+    fi
     path="$release_dir/$file"
     test -f "$path" || { echo "Missing release file: $path" >&2; exit 1; }
     if command -v sha256sum >/dev/null 2>&1; then

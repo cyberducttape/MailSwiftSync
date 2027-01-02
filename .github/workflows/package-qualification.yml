@@ -1,0 +1,136 @@
+name: Package qualification
+
+# Tests the Linux packages people download instead of a source build: install
+# on a clean distribution, let the installed program install its engine, run
+# the real-server mail fixture, and upgrade real alpha.4 workspaces.
+#
+# The release workflow calls this with the packages it is about to publish.
+# Everywhere else the packages are first built here in the same way.
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - "src/core/database.rs"
+      - "src/core/database/**"
+      - "src/engine_install.rs"
+      - "scripts/package-deb.sh"
+      - "scripts/package-rpm.sh"
+      - "scripts/candidate-package-lab.sh"
+      - "scripts/package-upgrade-lab.sh"
+      - "scripts/ledger-upgrade-check.py"
+      - "scripts/imap-integration-smoke.sh"
+      - ".github/workflows/package-qualification.yml"
+  schedule:
+    - cron: "37 4 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build candidate packages (x86_64)
+    # A release passes its own packages through the calling run's artifacts.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build against the glibc 2.28 baseline, as the release does
+        run: |
+          mkdir -p target
+          docker run --rm --volume "$PWD:/src" --workdir /src \
+            --env MAILSWIFTSYNC_GIT_SHA="$(git rev-parse HEAD)" \
+            quay.io/pypa/manylinux_2_28_x86_64@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05 \
+            bash -euo pipefail -c '
+              curl --fail --location --proto "=https" --tlsv1.2 https://sh.rustup.rs |
+                sh -s -- -y --profile minimal --default-toolchain 1.92.0
+              /root/.cargo/bin/cargo build --locked --release --all-features
+            '
+      - name: Package
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rpm
+          scripts/package-deb.sh dist
+          scripts/package-rpm.sh dist
+          scripts/verify-deb-package.sh dist/*.deb
+          scripts/verify-rpm-package.sh dist/*.rpm
+          scripts/verify-release.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mailswiftsync-x86_64-unknown-linux-gnu
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    name: Clean install (${{ matrix.name }})
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04
+            image: ubuntu:24.04
+            package: deb
+          - name: Debian 12
+            image: debian:12
+            package: deb
+          - name: Fedora 42
+            image: fedora:42
+            package: rpm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mailswiftsync-x86_64-unknown-linux-gnu
+          path: dist
+      - name: Install, qualify the engine and run the mail fixture
+        env:
+          IMAGE: ${{ matrix.image }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          package="$(find dist -maxdepth 1 -name "*.$PACKAGE" -print -quit)"
+          docker run --rm --init --volume "$PWD:/work:ro" "$IMAGE" \
+            bash /work/scripts/candidate-package-lab.sh "/work/$package" "$(git rev-parse HEAD)"
+
+  upgrade:
+    name: Upgrade alpha.4 workspaces
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OLD_TAG: v0.1.0-alpha.4
+      OLD_PACKAGE: mailswiftsync_0.1.0.alpha.4_amd64.deb
+      OLD_SHA256: 662b50b7d2fb8616f5689ad9360808d57547324bd04d957901713c1d093af931
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mailswiftsync-x86_64-unknown-linux-gnu
+          path: dist
+      - name: Download the published package and its own fixture
+        run: |
+          mkdir old
+          curl --fail --location --proto '=https' --tlsv1.2 --retry 4 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$OLD_TAG/$OLD_PACKAGE" \
+            --output "old/$OLD_PACKAGE"
+          printf '%s  %s\n' "$OLD_SHA256" "old/$OLD_PACKAGE" | sha256sum --check
+          git fetch --depth 1 origin "refs/tags/$OLD_TAG:refs/tags/$OLD_TAG"
+          git show "$OLD_TAG:scripts/imap-integration-smoke.sh" > old/fixture.sh
+      - name: Create workspaces with the old version and upgrade them
+        run: |
+          package="$(find dist -maxdepth 1 -name '*.deb' -print -quit)"
+          docker run --rm --init --volume "$PWD:/work:ro" ubuntu:24.04 \
+            bash /work/scripts/package-upgrade-lab.sh \
+            "/work/old/$OLD_PACKAGE" "/work/$package" /work/old/fixture.sh

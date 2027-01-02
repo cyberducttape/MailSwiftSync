@@ -30,7 +30,9 @@ debian_version="${version/-alpha./~alpha.}"
 debian_version="${debian_version/-beta./~beta.}"
 debian_version="${debian_version/-rc./~rc.}"
 architecture="$(dpkg --print-architecture)"
-package_name="mailswiftsync_${debian_version}_${architecture}.deb"
+# GitHub serves an uploaded '~' as '.', so the file (not the version inside it)
+# uses '.'; otherwise the published checksum names a file nobody can download.
+package_name="mailswiftsync_${debian_version//\~/.}_${architecture}.deb"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/mailswiftsync-deb.XXXXXX")"
 cleanup() { rm -rf -- "$stage"; }
 trap cleanup EXIT

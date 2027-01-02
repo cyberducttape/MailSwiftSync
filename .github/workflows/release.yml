@@ -658,6 +658,14 @@ jobs:
       - name: Run packaged engine-side destination storage-fault fixture
         run: docker run --rm --user 0:0 --entrypoint /bin/bash mailswiftsync:release-integration /usr/local/lib/mailswiftsync/engine-storage-fault-smoke.sh
 
+  # Install and upgrade with the exact Linux packages this run will publish.
+  package-qualification:
+    name: Package qualification
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package-qualification.yml
+
   native-runtime-tests:
     name: Release native runtime tests (${{ matrix.os }})
     timeout-minutes: 20
@@ -750,10 +758,11 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    needs: [build-linux, build, sbom, verify, packaged-integration, native-runtime-tests, engine-compatibility, windows-privileged-qualification]
+    needs: [build-linux, build, sbom, verify, packaged-integration, package-qualification, native-runtime-tests, engine-compatibility, windows-privileged-qualification]
     if: >-
       always() && needs.build-linux.result == 'success' && needs.build.result == 'success' && needs.sbom.result == 'success' &&
       needs.verify.result == 'success' && needs.packaged-integration.result == 'success' &&
+      needs.package-qualification.result == 'success' &&
       needs.native-runtime-tests.result == 'success' && needs.engine-compatibility.result == 'success' &&
       (needs.windows-privileged-qualification.result == 'success' ||
       (needs.windows-privileged-qualification.result == 'skipped' &&
