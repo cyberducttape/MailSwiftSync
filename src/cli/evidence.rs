@@ -352,7 +352,9 @@ fn run_reverify_one(
             &previous_run.plan_snapshot,
         )
         .map_err(|error| {
-            format!("Reverification refused: could not begin durable verification run: {error}")
+            format!(
+                "Reverification refused: could not begin durable verification run: {error}. If an earlier run was interrupted, run `mailswiftsync recover` on this ledger first"
+            )
         })?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let stage_path = reverify_stage_path(state, job_id);
@@ -580,6 +582,40 @@ fn read_reverify_manifest(path: &std::path::Path) -> Result<Vec<ReverifyManifest
     Ok(rows)
 }
 
+/// A result saved by an interrupted batch, if the ledger still backs it. Its
+/// difference file is written again when it is missing.
+fn reuse_saved_result(
+    store: &core::StateStore,
+    progress: &super::reverify_progress::ReverifyProgress,
+    project_id: &str,
+    job_id: &str,
+    differences: Option<&std::path::Path>,
+) -> Result<Option<(serde_json::Value, String)>, String> {
+    let Ok(baseline) = select_reverify_baseline(store, job_id, None) else {
+        // The normal path reports why this mailbox has no baseline.
+        return Ok(None);
+    };
+    let Some((result, verified_at)) = progress.reusable(store, project_id, job_id, &baseline.id)?
+    else {
+        return Ok(None);
+    };
+    if let Some(path) = differences {
+        let Some(run_id) = result["run_id"].as_str() else {
+            return Ok(None);
+        };
+        store
+            .export_message_mismatches_csv_file(
+                path,
+                job_id,
+                run_id,
+                &core::MismatchFilter::default(),
+                &|_| None,
+            )
+            .map_err(|error| format!("difference export failed: {error}"))?;
+    }
+    Ok(Some((result, verified_at)))
+}
+
 /// Reverify a bounded manifest serially while retaining one exclusive ledger
 /// lock for the whole operation. Each mailbox still gets an independent
 /// durable verification run and result; the batch is not a global snapshot.
@@ -588,7 +624,7 @@ pub(super) fn reverify_batch_command(mut arguments: std::env::ArgsOs) -> eframe:
         (arguments.next(), arguments.next(), arguments.next())
     else {
         eprintln!(
-            "Usage: mailswiftsync reverify-batch <state.db> <project-id> <manifest.csv> [--mode metadata|content] [--differences-dir directory]"
+            "Usage: mailswiftsync reverify-batch <state.db> <project-id> <manifest.csv> [--mode metadata|content] [--differences-dir directory] [--progress file]"
         );
         std::process::exit(2);
     };
@@ -598,6 +634,7 @@ pub(super) fn reverify_batch_command(mut arguments: std::env::ArgsOs) -> eframe:
     });
     let mut mode = "metadata".to_owned();
     let mut differences_dir = None;
+    let mut progress_path = None;
     while let Some(argument) = arguments.next() {
         let argument = argument.to_string_lossy().into_owned();
         if let Some(value) = argument.strip_prefix("--mode=") {
@@ -617,6 +654,18 @@ pub(super) fn reverify_batch_command(mut arguments: std::env::ArgsOs) -> eframe:
             differences_dir = Some(required_path_option_or_exit(
                 arguments.next(),
                 "--differences-dir",
+                "Batch reverification refused",
+            ));
+        } else if let Some(value) = argument.strip_prefix("--progress=") {
+            progress_path = Some(required_path_option_or_exit(
+                Some(value.into()),
+                "--progress",
+                "Batch reverification refused",
+            ));
+        } else if argument == "--progress" {
+            progress_path = Some(required_path_option_or_exit(
+                arguments.next(),
+                "--progress",
                 "Batch reverification refused",
             ));
         } else {
@@ -649,12 +698,56 @@ pub(super) fn reverify_batch_command(mut arguments: std::env::ArgsOs) -> eframe:
         eprintln!("Batch reverification refused: durable SQLite state is unavailable: {error}");
         std::process::exit(1);
     });
+    // Opened under the ledger lock, so no other batch writes the same file.
+    let mut progress = progress_path.as_deref().map(|path| {
+        std::fs::read(&manifest)
+            .map_err(|error| format!("could not read reverify manifest: {error}"))
+            .and_then(|manifest| {
+                super::reverify_progress::ReverifyProgress::open(
+                    path,
+                    &project_id,
+                    &mode,
+                    &manifest,
+                )
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("Batch reverification refused: {error}");
+                std::process::exit(2);
+            })
+    });
     let mut results = Vec::with_capacity(rows.len());
     let mut failed = 0usize;
+    let mut resumed = 0usize;
     for (index, row) in rows.iter().enumerate() {
         let differences = differences_dir
             .as_deref()
             .map(|directory| directory.join(format!("{:04}-differences.csv", index + 1)));
+        let saved = progress.as_ref().map_or(Ok(None), |progress| {
+            reuse_saved_result(
+                &store,
+                progress,
+                &project_id,
+                &row.mailbox_id,
+                differences.as_deref(),
+            )
+        });
+        match saved {
+            Ok(Some((result, verified_at))) => {
+                resumed += 1;
+                results.push(serde_json::json!({
+                    "mailbox_id": row.mailbox_id,
+                    "status": "completed",
+                    "resumed": true,
+                    "verified_at": verified_at,
+                    "result": result
+                }));
+                continue;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Saved batch result not used; verifying the mailbox again: {error}");
+            }
+        }
         match run_reverify_one(
             &store,
             ReverifyRequest {
@@ -668,11 +761,17 @@ pub(super) fn reverify_batch_command(mut arguments: std::env::ArgsOs) -> eframe:
                 differences: differences.as_deref(),
             },
         ) {
-            Ok(result) => results.push(serde_json::json!({
-                "mailbox_id": row.mailbox_id,
-                "status": "completed",
-                "result": result
-            })),
+            Ok(result) => {
+                if let Some(progress) = &mut progress {
+                    progress.record(&row.mailbox_id, &result);
+                }
+                results.push(serde_json::json!({
+                    "mailbox_id": row.mailbox_id,
+                    "status": "completed",
+                    "resumed": false,
+                    "result": result
+                }));
+            }
             Err(error) => {
                 failed += 1;
                 results.push(serde_json::json!({
@@ -691,6 +790,7 @@ pub(super) fn reverify_batch_command(mut arguments: std::env::ArgsOs) -> eframe:
         "total": rows.len(),
         "completed": rows.len() - failed,
         "failed": failed,
+        "resumed": resumed,
         "results": results,
         "note": "Each mailbox is an independent verification observation; a batch with failures is not a complete certification."
     });
@@ -1339,7 +1439,7 @@ fn reverify_stage_path(state: &std::path::Path, job_id: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #[test]
     fn certificate_generation_does_not_hide_private_intermediate_cleanup_failure() {
         let temporary = std::path::Path::new("/private/customer-proof.tmp");
@@ -1402,7 +1502,7 @@ mod tests {
         assert!(message.contains("injected terminal-state write failure"));
     }
 
-    fn exact_metadata_evidence() -> crate::core::MailboxEvidence {
+    pub(in crate::cli) fn exact_metadata_evidence() -> crate::core::MailboxEvidence {
         crate::core::MailboxEvidence {
             verification_method: crate::core::VerificationMethod::MetadataReconciliation,
             verification_outcome: Some(crate::core::VerificationOutcome::ExactMetadataMatch),

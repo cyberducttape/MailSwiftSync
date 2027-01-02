@@ -60,9 +60,11 @@ is an evidence artifact rather than a status projection and therefore is not
 included in the status golden-fixture set.
 
 `mailswiftsync reverify-batch` emits `mailswiftsync.reverify_batch`, version
-`2`, with `total`, `completed`, `failed`, and a `results` array. Each result
-contains a mailbox ID, a `completed` or `failed` status, and either the normal
-`reverify` artifact or a bounded error string. Callers must treat any nonzero
+`2`, with `total`, `completed`, `failed`, `resumed`, and a `results` array.
+Each result contains a mailbox ID, a `completed` or `failed` status, and either
+the normal `reverify` artifact or a bounded error string. With `--progress`, a
+result with `resumed: true` was saved by an earlier, interrupted invocation and
+carries `verified_at`, the UTC time of that verification. Callers must treat any nonzero
 `failed` count as incomplete evidence; the batch envelope is not a global
 point-in-time snapshot.
 

@@ -34,6 +34,7 @@ mod metrics;
 mod migrate;
 mod provider;
 mod recovery;
+mod reverify_progress;
 mod serve;
 use evidence::*;
 use hold::*;

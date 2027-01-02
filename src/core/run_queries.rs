@@ -99,6 +99,25 @@ impl StateStore {
             )
             .optional()
     }
+
+    /// When a completed verification-only run of this mailbox against this
+    /// transfer finished, if the ledger holds it together with its evidence.
+    pub fn completed_verification_run_time(
+        &self,
+        project_id: &str,
+        job_id: &str,
+        run_id: &str,
+        transfer_run_id: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT r.finished_at FROM runs r WHERE r.id=?1 AND r.project_id=?2 AND r.job_id=?3 AND r.parent_run_id=?4 AND r.status='completed' AND r.engine='imap-verification' AND r.finished_at IS NOT NULL AND EXISTS(SELECT 1 FROM evidence_history e WHERE e.run_id=r.id AND e.job_id=r.job_id)",
+                params![run_id, project_id, job_id, transfer_run_id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     #[cfg(test)]
     pub fn run(&self, run_id: &str) -> rusqlite::Result<Option<RunSummary>> {
         self.connection
