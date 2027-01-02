@@ -107,7 +107,13 @@ done
 kill -KILL "$killed_pid"
 wait "$killed_pid" 2>/dev/null || true
 echo "PASS: $old_version was killed after copying $copied of 40 new messages"
-for _ in {1..100}; do pgrep -f "imapsync.*$kill_user" >/dev/null || break; sleep 0.2; done
+for _ in {1..100}; do
+  pgrep -f "imapsync.*$kill_user" >/dev/null || break
+  sleep 0.2
+done
+if pgrep -f "imapsync.*$kill_user" >/dev/null; then
+  fail "the imapsync child continued running after its controller was killed"
+fi
 
 shopt -s nullglob
 ledgers=()
