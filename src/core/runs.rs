@@ -159,6 +159,7 @@ impl StateStore {
             "INSERT INTO runs(id,project_id,job_id,parent_run_id,engine,phase_at_start,plan_snapshot,status) VALUES(?1,?2,?3,?4,'imap-verification',?5,?6,'running')",
             params![run_id, project_id, job_id, transfer_run_id, phase, plan_snapshot],
         )?;
+        super::StateStore::index_run_oauth_snapshot_in_tx(&tx, run_id, plan_snapshot)?;
         super::cutover::invalidate_cutover_readiness_for_new_run(&tx, project_id, job_id, run_id)?;
         tx.execute(
             "INSERT INTO events(project_id,run_id,kind,detail) VALUES(?1,?2,'verification_started',?3)",
@@ -238,6 +239,7 @@ impl StateStore {
             "INSERT INTO runs(id,project_id,job_id,engine,phase_at_start,plan_snapshot,status) VALUES(?1,?2,?3,?4,?5,?6,'running')",
             params![run_id, project_id, job_id, engine, phase_at_start, plan_snapshot],
         )?;
+        super::StateStore::index_run_oauth_snapshot_in_tx(&tx, run_id, plan_snapshot)?;
         super::cutover::invalidate_cutover_readiness_for_new_run(&tx, project_id, job_id, run_id)?;
         tx.execute(
             "UPDATE mailbox_jobs SET state='running',attention_reason=NULL,attempt=CASE WHEN state<>'running' THEN attempt+1 ELSE attempt END WHERE id=?1",
@@ -411,6 +413,7 @@ impl StateStore {
             "INSERT INTO runs(id,project_id,job_id,engine,phase_at_start,plan_snapshot,status) VALUES(?1,?2,NULL,?3,?4,?5,'running')",
             params![run_id, project_id, engine, phase_at_start, plan_snapshot],
         )?;
+        super::StateStore::index_run_oauth_snapshot_in_tx(&tx, run_id, plan_snapshot)?;
         let mut child_run_ids = Vec::with_capacity(job_ids.len());
         for (index, job_id) in job_ids.iter().enumerate() {
             let child_run_id = Uuid::new_v4().to_string();
@@ -433,6 +436,7 @@ impl StateStore {
                     child_snapshot
                 ],
             )?;
+            super::StateStore::index_run_oauth_snapshot_in_tx(&tx, &child_run_id, child_snapshot)?;
             super::cutover::invalidate_cutover_readiness_for_new_run(
                 &tx,
                 project_id,

@@ -7,6 +7,10 @@ current-schema repair, readonly migration copies, backup creation, and
 rollback-preserving upgrades. Those tests are not a substitute for opening
 databases written by each released binary.
 
+For upgrade memory, time and write-lock measurements on large synthetic
+ledgers, see the
+[OAuth snapshot index upgrade benchmark](oauth-index-migration-benchmark.md).
+
 Before an RC, create owner-only SQLite fixtures with the exact binaries below.
 Each fixture must contain real persisted states, not an empty database:
 

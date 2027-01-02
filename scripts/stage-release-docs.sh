@@ -78,6 +78,7 @@ distribution_documents=(
   docs/psa-event-contract.md
   docs/control-plane.md
   docs/migration-audit-benchmark.md
+  docs/oauth-index-migration-benchmark.md
 )
 for document in "${distribution_documents[@]}"; do
   if [[ ! -f "$document" ]]; then

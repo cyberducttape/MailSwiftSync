@@ -154,10 +154,12 @@ pub(super) fn install_engine_command(confirmed: bool) -> Result<String, (i32, St
         installed.executable.display()
     );
     if method.saves_engine_path() {
-        let saved = crate::Form::load().and_then(|mut form| {
-            form.profile.imapsync_path = installed.executable.to_string_lossy().into_owned();
-            form.save()
-        });
+        let saved = crate::Form::load_with_revision()
+            .map_err(|error| error.to_string())
+            .and_then(|(mut form, revision)| {
+                form.profile.imapsync_path = installed.executable.to_string_lossy().into_owned();
+                form.save_with_revision(&revision).map(|_| ())
+            });
         match saved {
             Ok(()) => message.push_str("\nThe saved profile now uses this engine."),
             Err(error) => message.push_str(&format!(

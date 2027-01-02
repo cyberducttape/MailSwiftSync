@@ -679,6 +679,17 @@ pub(crate) fn store_refresh_config(
     keyring_id: &str,
     config: &OAuthRefreshConfig,
 ) -> Result<(), String> {
+    crate::oauth_refresh::durable::with_oauth_refresh_lock(keyring_id, || {
+        store_refresh_config_locked(keyring_id, config)
+    })
+}
+
+/// Store and verify an OAuth configuration when the caller already holds the
+/// credential's refresh lock across a larger lifecycle transition.
+pub(crate) fn store_refresh_config_locked(
+    keyring_id: &str,
+    config: &OAuthRefreshConfig,
+) -> Result<(), String> {
     let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
         .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
     entry
@@ -687,17 +698,30 @@ pub(crate) fn store_refresh_config(
     let stored = Zeroizing::new(entry.get_password().map_err(|error| {
         format!("The OAuth refresh configuration could not be read back from the keyring: {error}")
     })?);
-    let decoded = crate::oauth_refresh::decode_refresh_config(&stored)?;
-    if decoded.refresh_token.as_str() != config.refresh_token.as_str() {
+    verify_refresh_config_readback(config, &stored)
+}
+
+fn verify_refresh_config_readback(
+    expected: &OAuthRefreshConfig,
+    stored: &str,
+) -> Result<(), String> {
+    let decoded = crate::oauth_refresh::decode_refresh_config(stored)?;
+    if decoded.token_endpoint != expected.token_endpoint
+        || decoded.client_id != expected.client_id
+        || decoded.client_secret.as_str() != expected.client_secret.as_str()
+        || decoded.refresh_token.as_str() != expected.refresh_token.as_str()
+    {
         return Err("The OS keyring returned a different OAuth refresh configuration".into());
     }
     Ok(())
 }
 
-/// Delete a generated OAuth credential only after an operator has confirmed
-/// that other workspaces and backups do not reference it. Callers must also
-/// verify that the active workspace does not reference the credential.
-pub(crate) fn delete_generated_oauth_refresh_credential(keyring_id: &str) -> Result<(), String> {
+/// Delete and reconcile a generated credential when the caller already holds
+/// its refresh lock. The caller must have checked ownership and obtained the
+/// operator's confirmation that other workspaces and backups do not use it.
+pub(crate) fn delete_generated_oauth_refresh_credential_locked(
+    keyring_id: &str,
+) -> Result<(), String> {
     validate_keyring_id(keyring_id)?;
     if !is_generated_refresh_credential_id(keyring_id) {
         return Err("refusing to delete an operator-managed OAuth credential".into());
@@ -705,15 +729,11 @@ pub(crate) fn delete_generated_oauth_refresh_credential(keyring_id: &str) -> Res
     let data_directory = dirs_next::data_local_dir()
         .ok_or_else(|| "could not determine a private directory for OAuth cleanup".to_owned())?
         .join("mailswiftsync");
-    let lock_directory = data_directory.join("oauth-refresh-locks");
     let recovery_directory = data_directory.join("oauth-refresh-recovery");
-    crate::credentials::ensure_private_directory(&lock_directory)
-        .map_err(|error| format!("could not secure OAuth refresh lock directory: {error}"))?;
     crate::credentials::ensure_private_directory(&recovery_directory)
         .map_err(|error| format!("could not secure OAuth recovery directory: {error}"))?;
-    crate::oauth_refresh::durable::delete_generated_oauth_credential_in(
+    crate::oauth_refresh::durable::delete_generated_oauth_credential_locked_in(
         keyring_id,
-        &lock_directory,
         &recovery_directory,
         || {
             let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
@@ -730,6 +750,28 @@ pub(crate) fn delete_generated_oauth_refresh_credential(keyring_id: &str) -> Res
     )?;
     crate::migration_plan::forget_oauth_identity(keyring_id);
     Ok(())
+}
+
+/// Verify that a fresh generated ID still names an OS keyring item. Profile
+/// attachment uses this while holding the shared refresh lock, so it cannot
+/// save an ID after a concurrent reviewed cleanup has deleted it.
+pub(crate) fn generated_oauth_refresh_credential_exists(keyring_id: &str) -> Result<bool, String> {
+    validate_keyring_id(keyring_id)?;
+    if !is_generated_refresh_credential_id(keyring_id) {
+        return Err("refusing to inspect an operator-managed OAuth credential".into());
+    }
+    let entry = keyring::Entry::new(crate::Form::OAUTH_REFRESH_KEYRING_SERVICE, keyring_id)
+        .map_err(|error| format!("Could not open OS keyring entry `{keyring_id}`: {error}"))?;
+    match entry.get_password() {
+        Ok(secret) => {
+            drop(zeroize::Zeroizing::new(secret));
+            Ok(true)
+        }
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(error) => Err(format!(
+            "Could not verify the OAuth credential in the OS keyring: {error}"
+        )),
+    }
 }
 
 pub(crate) fn validate_keyring_id(id: &str) -> Result<(), String> {
@@ -760,6 +802,48 @@ pub(crate) fn is_generated_refresh_credential_id(id: &str) -> bool {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn keyring_readback_requires_every_oauth_configuration_field_to_match() {
+        let expected = OAuthRefreshConfig {
+            token_endpoint: "https://oauth.example.test/token".into(),
+            client_id: "client-a".into(),
+            client_secret: SecretString::from("client-secret-a"),
+            refresh_token: SecretString::from("refresh-token-a"),
+        };
+        let matching = crate::oauth_refresh::encode_refresh_config(&expected);
+        assert!(verify_refresh_config_readback(&expected, &matching).is_ok());
+
+        for changed in [
+            OAuthRefreshConfig {
+                token_endpoint: "https://other.example.test/token".into(),
+                client_id: expected.client_id.clone(),
+                client_secret: SecretString::from(expected.client_secret.as_str()),
+                refresh_token: SecretString::from(expected.refresh_token.as_str()),
+            },
+            OAuthRefreshConfig {
+                token_endpoint: expected.token_endpoint.clone(),
+                client_id: "client-b".into(),
+                client_secret: SecretString::from(expected.client_secret.as_str()),
+                refresh_token: SecretString::from(expected.refresh_token.as_str()),
+            },
+            OAuthRefreshConfig {
+                token_endpoint: expected.token_endpoint.clone(),
+                client_id: expected.client_id.clone(),
+                client_secret: SecretString::from("client-secret-b"),
+                refresh_token: SecretString::from(expected.refresh_token.as_str()),
+            },
+            OAuthRefreshConfig {
+                token_endpoint: expected.token_endpoint.clone(),
+                client_id: expected.client_id.clone(),
+                client_secret: SecretString::from(expected.client_secret.as_str()),
+                refresh_token: SecretString::from("refresh-token-b"),
+            },
+        ] {
+            let encoded = crate::oauth_refresh::encode_refresh_config(&changed);
+            assert!(verify_refresh_config_readback(&expected, &encoded).is_err());
+        }
+    }
 
     fn google() -> ProviderProfile {
         provider_profile("google", ProviderOverrides::default()).unwrap()

@@ -112,6 +112,12 @@ pub(crate) struct OAuthCleanupFailure {
     pub(crate) resolved: bool,
 }
 
+pub(crate) struct ProfileSaveResult {
+    pub(crate) attached_ids: Vec<String>,
+    pub(crate) repair_backup: Option<PathBuf>,
+    pub(crate) profile_revision: crate::migration_plan::SavedProfileRevision,
+}
+
 /// Keeps the UI polling while cleanup runs and tracks diagnostics until they
 /// are drained. The worker handle is owned by App and joined during shutdown.
 pub(crate) struct OAuthCleanupWorkerActivity(std::sync::Arc<std::sync::atomic::AtomicUsize>);
@@ -313,6 +319,7 @@ pub(crate) struct App {
     /// typed so supervisors do not infer retry policy from diagnostics text.
     pub(crate) instance_lock_busy: bool,
     pub(crate) profile_available: bool,
+    pub(crate) profile_revision: Option<crate::migration_plan::SavedProfileRevision>,
     /// The project currently selected by the operator for views and exports.
     /// This is deliberately separate from `active_run`, which is execution
     /// ownership and must never be inferred from UI selection.
@@ -379,6 +386,12 @@ pub(crate) struct App {
     /// A streamed report export running on its own read-only connection:
     /// the artifact name and the export result.
     pub(crate) report_export_receiver: Option<Receiver<(&'static str, Result<(), String>)>>,
+    /// Profile persistence may wait on cross-process OAuth locks or the OS
+    /// keyring. Keep that work off the rendering thread and own the worker
+    /// until its result has been applied.
+    pub(crate) profile_save_receiver: Option<Receiver<Result<ProfileSaveResult, String>>>,
+    pub(crate) profile_save_worker: Option<std::thread::JoinHandle<()>>,
+    pub(crate) profile_repair_confirmation_open: bool,
     /// Whether the user [0] and server [1] fields of the source [0] and
     /// destination [1] account cards have been edited or left, so empty
     /// "required" fields are flagged only after the operator used them.
@@ -614,6 +627,9 @@ impl Drop for App {
         // workspace storage as soon as dropping App returns.
         drop(self.queue_read_worker.take());
         drop(self.snapshot_worker.take());
+        if let Some(worker) = self.profile_save_worker.take() {
+            let _ = worker.join();
+        }
         for worker in self.oauth_cleanup_workers.drain(..) {
             let _ = worker.join();
         }
@@ -623,6 +639,98 @@ impl Drop for App {
 /// Pre-live readiness and quota checks remain in `imap_probe`; this root module
 /// only wires the shared result into the application controller.
 impl App {
+    /// Save an immutable form snapshot without holding up the GUI while the
+    /// OAuth lock or operating-system keyring responds.
+    pub(crate) fn start_profile_save(&mut self) {
+        if !self.workspace_switch_allowed() {
+            self.set_status(
+                self.language
+                    .message("ui.profile-save-waits-for-background-work"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
+        if self.profile_save_receiver.is_some() {
+            return;
+        }
+        let form = self.form.clone();
+        let Some(expected_revision) = self.profile_revision.clone() else {
+            self.set_status(
+                self.language.message("ui.profile-save-reload-before-retry"),
+                StatusSeverity::Warning,
+            );
+            return;
+        };
+        let attached_ids = generated_profile_oauth_ids(&form);
+        self.start_profile_save_task(move || {
+            form.save_with_revision(&expected_revision)
+                .map(|profile_revision| ProfileSaveResult {
+                    attached_ids,
+                    repair_backup: None,
+                    profile_revision,
+                })
+        });
+    }
+
+    pub(crate) fn start_profile_repair(&mut self) {
+        if !self.workspace_switch_allowed() {
+            self.set_status(
+                self.language
+                    .message("ui.profile-save-waits-for-background-work"),
+                StatusSeverity::Warning,
+            );
+            return;
+        }
+        if self.profile_save_receiver.is_some() {
+            return;
+        }
+        let form = self.form.clone();
+        let Some(expected_revision) = self.profile_revision.clone() else {
+            self.set_status(
+                self.language.message("ui.profile-save-reload-before-retry"),
+                StatusSeverity::Warning,
+            );
+            return;
+        };
+        let attached_ids = generated_profile_oauth_ids(&form);
+        self.start_profile_save_task(move || {
+            form.replace_unreadable_saved_profile(&expected_revision)
+                .map(|(backup, profile_revision)| ProfileSaveResult {
+                    attached_ids,
+                    repair_backup: Some(backup),
+                    profile_revision,
+                })
+        });
+    }
+
+    fn start_profile_save_task(
+        &mut self,
+        task: impl FnOnce() -> Result<ProfileSaveResult, String> + Send + 'static,
+    ) {
+        if self.profile_save_receiver.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("mailswiftsync-profile-save".into())
+            .spawn(move || {
+                let _ = sender.send(task());
+            }) {
+            Ok(worker) => {
+                self.profile_save_worker = Some(worker);
+                self.profile_save_receiver = Some(receiver);
+                self.set_status(
+                    self.language.message("ui.saving-profile"),
+                    StatusSeverity::Info,
+                );
+            }
+            Err(error) => self.set_status(
+                format!("Could not start profile save: {error}"),
+                StatusSeverity::Error,
+            ),
+        }
+    }
+
     pub(crate) fn bulk_selection_count(&self) -> usize {
         if self.bulk_all_selected {
             self.queue
@@ -1099,6 +1207,7 @@ impl App {
             || self.live_auth_receiver.is_some()
             || self.manual_oauth_refresh_receiver.is_some()
             || self.report_export_receiver.is_some()
+            || self.profile_save_receiver.is_some()
             || self.folder_role_receiver.is_some()
             || self.keyring_operation_receiver.is_some()
             || self.engine_setup_receiver.is_some()
@@ -1130,6 +1239,7 @@ impl App {
             || self.live_auth_receiver.is_some()
             || self.manual_oauth_refresh_receiver.is_some()
             || self.report_export_receiver.is_some()
+            || self.profile_save_receiver.is_some()
             || self.folder_role_receiver.is_some()
             || self
                 .snapshot_worker
@@ -1246,6 +1356,17 @@ impl App {
     }
 }
 
+fn generated_profile_oauth_ids(form: &Form) -> Vec<String> {
+    [
+        form.profile.source_oauth_refresh_credential_id.trim(),
+        form.profile.destination_oauth_refresh_credential_id.trim(),
+    ]
+    .into_iter()
+    .filter(|id| crate::oauth_authorize::is_generated_refresh_credential_id(id))
+    .map(str::to_owned)
+    .collect()
+}
+
 /// Whether moving an account from one server and sign-in method to another
 /// changes which account its credentials belong to. Credentials entered
 /// before any server was chosen are not yet bound to a server.
@@ -1335,7 +1456,7 @@ pub(crate) type AutoconfigLookup = (
 
 #[cfg(test)]
 mod oauth_cleanup_worker_tests {
-    use super::spawn_oauth_cleanup_worker;
+    use super::{App, ProfileSaveResult, spawn_oauth_cleanup_worker};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1363,5 +1484,43 @@ mod oauth_cleanup_worker_tests {
         finish_tx.send(()).unwrap();
         worker.join().unwrap();
         assert_eq!(activity.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn profile_save_wait_does_not_block_poll_and_blocks_workspace_switch() {
+        let directory = std::env::temp_dir().join(format!(
+            "mailswiftsync-profile-save-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        crate::credentials::restrict_directory_permissions(&directory).unwrap();
+        let path = directory.join("state.db");
+        let mut app = App::from_state_path(Some(&path));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        app.start_profile_save_task(move || {
+            started_tx.send(()).unwrap();
+            finish_rx.recv().unwrap();
+            Ok(ProfileSaveResult {
+                attached_ids: Vec::new(),
+                repair_backup: None,
+                profile_revision: crate::migration_plan::SavedProfileRevision {
+                    path: None,
+                    sha256: None,
+                },
+            })
+        });
+        started_rx.recv().unwrap();
+        assert!(app.background_work_pending());
+        assert!(!app.workspace_switch_allowed());
+        app.poll();
+        assert!(app.profile_save_receiver.is_some());
+        finish_tx.send(()).unwrap();
+        app.profile_save_worker.take().unwrap().join().unwrap();
+        app.poll();
+        assert!(app.profile_save_receiver.is_none());
+        assert!(app.workspace_switch_allowed());
+        drop(app);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
