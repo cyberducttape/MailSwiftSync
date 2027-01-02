@@ -590,6 +590,103 @@ fn session_reconnect_attempts_are_bounded() {
     assert_eq!(stage.count(SIDE).unwrap(), 0);
 }
 
+/// Cuts the connection on the page request after `pages_left`
+/// delivered pages, like a provider that closes every long session.
+struct CutAfterPages {
+    server: FolderServer,
+    pages_left: usize,
+    fetched: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+}
+
+impl Write for CutAfterPages {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let pages = self.server.fetch_commands;
+        let written = self.server.write(bytes)?;
+        if self.server.fetch_commands > pages {
+            if self.pages_left == 0 {
+                self.server.output.clear();
+                self.server.output_read = 0;
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            self.pages_left -= 1;
+            self.fetched.borrow_mut().append(&mut self.server.fetched);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for CutAfterPages {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.server.read(buffer)
+    }
+}
+
+/// Scan a 1,000-message folder over sessions that each deliver one page.
+/// Returns the result, the reconnect count and every delivered UID.
+fn scan_over_short_sessions(
+    stage: &mut MessageMetadataStage,
+    modseq: impl Fn(usize) -> u64,
+) -> (Result<u64, MailboxFetchError>, usize, Vec<u64>) {
+    let fetched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let session = |number: usize| {
+        let mut server = FolderServer::new(&folder(1_000), 9, 1_001);
+        server.condstore = true;
+        server.modseq = modseq(number);
+        CutAfterPages {
+            server,
+            pages_left: 1,
+            fetched: fetched.clone(),
+        }
+    };
+    let mut stream = session(0);
+    let mut condstore_enabled = true;
+    let mut reconnects = 0;
+    let result =
+        scan_with_session_reconnect(stage, &mut stream, &mut condstore_enabled, &mut || {
+            reconnects += 1;
+            Ok((session(reconnects), true))
+        });
+    let fetched = fetched.borrow().clone();
+    (result, reconnects, fetched)
+}
+
+#[test]
+fn a_dropped_session_resumes_the_folder_instead_of_starting_over() {
+    let directory = crate::credentials::create_secret_directory().unwrap();
+    let path = directory.join("verification.sqlite");
+    let mut stage = MessageMetadataStage::open_durable(path, "plan-a").unwrap();
+    let (result, reconnects, fetched) = scan_over_short_sessions(&mut stage, |_| 22);
+    assert_eq!(result.unwrap(), 1_000);
+    assert!(
+        reconnects > 3,
+        "the folder must need more sessions than the no-progress limit"
+    );
+    assert_eq!(fetched, folder(1_000), "no delivered page is fetched again");
+    assert_eq!(staged_uids(&stage), folder(1_000));
+    stage.finish().unwrap();
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn a_folder_that_changes_between_dropped_sessions_is_never_resumed() {
+    let directory = crate::credentials::create_secret_directory().unwrap();
+    let path = directory.join("verification.sqlite");
+    let mut stage = MessageMetadataStage::open_durable(path, "plan-a").unwrap();
+    let (result, reconnects, _) =
+        scan_over_short_sessions(&mut stage, |session| 22 + session as u64);
+    assert!(matches!(result, Err(MailboxFetchError::SessionFatal(_))));
+    assert_eq!(
+        reconnects, 3,
+        "restarting from the first page is no progress"
+    );
+    stage.finish().unwrap();
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 fn staged_uids(stage: &MessageMetadataStage) -> Vec<u64> {
     let mut uids = stage
         .all_messages(SIDE)
