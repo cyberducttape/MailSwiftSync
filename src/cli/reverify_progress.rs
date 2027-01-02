@@ -41,7 +41,16 @@ impl ReverifyProgress {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
         }
         let describe = |error: std::io::Error| format!("could not open the progress file: {error}");
         let mut file = match options.clone().create_new(true).open(path) {
@@ -55,14 +64,45 @@ impl ReverifyProgress {
         if !metadata.is_file() {
             return Err("the progress file must be a regular file".to_owned());
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.uid() != unsafe { libc::geteuid() } {
+                return Err("the progress file must be owned by the effective user".to_owned());
+            }
+            if metadata.nlink() != 1 {
+                return Err("the progress file must not be hard-linked".to_owned());
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes()
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+            {
+                return Err("the progress file must not be a reparse point".to_owned());
+            }
+        }
+        crate::credentials::restrict_open_file_permissions(&file)
+            .map_err(|error| format!("could not protect the progress file: {error}"))?;
         if metadata.len() > MAX_PROGRESS_BYTES {
             return Err(format!(
                 "the progress file exceeds the {} MiB safety limit",
                 MAX_PROGRESS_BYTES / (1024 * 1024)
             ));
         }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(describe)?;
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        Read::by_ref(&mut file)
+            .take(MAX_PROGRESS_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(describe)?;
+        if bytes.len() as u64 > MAX_PROGRESS_BYTES {
+            return Err(format!(
+                "the progress file exceeds the {} MiB safety limit",
+                MAX_PROGRESS_BYTES / (1024 * 1024)
+            ));
+        }
         // A crash can only tear the last line. Drop it: its mailbox is
         // verified again.
         let complete = bytes
@@ -326,5 +366,31 @@ mod tests {
             assert!(error.contains("not written by reverify-batch"), "{error}");
             assert_eq!(std::fs::read_to_string(fixture.path()).unwrap(), content);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn progress_file_is_owner_only_and_symlinks_are_not_followed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        drop(fixture.open("metadata", b"manifest").unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(fixture.open("metadata", b"manifest").unwrap());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let target = fixture.directory.join("target.jsonl");
+        std::fs::write(&target, b"keep this file unchanged\n").unwrap();
+        let link = fixture.directory.join("link.jsonl");
+        symlink(&target, &link).unwrap();
+        assert!(ReverifyProgress::open(&link, &fixture.project, "metadata", b"manifest").is_err());
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"keep this file unchanged\n"
+        );
     }
 }
