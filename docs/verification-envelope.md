@@ -521,24 +521,28 @@ messages on restart.
 Message verification has its own durable restart path, separate from the
 transfer process. While verification is incomplete, its private SQLite stage
 retains one cursor per source and destination folder containing the folder
-snapshot (`UIDVALIDITY`, `UIDNEXT`, and `EXISTS`), the last staged UID, a
-completion flag, and the staged-row count. Each metadata or body-fingerprint
-page is committed before its cursor advances. On a new attempt, a fresh LIST
-prunes folders no longer selectable; when each current folder is reached, the
-staging layer atomically clears its prior rows, body fingerprints, cursor, and
-PERMANENTFLAGS and writes a fresh cursor, regardless of whether the snapshot
-matches. The cursor is
-recovery metadata only; it never authorizes skipping saved pages, because
-mutable FLAGS can change without changing the snapshot values, and the snapshot
-cannot validate previously fetched body fingerprints. This means a controller
-interruption during verification does not require the transfer engine to start
-over, but the verifier refetches the folder from its first page.
+snapshot (`UIDVALIDITY`, `UIDNEXT`, `EXISTS`, and `HIGHESTMODSEQ` when
+tracked), the last staged UID, and a completion flag. Each metadata or
+body-fingerprint page is committed together with its cursor. On a new attempt,
+a fresh LIST prunes folders no longer selectable. When each current folder is
+reached, its saved pages are kept only if the server tracks mod-sequences and
+the fresh snapshot is identical; otherwise the staging layer atomically clears
+its prior rows, body fingerprints, cursor, and PERMANENTFLAGS and starts from
+the first page. Without a tracked mod-sequence, mutable FLAGS could have
+changed unnoticed. Body fingerprints are never reused. A controller
+interruption during verification therefore does not require the transfer
+engine to start over.
+
+A connection lost in the middle of a folder follows the same rule within one
+attempt: after reconnecting, a metadata-only scan in a durable stage continues
+after its last committed page. Verification gives up on the session after three
+consecutive reconnects that bring the folder no further; a reconnect that got
+further than any before it restores that allowance.
 
 The scanner negotiates `CONDSTORE` when advertised and requests
 `SELECT (CONDSTORE)` for each folder. FLAGS are requested only when SELECT
 returns a tracked `HIGHESTMODSEQ`; that value is compared at the end of the
-scan, and a change discards and retries the folder. The mod-sequence is not
-persisted as a durable resume cursor. If CONDSTORE is not advertised, or the
+scan, and a change discards and retries the folder. If CONDSTORE is not advertised, or the
 selected folder returns `NOMODSEQ`, the scanner omits FLAGS from staged
 records. Message metadata reconciliation continues, but flag/keyword coverage
 is incomplete and cannot satisfy the all-dimensions exactness gate. Missing or

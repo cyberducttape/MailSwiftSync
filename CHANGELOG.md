@@ -9,6 +9,13 @@ that match the app. Like earlier previews, binaries are checksummed and
 carry build provenance attestations but are not platform-signed while no
 signing identity is configured.
 
+- Verifying a very large folder no longer starts over each time the mail
+  server drops the connection. When the server can prove the folder has not
+  changed (CONDSTORE), verification continues after the last saved page, and
+  the limit of three reconnects in a row now counts only reconnects that got
+  no further. Before, a server that closes long sessions could make a large
+  folder impossible to verify.
+
 - **Breaking for unattended runs:** a live `headless`, batch, `supervise`,
   worker or cutover run is now refused when the source and destination could
   be the same mailbox, until you check both and add
