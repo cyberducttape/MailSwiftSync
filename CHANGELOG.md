@@ -215,6 +215,10 @@
   only after refresh and IMAP authentication succeed for the current account.
 - Account testing loads keyring credentials and refreshes OAuth in its
   cancellable worker instead of blocking the UI thread.
+- `reverify-batch` can now continue after an interruption. With
+  `--progress FILE` it saves each completed mailbox, and running the same
+  command again reuses those results instead of verifying every mailbox from
+  the beginning. Saved results are checked against the ledger first.
 
 ## [0.1.0-alpha.5] - 2026-12-05
 

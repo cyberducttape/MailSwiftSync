@@ -946,6 +946,22 @@ if [[ "$test_engine" != Dovecot ]]; then
     exit 1
   fi
   echo "PASS: verification-only reconciliation streamed through a durable stage and cleaned it up"
+
+  # A restarted batch reuses the saved result instead of verifying again.
+  reverify_manifest="$app_runtime/reverify-manifest.csv"
+  printf 'mailbox_id,source_secret_file,destination_secret_file\n%s,%s,%s\n' \
+    "$reverify_job" "$source_secret" "$destination_secret" >"$reverify_manifest"
+  for reverify_resumed in 0 1; do
+    reverify_batch="$(run_product reverify-batch "$state" "$reverify_project" "$reverify_manifest" \
+      --progress "$app_runtime/reverify-progress.jsonl")"
+    if ! grep -Eq '"completed": ?1([^0-9]|$)' <<<"$reverify_batch" \
+      || ! grep -Eq "\"resumed\": ?$reverify_resumed([^0-9]|\$)" <<<"$reverify_batch"; then
+      printf '%s\n' "$reverify_batch" >&2
+      echo "FAIL: batch reverification did not complete with $reverify_resumed resumed mailboxes" >&2
+      exit 1
+    fi
+  done
+  echo "PASS: a repeated batch reverification resumed from its saved progress"
 fi
 if [[ "$test_engine" != Dovecot ]]; then
   if ! grep -Eq '"compared_messages": [1-9]' "$proof" \

@@ -560,7 +560,17 @@ are still validated by the single-mailbox command; the manifest is limited to
 whole manifest, so no controller can interleave transfer or verification work
 while it runs, and the batch emits a versioned
 `mailswiftsync.reverify_batch` JSON envelope. A failed row is retained in the
-aggregate output and makes the process exit nonzero. The batch is an
+aggregate output and makes the process exit nonzero.
+With `--progress FILE`, each completed mailbox is also saved to that file
+before the next one starts. Running the same command again after an
+interruption reuses those results, retries failed mailboxes, and verifies the
+rest. Run `mailswiftsync recover` on the ledger first: the mailbox that was
+being verified is refused until its interrupted run is closed. A saved result
+is reused only while the ledger still holds that completed verification run
+and the mailbox has no newer transfer; the output marks it `resumed` with the
+time it was verified. The file belongs to one project, mode and manifest, and
+is refused for any other. Use a new file for a new round of verification.
+The batch is an
 orchestration convenience, not a cross-mailbox point-in-time snapshot or a
 single all-or-nothing certification. Source and destination state can still
 change between mailbox scans.
@@ -637,7 +647,8 @@ mailswiftsync reverify STATE PROJECT_ID MAILBOX_ID SOURCE_SECRET_FILE DESTINATIO
   --mode metadata --differences differences.csv
 
 mailswiftsync reverify-batch STATE PROJECT_ID manifest.csv \
-  --mode metadata --differences-dir verification-differences/
+  --mode metadata --differences-dir verification-differences/ \
+  --progress verification-progress.jsonl
 ```
 
 The batch manifest is deliberately path-based and contains no passwords:
