@@ -387,45 +387,8 @@ jobs:
             (cd bundle && ditto -c -k . "../dist/mailswiftsync-${{ matrix.target }}.zip")
             scripts/verify-release-bundle.sh "dist/mailswiftsync-${{ matrix.target }}.zip"
             (cd dist && shasum -a 256 mailswiftsync-${{ matrix.target }}.zip) > dist/mailswiftsync-${{ matrix.target }}.zip.sha256
-            app="bundle/MailSwiftSync.app"
-            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-            cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$app/Contents/MacOS/mailswiftsync"
-            cat > "$app/Contents/Info.plist" <<PLIST
-            <?xml version="1.0" encoding="UTF-8"?>
-            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-            <plist version="1.0"><dict>
-              <key>CFBundleName</key><string>MailSwiftSync</string>
-              <key>CFBundleDisplayName</key><string>MailSwiftSync</string>
-              <key>CFBundleIdentifier</key><string>com.cyberducttape.mailswiftsync</string>
-              <key>CFBundleExecutable</key><string>mailswiftsync</string>
-              <key>CFBundleIconFile</key><string>MailSwiftSync</string>
-              <key>NSHighResolutionCapable</key><true/>
-              <key>CFBundlePackageType</key><string>APPL</string>
-              <key>CFBundleVersion</key><string>${GITHUB_REF_NAME#v}</string>
-              <key>LSMinimumSystemVersion</key><string>11.0</string>
-            </dict></plist>
-          PLIST
-            cp README.md LICENSE "$app/Contents/Resources/"
-            # Finder and the Dock show this icon instead of a generic one.
-            iconset="$RUNNER_TEMP/MailSwiftSync.iconset"
-            mkdir -p "$iconset"
-            for size in 16 32 128 256; do
-              sips -z "$size" "$size" assets/icons/mailswiftsync-256.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
-            done
-            for size in 16 32 128; do
-              double=$((size * 2))
-              sips -z "$double" "$double" assets/icons/mailswiftsync-256.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-            done
-            iconutil -c icns "$iconset" -o "$app/Contents/Resources/MailSwiftSync.icns"
-            if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
-              codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$app"
-              codesign --verify --deep --strict --verbose=2 "$app"
-            fi
-            mkdir -p dmg-root
-            cp -R "$app" dmg-root/
-            ln -s /Applications dmg-root/Applications
-            hdiutil create -volname MailSwiftSync -srcfolder dmg-root -ov -format UDZO \
-              "dist/MailSwiftSync-${{ matrix.friendly }}.dmg"
+            scripts/package-macos-dmg.sh "target/${{ matrix.target }}/release/${{ matrix.binary }}" \
+              "${GITHUB_REF_NAME#v}" "dist/MailSwiftSync-${{ matrix.friendly }}.dmg"
             (cd dist && shasum -a 256 "MailSwiftSync-${{ matrix.friendly }}.dmg") > "dist/MailSwiftSync-${{ matrix.friendly }}.dmg.sha256"
           else
             tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner -C bundle -czf dist/mailswiftsync-${{ matrix.target }}.tar.gz .

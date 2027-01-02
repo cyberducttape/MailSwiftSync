@@ -21,6 +21,9 @@
   is an Intel program, so on Apple silicon Apple's Rosetta is installed first
   if it is missing, after the macOS password prompt. Macs with Homebrew keep
   using it as before.
+- The Mac app in an unsigned preview now carries a complete ad-hoc signature.
+  Before, only the program inside it had one (and none at all on Intel), so
+  the app itself did not pass macOS's signature check.
 
 - Cancelling a mail settings lookup now stops its worker before its next
   HTTPS request and between response chunks, instead of only discarding the
