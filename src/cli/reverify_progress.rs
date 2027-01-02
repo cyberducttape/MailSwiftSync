@@ -60,6 +60,8 @@ impl ReverifyProgress {
             }
             Err(error) => return Err(describe(error)),
         };
+        fs2::FileExt::try_lock_exclusive(&file)
+            .map_err(|error| format!("the progress file is already in use: {error}"))?;
         let metadata = file.metadata().map_err(describe)?;
         if !metadata.is_file() {
             return Err("the progress file must be a regular file".to_owned());
@@ -185,10 +187,22 @@ impl ReverifyProgress {
     }
 
     fn append(&mut self, line: &Value) -> std::io::Result<()> {
+        self.append_with_limit(line, MAX_PROGRESS_BYTES)
+    }
+
+    fn append_with_limit(&mut self, line: &Value, limit: u64) -> std::io::Result<()> {
         let Some(file) = self.file.as_mut() else {
             return Ok(());
         };
-        file.write_all(format!("{line}\n").as_bytes())?;
+        let line = format!("{line}\n");
+        let current_len = file.metadata()?.len();
+        if current_len.saturating_add(line.len() as u64) > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "progress file exceeds the configured size limit",
+            ));
+        }
+        file.write_all(line.as_bytes())?;
         file.sync_data()
     }
 }
@@ -334,6 +348,7 @@ mod tests {
             intact as u64
         );
         progress.record(&fixture.job, &result());
+        drop(progress);
         let progress = fixture.open("metadata", b"manifest").unwrap();
         assert_eq!(progress.saved.len(), 2);
         assert_eq!(fixture.reusable(&progress, "t1"), Some(result()));
@@ -392,5 +407,32 @@ mod tests {
             std::fs::read(&target).unwrap(),
             b"keep this file unchanged\n"
         );
+    }
+
+    #[test]
+    fn appending_past_the_size_limit_leaves_the_progress_file_reopenable() {
+        let fixture = Fixture::new();
+        let mut progress = fixture.open("metadata", b"manifest").unwrap();
+        let path = fixture.path();
+        let original_len = std::fs::metadata(&path).unwrap().len();
+        let error = progress
+            .append_with_limit(
+                &json!({ "mailbox_id": fixture.job, "result": result() }),
+                original_len,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), original_len);
+        drop(progress);
+        assert!(fixture.open("metadata", b"manifest").is_ok());
+    }
+
+    #[test]
+    fn one_progress_file_cannot_be_used_by_two_batches_at_once() {
+        let fixture = Fixture::new();
+        let first = fixture.open("metadata", b"manifest").unwrap();
+        assert!(fixture.open("metadata", b"manifest").is_err());
+        drop(first);
+        assert!(fixture.open("metadata", b"manifest").is_ok());
     }
 }
