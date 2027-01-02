@@ -599,9 +599,10 @@ fn reuse_saved_result(
     else {
         return Ok(None);
     };
-    if let (Some(path), Some(run_id)) = (differences, result["run_id"].as_str())
-        && !path.exists()
-    {
+    if let Some(path) = differences {
+        let Some(run_id) = result["run_id"].as_str() else {
+            return Ok(None);
+        };
         store
             .export_message_mismatches_csv_file(
                 path,
