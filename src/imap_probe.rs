@@ -2050,6 +2050,16 @@ fn fetch_mailbox_with_stability_retry<S: Read + Write, C: MessageSink>(
                     continue;
                 }
             }
+            // A lost session says nothing about the pages already committed
+            // with their cursor. Leave them in a durable stage, as a killed
+            // controller would: the next SELECT either proves the tracked
+            // snapshot unchanged and resumes after them, or discards them.
+            // Body-hash pages are never resumable.
+            Err(error @ MailboxFetchError::SessionFatal(_))
+                if sink.has_durable_stage() && body_hash.is_none() =>
+            {
+                return Err(error);
+            }
             Err(error @ MailboxFetchError::Control(_))
             | Err(error @ MailboxFetchError::SessionFatal(_))
             | Err(error @ MailboxFetchError::Folder(_)) => {
@@ -2093,6 +2103,12 @@ where
 {
     const MAX_CONSECUTIVE_SESSION_RECONNECTS: usize = 3;
 
+    // Sessions that each end further into the folder are progress, not a
+    // repeated failure: a provider may cut every long session, and a very
+    // large folder then needs more than three. Only a new furthest point
+    // restores the budget, so reconnects stay bounded by the folder's size
+    // and by the verification deadline.
+    let mut furthest = None;
     loop {
         match fetch_mailbox_with_stability_retry(
             stream,
@@ -2104,9 +2120,15 @@ where
             *condstore_enabled,
             sink,
         ) {
-            Err(MailboxFetchError::SessionFatal(error))
-                if *consecutive_reconnects < MAX_CONSECUTIVE_SESSION_RECONNECTS =>
-            {
+            Err(MailboxFetchError::SessionFatal(error)) => {
+                let reached = sink.len();
+                if furthest.is_some_and(|furthest| reached > furthest) {
+                    *consecutive_reconnects = 0;
+                }
+                furthest = furthest.max(Some(reached));
+                if *consecutive_reconnects >= MAX_CONSECUTIVE_SESSION_RECONNECTS {
+                    return Err(MailboxFetchError::SessionFatal(error));
+                }
                 *consecutive_reconnects = consecutive_reconnects.saturating_add(1);
                 match reconnect() {
                     Ok((new_stream, new_condstore_enabled)) => {
