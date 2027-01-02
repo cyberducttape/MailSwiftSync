@@ -59,6 +59,18 @@ const DATA_INVARIANTS: &[(&str, &str)] = &[
          WHERE parent.project_id<>r.project_id",
     ),
     (
+        "every run has a corresponding OAuth snapshot index row",
+        "SELECT COUNT(*) FROM runs r
+         LEFT JOIN run_oauth_snapshot_index i ON i.run_id=r.id
+         WHERE i.run_id IS NULL",
+    ),
+    (
+        "OAuth credential references belong only to successfully parsed snapshots",
+        "SELECT COUNT(*) FROM run_oauth_credential_refs c
+         JOIN run_oauth_snapshot_index i ON i.run_id=c.run_id
+         WHERE i.parse_status<>1",
+    ),
+    (
         "every wave member is a mailbox of the wave's project",
         "SELECT COUNT(*) FROM wave_members m JOIN waves w ON w.id=m.wave_id
          JOIN mailbox_jobs j ON j.id=m.job_id WHERE j.project_id<>w.project_id",

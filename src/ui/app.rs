@@ -58,6 +58,7 @@ impl eframe::App for App {
         }
         if ctx.input(|input| input.viewport().close_requested())
             && (self.running()
+                || self.profile_save_receiver.is_some()
                 || self
                     .oauth_cleanup_activity
                     .load(std::sync::atomic::Ordering::Acquire)
@@ -417,10 +418,42 @@ impl eframe::App for App {
         self.bulk_import_confirmation(&ctx);
         self.bulk_live_confirmation(&ctx);
         self.close_during_run_confirmation(&ctx);
+        self.profile_repair_confirmation(&ctx);
     }
 }
 
 impl App {
+    fn profile_repair_confirmation(&mut self, ctx: &egui::Context) {
+        if !self.profile_repair_confirmation_open {
+            return;
+        }
+        let mut confirm = false;
+        let mut close = false;
+        egui::Modal::new(egui::Id::new("profile_repair_confirmation")).show(ctx, |ui| {
+            let heading = ui.heading(self.language.message("ui.profile-repair-title"));
+            crate::ui::name_modal(ui, &heading);
+            ui.label(self.language.message("ui.profile-repair-description"));
+            ui.label(self.language.message("ui.profile-repair-backup-warning"));
+            ui.horizontal(|ui| {
+                if ui.button(self.language.message("ui.cancel")).clicked() {
+                    close = true;
+                }
+                if ui
+                    .button(self.language.message("ui.repair-and-save-profile"))
+                    .clicked()
+                {
+                    confirm = true;
+                }
+            });
+        });
+        if close || confirm {
+            self.profile_repair_confirmation_open = false;
+        }
+        if confirm {
+            self.start_profile_repair();
+        }
+    }
+
     fn close_during_run_confirmation(&mut self, ctx: &egui::Context) {
         if !self.close_during_run_confirm_open {
             return;
@@ -867,27 +900,10 @@ crate::ui::name_modal(ui, &modal_heading);
                             )
                             .clicked()
                         {
-                            match self.form.save() {
-                                Ok(()) => match self.clear_saved_oauth_cleanup_records() {
-                                    Ok(()) => self.set_status(
-                                        self.language
-                                            .text("Profile saved without credential material."),
-                                        StatusSeverity::Success,
-                                    ),
-                                    Err(error) => self.set_status(
-                                        format!(
-                                            "Profile saved, but OAuth cleanup records could not be cleared and will be checked on the next launch: {error}"
-                                        ),
-                                        StatusSeverity::Warning,
-                                    ),
-                                },
-                                Err(error) => self.set_status(
-                                    format!(
-                                        "{}: {error}",
-                                        self.language.message("ui.could-not-save-profile")
-                                    ),
-                                    StatusSeverity::Error,
-                                ),
+                            if self.profile_available {
+                                self.start_profile_save();
+                            } else {
+                                self.profile_repair_confirmation_open = true;
                             }
                         }
                         if ui

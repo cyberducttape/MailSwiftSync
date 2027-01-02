@@ -162,6 +162,63 @@ impl App {
             ),
             WorkerPoll::Pending => {}
         }
+        match poll_worker(&mut self.profile_save_receiver) {
+            WorkerPoll::Ready(Ok(result)) => {
+                if let Some(worker) = self.profile_save_worker.take() {
+                    let _ = worker.join();
+                }
+                self.profile_available = true;
+                self.profile_revision = Some(result.profile_revision.clone());
+                let backup_note = result.repair_backup.as_ref().map(|path| {
+                    self.language
+                        .message("ui.profile-repair-backup-note")
+                        .replace("{}", &path.display().to_string())
+                });
+                match self.clear_saved_oauth_cleanup_records(&result.attached_ids) {
+                    Ok(()) => self.set_status(
+                        backup_note.unwrap_or_else(|| {
+                            self.language
+                                .message("ui.profile-saved-without-credential-material")
+                                .to_owned()
+                        }),
+                        StatusSeverity::Success,
+                    ),
+                    Err(error) => self.set_status(
+                        format!(
+                            "{}: {error}{}",
+                            self.language
+                                .message("ui.profile-saved-cleanup-not-cleared"),
+                            backup_note
+                                .map(|note| format!(" {note}"))
+                                .unwrap_or_default()
+                        ),
+                        StatusSeverity::Warning,
+                    ),
+                }
+            }
+            WorkerPoll::Ready(Err(error)) => {
+                if let Some(worker) = self.profile_save_worker.take() {
+                    let _ = worker.join();
+                }
+                self.set_status(
+                    format!(
+                        "{}: {error}",
+                        self.language.message("ui.could-not-save-profile")
+                    ),
+                    StatusSeverity::Error,
+                );
+            }
+            WorkerPoll::Stopped => {
+                if let Some(worker) = self.profile_save_worker.take() {
+                    let _ = worker.join();
+                }
+                self.set_status(
+                    format!("Profile save {WORKER_STOPPED_UNEXPECTEDLY}."),
+                    StatusSeverity::Error,
+                );
+            }
+            WorkerPoll::Pending => {}
+        }
         match poll_worker(&mut self.folder_role_receiver) {
             WorkerPoll::Ready(result) => self.complete_special_folder_probe(result),
             WorkerPoll::Stopped => {

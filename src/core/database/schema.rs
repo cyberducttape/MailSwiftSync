@@ -162,6 +162,20 @@ impl StateStore {
                 ],
             ),
             (
+                "run_oauth_snapshot_index",
+                &[
+                    ("run_id", "TEXT", false, 1),
+                    ("parse_status", "INTEGER", true, 0),
+                ],
+            ),
+            (
+                "run_oauth_credential_refs",
+                &[
+                    ("run_id", "TEXT", true, 1),
+                    ("credential_id", "TEXT", true, 2),
+                ],
+            ),
+            (
                 "active_processes",
                 &[
                     ("run_id", "TEXT", true, 1),
@@ -555,6 +569,14 @@ impl StateStore {
                 ],
             ),
             (
+                "run_oauth_snapshot_index",
+                &[("runs", "run_id", "id", "NO ACTION", "CASCADE", "NONE")],
+            ),
+            (
+                "run_oauth_credential_refs",
+                &[("runs", "run_id", "id", "NO ACTION", "CASCADE", "NONE")],
+            ),
+            (
                 "active_processes",
                 &[
                     ("runs", "run_id", "id", "NO ACTION", "NO ACTION", "NONE"),
@@ -752,6 +774,28 @@ impl StateStore {
         }) {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        // The derived OAuth ownership index is part of the credential safety
+        // boundary. Validate trigger bodies, not only names: a stale or
+        // no-op trigger can make an existing run look unattached.
+        let normalize = |sql: &str| {
+            sql.trim_end_matches(';')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase()
+        };
+        for (name, definition) in super::RUN_OAUTH_INDEX_TRIGGERS {
+            let sql: Option<String> = connection
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?1 AND tbl_name='runs'",
+                    [name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if sql.is_none_or(|sql| normalize(&sql) != normalize(definition)) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
         for (trigger_name, expected) in [
             (
                 "mailbox_queue_facts_search_insert",
@@ -837,6 +881,18 @@ impl StateStore {
             (
                 "idx_runs_job_started",
                 &["job_id", "started_at"],
+                false,
+                false,
+            ),
+            (
+                "idx_run_oauth_snapshot_index_status",
+                &["parse_status", "run_id"],
+                false,
+                false,
+            ),
+            (
+                "idx_run_oauth_credential_refs_credential",
+                &["credential_id", "run_id"],
                 false,
                 false,
             ),
@@ -928,6 +984,14 @@ impl StateStore {
             ("idx_mailbox_jobs_project_rowid", "mailbox_jobs"),
             ("idx_runs_project_started", "runs"),
             ("idx_runs_job_started", "runs"),
+            (
+                "idx_run_oauth_snapshot_index_status",
+                "run_oauth_snapshot_index",
+            ),
+            (
+                "idx_run_oauth_credential_refs_credential",
+                "run_oauth_credential_refs",
+            ),
             ("idx_events_project_created", "events"),
             ("idx_events_project_kind_id", "events"),
             ("idx_evidence_history_job_captured", "evidence_history"),
@@ -1175,6 +1239,7 @@ impl StateStore {
                     "probable_messages>=0",
                 ],
             ),
+            ("run_oauth_snapshot_index", &["parse_statusin(0,1,2)"]),
             (
                 "evidence_flag_verification",
                 &[
@@ -1298,6 +1363,14 @@ impl StateStore {
                 [],
                 |row| row.get(0),
             )?;
+            let unindexed_oauth_snapshot: i64 = connection.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM runs r LEFT JOIN run_oauth_snapshot_index i ON i.run_id=r.id
+                    WHERE i.run_id IS NULL
+                 )",
+                [],
+                |row| row.get(0),
+            )?;
             // Schema v13 establishes destination-identity policy v2 for every
             // existing row transactionally. Current-version startup trusts
             // that invariant rather than parsing every mailbox config again.
@@ -1325,6 +1398,7 @@ impl StateStore {
             Ok(legacy_plan == 0
                 && duplicate_active_run == 0
                 && raw_output_event == 0
+                && unindexed_oauth_snapshot == 0
                 && !stale_identity)
         })().unwrap_or(false)
     }

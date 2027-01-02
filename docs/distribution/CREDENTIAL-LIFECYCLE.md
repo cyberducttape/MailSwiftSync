@@ -84,6 +84,35 @@ OAuth recovery records are pending. The key is not a credential backup and
 does not encrypt refresh configuration or recovery files. Version-1 recovery
 records remain readable during upgrade; new records use keyed fingerprints.
 
+## Detached credentials and cleanup review
+
+MailSwiftSync records the lifecycle of a newly generated OAuth keyring ID as
+`pending`, `stored`, or `cleanup_required`. These records contain the generated
+ID and lifecycle state, never the refresh token or client secret. A pending or
+stored record can mean that a keyring write finished while its UI result or
+profile attachment did not. It is not proof that the credential is unused.
+
+Startup only clears a record when the readable saved profile already refers to
+the credential. An unreadable profile leaves the record intact. Otherwise the
+credential is surfaced for explicit operator review. Before a confirmed
+deletion, MailSwiftSync serializes profile and credential operations, reloads
+the saved profile, and checks mailbox plans and indexed historical run
+snapshots in the active workspace. If a saved profile or durable workspace
+record still references the ID, deletion is refused or the stale cleanup row
+is cleared as attached. Malformed, oversized, or unindexed historical
+snapshots make ownership uncertain and block deletion. A cleanup row is
+removed only after keyring deletion and local OAuth recovery reconciliation
+succeed.
+
+The profile lock coordinates MailSwiftSync profile operations that use the
+same local configuration directory. The ledger check covers the active
+workspace only. It cannot prove that another workspace, another OS account,
+or a retained workspace backup has no reference to a shared keyring ID. Treat
+those as external ownership questions: inspect the relevant workspaces and
+backups before approving deletion. MailSwiftSync does not claim that its
+review has searched every workspace or backup, and local keyring deletion
+does not revoke provider-side consent.
+
 ## Exported refresh configurations
 
 `mailswiftsync oauth-export-refresh-config` writes a refresh token and client
