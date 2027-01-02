@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Verifying a very large folder no longer starts over each time the mail
+  server drops the connection. When the server can prove the folder has not
+  changed (CONDSTORE), verification continues after the last saved page, and
+  the limit of three reconnects in a row now counts only reconnects that got
+  no further. Before, a server that closes long sessions could make a large
+  folder impossible to verify.
 - Installing is now download-and-double-click. Releases name their
   installers for people rather than build targets:
   `MailSwiftSync-Windows-Setup.exe`, `MailSwiftSync-Mac-AppleSilicon.dmg`
