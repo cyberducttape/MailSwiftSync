@@ -101,6 +101,9 @@
   work. Previously a hand-made `file://` address was given to the web
   browser opener and could point elsewhere or nowhere. When the folder
   cannot be opened, the status line says why and where the folder is.
+- The one-time database upgrade of a workspace with a long migration history
+  is about 30% faster, and other writers are locked out for less time. Saved
+  plans are now read on up to four threads, with the same memory use.
 - Verification deadlines now report wall time, IMAP I/O, local stage reads
   and writes, and message parsing and fingerprinting separately.
 - A new First-user journey workflow installs the published app and engine

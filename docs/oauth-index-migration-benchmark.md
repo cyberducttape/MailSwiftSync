@@ -56,6 +56,25 @@ schema-41 backups passed `integrity_check`.
 These figures came from a prototype of the script with the same workload and
 probe.
 
+## Parallel parsing, 2027-01-02
+
+With the ledger in the page cache the upgrade is bound by CPU, not storage:
+60k runs x 5 KiB took 6.8 s, of which 6.7 s was CPU time. Parsing each TOML
+snapshot is most of the cost that grows with snapshot size. Snapshots are still
+read in batches of at most 8 MiB, and each batch is now parsed on up to four
+threads; all ledger access stays on one thread in one transaction.
+
+Same host and workload as above, otherwise idle, alternating builds. Ranges
+cover three repetitions at 100k runs and two at 300k.
+
+| Runs x snapshot | Elapsed before | Elapsed after | Write lock before | Write lock after | Peak RSS after |
+|---|---:|---:|---:|---:|---:|
+| 100k x 5 KiB | 11.0-11.5 s | 7.6-7.9 s | 9.2-9.6 s | 5.8-6.1 s | 28 MiB |
+| 300k x 5 KiB | 39.6-41.9 s | 27.8-30.8 s | 31.9-33.6 s | 20.6-23.0 s | 26 MiB |
+
+Reading snapshots in storage order instead of run-ID order was also tried and
+made no measurable difference on this host.
+
 ## Limitations
 
 - The 100k and 300k cases ran once per build on a laptop with other work
