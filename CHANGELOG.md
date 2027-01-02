@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## [0.1.0-alpha.5] - Unreleased
+
+Fourth technical preview, aimed at people moving their own mailbox: plain
+first-run steps, app-password sign-in for personal Gmail, iCloud, Yahoo and
+AOL presets, sign-in and certificate errors that say what to do, and guides
+that match the app. Like earlier previews, binaries are checksummed and
+carry build provenance attestations but are not platform-signed while no
+signing identity is configured.
 
 - **Breaking for unattended runs:** a live `headless`, batch, `supervise`,
   worker or cutover run is now refused when the source and destination could
@@ -32,7 +39,6 @@
   is an Intel program, so on Apple silicon Apple's Rosetta is installed first
   if it is missing, after the macOS password prompt. Macs with Homebrew keep
   using it as before.
-
 - Cancelling a mail settings lookup now stops its worker before its next
   HTTPS request and between response chunks, instead of only discarding the
   result. Until that worker has ended, the account card shows **Stopping the
@@ -221,21 +227,10 @@
   still refused.
 - German and Indonesian: the rehearsal is named the same way everywhere
   ("Probelauf", "Uji coba") instead of mixing it with other words.
-- Windows now warns that saved OAuth refresh is not supported before starting
-  browser authorization. OAuth results are persisted under a fresh keyring ID
-  only after refresh and IMAP authentication succeed for the current account.
+- OAuth results are persisted under a fresh keyring ID only after refresh and
+  IMAP authentication succeed for the current account.
 - Account testing loads keyring credentials and refreshes OAuth in its
   cancellable worker instead of blocking the UI thread.
-
-## [0.1.0-alpha.5] - 2026-12-05
-
-Fourth technical preview, aimed at people moving their own mailbox: plain
-first-run steps, app-password sign-in for personal Gmail, iCloud, Yahoo and
-AOL presets, sign-in and certificate errors that say what to do, and guides
-that match the app. Like earlier previews, binaries are checksummed and
-carry build provenance attestations but are not platform-signed while no
-signing identity is configured.
-
 - A brand-new workspace opens on a short first-run Overview: one
   **Configure first mailbox** action that lands in the source account's
   user field, and four safety-first steps. The empty project, mailbox and
